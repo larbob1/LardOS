@@ -1,38 +1,32 @@
 # LardOS — Decision log and research queue
 
-Date: 2026-12-14. Owner-confirmed decisions are distinct from assistant proposals.
+2026-12-14. Confirmed product decisions; technical choices remain subject to validation.
 
 | ID | Area | Status | Decision |
 |---|---|---|---|
-| D01 | Local lead | Agreed | Semi-autonomous; continue unrelated useful work when blocked; queue owner questions. |
-| D02 | Workforce | Agreed | Dynamic number of cloud workers within PC, provider and coordination capacity. |
-| D03 | Reasoning | Agreed | Local coordinator communicates for owner; use cloud models for most reasoning and coding. |
-| D04 | Planning | Agreed | Begin development automatically after sufficient requirements gathering. |
-| D05 | Memory | Agreed | Share verified technical learning; isolate project files and sensitive information. |
-| D06 | Development | Agreed | GitHub-first; local PC primarily for project testing and coordination. |
-| D07 | GitHub policy | Open | Stable-branch merges and release publication authority. |
-| D08 | Automated testing | Open | Detailed validation scope, sandbox and acceptance gates. |
-| D09 | Autonomous execution | Open | Pause/stop/restart and recovery semantics. |
-| D10 | Security | Open | Detailed permissions; zero purchase authority is already mandatory. |
-| D11 | Resource management | Open | Resource thresholds, quota scheduling and concurrency controls. |
-| D12 | UI | Open | Dashboard, owner inbox, project controls and session views. |
+| D01 | Local lead | Agreed | Semi-autonomous, single point of contact; park blockers and continue same-project work. |
+| D02 | Workforce | Agreed | Dynamic scaling within resources, quotas and coordination capacity. |
+| D03 | Reasoning | Agreed | Cloud does most complex reasoning/coding; local model coordinates and can code locally for permitted tasks. |
+| D04 | Planning | Agreed | Start automatically after enough requirements; escalate significant changes. |
+| D05 | Memory | Agreed | Durable local project history; share verified lessons, isolate private data. |
+| D06 | Development | Agreed | GitHub-first, local PC mainly testing/coordination. |
+| D07 | GitHub | Agreed | Automatic dev work; explicit approval before main merge and separately before release; imported repositories only. |
+| D08 | Testing | Agreed | Auto-generate tests, optional owner criteria; pass required tests before requesting main merge; headless/virtual display, real desktop with permission. |
+| D09 | Autonomy | Agreed | Continue useful in-scope small tasks, deep bug hunting and tests; standby if exhausted. Persistent recovery. |
+| D10 | Security | Agreed | No purchases; scoped repos/tools, personal files protected; trusted free dependencies, 50 GB reserve. |
+| D11 | Resources | Agreed principle | Hardware-aware scaling and defer demanding tests while PC busy; exact thresholds pending benchmarking. |
+| D12 | UI | Agreed | Fullscreen minimal grayscale, status colors only; dashboard active-project progress and approvals/blockers; square repository grid; expandable project workspace including agents; separate clean chat; Settings; global red Stop All. |
+| D13 | Concurrency | Agreed | Exactly one active project at a time, many workers within it; checkpoint before switching. |
+| D14 | Self-development | Agreed | Dedicated LardOS project only, owner initiates; no automatic changes to live app; approval for merge/release/install. |
+| D15 | Cloud access | Agreed goal / feasibility open | Maximum free cloud access, dedicated browser, one local interface; eligible authorized unattended integrations only, manual where required; provider failover, no extra spending. |
+| D16 | Prototype | Agreed | First minimum usable app preconfigured with LardOS so owner can use it to develop itself. |
 
-## Non-negotiable constraints
+## Research queue
+1. Benchmark local coordinator candidates on primary PC (Ryzen 7 3700X, RTX 5060 Ti 8 GB, 16 GB RAM). Measure structured tool reliability, latency, context memory and contention. Alternate Atom PC not in scope.
+2. Verify current provider eligibility, authorized integration methods, quotas, hard zero-cost controls and privacy from primary documentation. Desired providers include ChatGPT/Codex, Claude, DeepSeek and others; none validated here. No unauthorized automation or bypass.
+3. Select native UI/runtime, scheduler/tool schema, persistent storage and sandbox. Confirm licenses, exact resource thresholds and test isolation.
+4. Prototype end-to-end task, provider failure/recovery, exclusive project lease, stop/restart, approval gate and zero-cost enforcement.
+5. Validate dashboard progress against evidence; test layouts full-screen and smaller sizes. Final UI mockups are conceptual and may contain extra navigation or illustrative numbers; written specification takes precedence.
+6. Choose license, packaging and release/update process.
 
-Existing ChatGPT subscription is the only intended paid AI service. Free cloud agents are a core goal, not optional. No additional purchases or authority to purchase. Use provider-supported free access only; do not bypass account limits. Persistent local lead, automatic testing and easy stop/restart are required.
-
-## Research questions (not yet verified)
-
-- Which current ChatGPT/Codex subscription interfaces permit programmatic access and what quotas/fallback behavior are supported?
-- Which Claude, DeepSeek, Gemini, Copilot, Groq and other providers have authorized free programmatic interfaces, and what eligibility, terms, data handling, quotas and hard cost controls apply? Free websites may only support manual use; verify each before implementation.
-- Can a lightweight local model reliably route structured requests and resume jobs within reference hardware constraints? Benchmark candidate models, context lengths, VRAM and CPU contention.
-- Can cloud workers reliably operate on GitHub via scoped APIs or patch relay, including conflict resolution and evidence-based merge gates?
-- How to ensure agents cannot incur charges indirectly via CI, package registries, hosted services or billing-enabled provider accounts?
-- What existing open-source agent runtimes, workflow engines and test systems can be reused? Check licensing and maintenance.
-- How to isolate untrusted builds/GUI testing and handle project secrets, malicious instructions and resource exhaustion?
-
-## Research exit criteria (proposed)
-
-Document provider matrix with dated primary sources and authorized integration methods; validate zero-cost safeguards and security design; benchmark local coordinator; prototype one delegated task, durable recovery and test-feedback loop; resolve remaining owner decisions before full implementation.
-
-No application code, implementation claims, or provider feasibility claims are established by these notes.
+Research only. No application implementation, actual live metrics or verified cloud integration claimed.
