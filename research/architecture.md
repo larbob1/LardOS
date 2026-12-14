@@ -35,6 +35,9 @@ The independent controller checks permissions before side effects and enforces O
 ## Security-first selection and incident response
 Compare model and runtime candidates only after mandatory security and financial containment checks pass. For a detected violation, revoke the execution lease, stop local subprocesses, deny further external requests, attempt supported remote cancellation, quarantine late results, preserve audit evidence and display the incident for owner review. Do not automatically restart following a suspected containment breach; investigate, repair and rerun mandatory checks before explicit owner resume. If independent controls cannot be established, keep the corresponding capability disabled. No claim of perfectly secure containment.
 
+## Permission request enforcement
+Represent requested configurable changes as structured proposals with current and proposed values, affected project and capability, rationale, risks, alternatives and approval status. The independent controller validates scope and rejects changes to security invariants before presenting actionable approvals. Apply only the exact approved change; stale, denied or absent approval grants nothing. Record decisions and support revocation. No agent can alter the authorization controller, approve its own request, or widen its permissions through a connector or self-update. Core restrictions are not ordinary settings. Security-relevant changes require revalidation before unattended use.
+
 ## Prototype acceptance
 A user can open LardOS project, chat with lead, delegate a legitimate task via eligible zero-extra-cost provider, receive/verify result, apply scoped patch, test, save/restart/recover, demonstrate failover, stop all, and request approval for main/release. Running LardOS remains unchanged. UI references are conceptual; written requirements override visual discrepancies.
 
