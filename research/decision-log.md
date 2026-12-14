@@ -33,8 +33,11 @@
 | D25 | Branch cleanup | Agreed | Automatically delete obsolete temporary branches only after successful verified integration; protect permanent branches and preserve untested or unique work. |
 | D26 | Host isolation | Agreed | No host OS changes, privileged installs or system modifications; provision free tools inside dedicated workspace; block if impossible. |
 
+| D27 | Refusal handling | Agreed | Resolve misunderstandings and technical failures for legitimate tasks; use permitted alternatives or safe local work when suitable; respect genuine safety and authorization limits and park unresolved tasks. |
+| D28 | Replaceable local model | Agreed | Stable interchangeable model adapter; prioritize planning intelligence, reliable tool calls and legitimate task completion over speed while reserving resources for the host and tools. |
+
 ## Research queue
-1. Benchmark local coordinator candidates on a representative Linux PC (16 GB RAM, 8 GB VRAM). Measure structured tool reliability, latency, context memory and contention.
+1. Benchmark local coordinator candidates on a representative Linux PC (16 GB RAM, 8 GB VRAM). Measure planning quality, structured tool reliability, unnecessary refusals on legitimate development tasks, correct handling of restricted operations, latency, RAM/VRAM and contention. Compare candidates without assuming benchmark results or choosing a final model before validation.
 2. Verify current provider eligibility, authorized integration methods, quotas, hard zero-cost controls and privacy from primary documentation. Desired providers include ChatGPT/Codex, Claude, DeepSeek and others; none validated here. No unauthorized automation or bypass.
 3. Select native UI/runtime, scheduler/tool schema, persistent storage and sandbox. Confirm licenses, exact resource thresholds and test isolation.
 4. Prototype end-to-end task, provider failure/recovery, exclusive project lease, stop/restart, approval gate and zero-cost enforcement.
