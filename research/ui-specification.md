@@ -1,0 +1,23 @@
+# LardOS — UI specification
+2026-12-14. Written requirements take precedence over conceptual image artifacts.
+
+## Design system
+Maximized responsive desktop layout; near-black background, charcoal surfaces, light-gray text and controls, subtle borders, generous spacing. Green = healthy/working, yellow = waiting/attention, red = failed/stopped and emergency Stop All. Idle is gray. No decorative gradients, neon, colored navigation or unrelated statistics. Avoid redundant buttons and shortcuts. Primary navigation: Dashboard, Projects, Settings. Always accessible red Stop All. Agent tools and details are contextual, not a separate primary tab.
+
+## Dashboard (startup)
+One active project card with repository name, current status, overall evidence-based completion bar, Open Chat and Open Project. Small actionable approvals and blockers list below; empty states when none. Do not show every diagnostic or fake progress. Local lead updates summaries through internal tools; actual metrics and approval states are sourced from controller.
+
+## Projects
+File-explorer-style square GitHub repository tiles in a responsive grid, not a list. Compact name/status/progress diagnostics. Import only owner-selected repositories; New Project and GitHub connection/sync controls. Only one project can work at a time. Opening inactive project for inspection is distinct from activating it; switching checkpoints/pauses previous project. LardOS preconfigured as a dedicated self-development project.
+
+## Project workspace
+Full-size workspace with independently collapsible/expandable sections for progress, tasks, AI agents, tests, GitHub history/branches, activity, approvals and blockers; all can be open simultaneously if desired. Keep overview clean by default. Project-level pause/resume/stop and individual worker controls. No separate Agents top-level tab. Optional navigation to GitHub. No fabricated ETA or percentages.
+
+## Project chat
+Separate, maximizable ChatGPT-like window with generous conversation width, minimal header/composer, local lead identity, attachments and send. One persistent conversation per project; cloud worker conversations optional inspection, not required for owner interaction. Chat history stored locally and isolated by project. Stop All remains accessible.
+
+## Settings
+Clean grouped categories: GitHub, Local AI, cloud providers, system/resources, interface, security/permissions, storage and updates. Zero additional spending, 50 GB free-space reserve, one-active-project policy and approval gates clearly communicated; agents cannot disable invariants. Actual limits and hardware values to be benchmarked. Manual approval to install LardOS updates.
+
+## Reference images
+Latest full-size concepts: dashboard, project grid/workspace (two variants), settings; earlier concepts show chat and design evolution. Images have illustrative statuses and may contain outdated sidebars, oversized cards, bright bars, redundant navigation or toggle controls inconsistent with this spec. These are not implementation screenshots. Original PNG assets are not yet uploaded to this branch; use the separately exported mockup archive. Do not treat fictional metrics as real.
