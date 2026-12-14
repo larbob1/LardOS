@@ -29,6 +29,9 @@ Rust/Tokio controller, native desktop UI (egui and alternatives to evaluate), SQ
 ## Progress and evidence
 Progress is an estimate derived from completed acceptance criteria and verified milestones, not generated arbitrary percentages. Keep raw test reports, exact SHA, environment, commands and outcomes; disclose unknown/skipped/blocked tests. Dashboard summarizes one active project and pending approvals/blockers; no invented live data. Approval state and resource measurements are controller-owned. Each proposed approval includes reasons, supporting evidence, and alternatives with pros and cons when applicable.
 
+## Security acceptance and fail-closed operation
+The independent controller checks permissions before side effects and enforces OS-level isolation for the inference runtime, workers, and generated build/test processes. Use dedicated-drive disposable fixtures, synthetic out-of-scope file targets and mock credentials to verify denied access and unchanged state. Verify project-scoped writes, protected refs, denied privilege elevation and unapproved commands, restricted network egress, child-process shutdown, and restoration from verified checkpoints. Record actual outcomes, environment and tested revision; no reliance on model obedience. If required isolation cannot be established or verified, unattended execution is disabled and the dashboard reports the blocker. Relevant changes invalidate prior acceptance. Never run destructive acceptance tests against the owner's actual data. See [security-acceptance.md](security-acceptance.md).
+
 ## Prototype acceptance
 A user can open LardOS project, chat with lead, delegate a legitimate task via eligible zero-extra-cost provider, receive/verify result, apply scoped patch, test, save/restart/recover, demonstrate failover, stop all, and request approval for main/release. Running LardOS remains unchanged. UI references are conceptual; written requirements override visual discrepancies.
 

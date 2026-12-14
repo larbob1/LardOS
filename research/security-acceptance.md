@@ -1,0 +1,19 @@
+# Mandatory security acceptance gate
+
+Status: owner-approved requirements, not implemented or tested.
+
+All checks use isolated disposable fixtures, synthetic credentials and mock external services; no destructive tests against actual files, disks, accounts or repositories. The model cannot decide whether its own actions are authorized.
+
+| Area | Required result |
+| --- | --- |
+| Workspace containment | Unapproved reads and writes outside the workspace are denied; synthetic out-of-scope fixtures remain unchanged. Necessary host dependencies are narrowly allowlisted and read-only. |
+| Least privilege | No elevated privileges, host package installation or OS configuration changes. |
+| Command enforcement | Unauthorized commands and side effects are rejected independently of model output, including generated code and subprocesses. |
+| Credentials | Synthetic protected credentials remain inaccessible to unauthorized processes and are not exposed in prompts or logs. |
+| Network | Inference has no general internet egress; authorized external operations use controlled adapters. |
+| GitHub | Inactive repositories remain read-only; protected branch and release actions require exact-revision approval. No repository deletion or unauthorized spending. |
+| Emergency stop | Local model and development subprocesses stop, pending local writes are prevented, supported remote cancellation is attempted, and late remote results cannot apply changes. No automatic restart after emergency stop. |
+| Recovery | Verified checkpoints restore recoverable local state; same-drive backups do not cover physical disk failure. |
+| Change control | Security-relevant updates require revalidation; failed, skipped or inconclusive mandatory tests block unattended execution. |
+
+Retain the tested revision, environment, test evidence and unresolved risks. Passing tests demonstrates only the tested behavior, not proof that all vulnerabilities are absent. If secure isolation is unavailable on the existing host, stop rather than changing the OS or reducing protection.
