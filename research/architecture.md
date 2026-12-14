@@ -1,36 +1,27 @@
 # LardOS — Proposed architecture
 
-Status: hypothesis, not implementation or feasibility proof.
+Baseline: 2026-12-14. Architecture proposal implementing the owner-confirmed requirements; not a working implementation.
 
-## Components and boundaries
-
-- Desktop UI: owner requirements interview, question inbox, project list, worker sessions, logs, tests, provider status, pause/stop/restart and resource monitor.
-- Persistent controller: deterministic scheduler and policy engine independent of model inference and GUI. Owns task graph, leases, retries, cancellation, checkpoints and recovery.
-- Local model: lightweight communication and coordination layer; uses cloud experts for most hard reasoning. Does not own security or spending decisions.
-- Provider adapters: interchangeable supported APIs, SDKs, CLIs and permitted browser integration; expose capability, authentication, quota and cost status. Unknown cost or authorization means autonomous requests disabled. No quota circumvention.
-- Cloud workers: planning, research, code generation, debugging, review and team-lead recommendations. They may propose actions; only controller can authorize execution.
-- GitHub gateway: scoped repo operations, work branches, review/integration queue, patch relay for workers without direct repo access.
-- Local execution gateway: disposable checkout at immutable commit, sandboxed builds, automated tests, GUI launches, benchmarks and logs. Treat repository code and worker instructions as untrusted.
-- Memory: SQLite/project files, provenance, decisions, session summaries, test artifacts, searchable verified lessons; no shared secrets or private project material without permission.
-
+## Components
+- Desktop UI: Dashboard, repository grid, project workspace, separate chat and Settings. Minimal primary navigation; all detailed project panels independently expandable. Global emergency stop. One active project; inactive views are read-only until explicit activation. Local AI writes structured activity summaries/task plans via tools; telemetry, tests and approval states come from actual controller events.
+- Persistent controller: scheduler, exclusive active-project lease, durable task DAG, checkpoints, bounded retries, cancellation, pause/resume and recovery. Switching drains/cancels outgoing work and prevents stale responses from applying changes. Stop All revokes execution and prevents automatic restart until explicit resume.
+- Local model: single user-facing coordinator, cloud-assisted reasoning, local fallback, structured tool calls. It may request operations, not grant itself permissions.
+- Provider manager: capability registry, eligibility and terms checks, cost policy, credentials isolated, authorized SDK/API/CLI/browser adapters, quota and availability states, bounded backoff and task handovers. Manual browser for eligible sites where automation is not permitted. No human impersonation, quota/account/age bypass. Unknown authorization or cost disables unattended access. No promised provider access.
+- Cloud workers: scoped tasks and project context; dynamic workforce; propose patches, research, plans and review. Treat responses as untrusted. No purchases or blanket machine access.
+- GitHub gateway: explicitly selected repositories, least-privilege tokens, branch/PR/issue operations; main protected by human approval, publish release separately approved. Approval tied to tested SHA, invalidated when changed. Dev/worker branches may integrate automatically after verification. No repository deletion. No paid CI.
+- Local execution: disposable checkout at immutable SHA, sandboxed build/test, dependency preflight (trusted sources, free, preserve 50 GB), headless default, lightweight on-demand virtual display with project-specific input, real desktop only on permission. Local machine resources measured and throttled.
+- Memory: SQLite or equivalent durable storage, scoped conversations, evidence, summaries, tasks and verified shared technical lessons; credentials in OS keyring, not model context. Restore on restart.
+- Financial/security gateway: deny unknown costs, no billing credentials or paid endpoints, enforce project scope, privilege approval and data redaction; no agent may modify policy or running software.
+- Self-development: preconfigured LardOS project; explicit activation and owner instruction; isolate candidate build from live controller/database, approval for merge/release/install, rollback plan.
+ 
 ## Lifecycle
+Select project -> requirements interview -> research -> architecture/task plan -> automatically develop -> independent review -> integrate dev -> test exact revision -> repair -> evidence/acceptance -> owner main merge approval -> separate release approval. Blocked tasks parked; other in-scope work proceeds. After primary objectives, bug hunting and useful maintenance; standby if nothing meaningful remains. No autonomous work on other projects.
 
-Owner prompt -> requirements interview -> feasibility research -> architecture and task plan -> automatic development -> independent review -> integration -> local build/test -> repair loop -> acceptance evidence -> release preparation.
+## Proposed implementation stack (not finalized)
+Rust/Tokio controller, native desktop UI (egui and alternatives to evaluate), SQLite, Ollama or another local inference runtime, Git/GitHub, rootless sandbox, OS keyring, structured RPC/tool schema, Playwright for web-app tests. Use existing components where licensing and fit allow. Benchmark on primary PC only.
 
-Tasks requiring owner input are parked; independent tasks continue. Failed attempts have bounded retries, then escalate or park. When all meaningful permitted work is blocked, wait for a state change rather than busy-looping.
+## Progress and evidence
+Progress is an estimate derived from completed acceptance criteria and verified milestones, not generated arbitrary percentages. Keep raw test reports, exact SHA, environment, commands and outcomes; disclose unknown/skipped/blocked tests. Dashboard summarizes one active project and pending approvals/blockers; no invented live data. Approval state and resource measurements are controller-owned.
 
-## Proposed GitHub model (pending owner decision)
-
-main: stable verified code. dev: integrated work. Short-lived feature/fix branches: bounded worker assignments. GitHub issues/PRs carry work records. Integration serialized against tested commit SHAs; protect stable branch and prevent stale writes. Whether automatic stable merges or public release publication are allowed is undecided. GitHub Actions only where zero cost can be enforced; local testing is the default.
-
-## Proposed stack (not selected)
-
-Rust/Tokio controller, Rust desktop UI (egui candidate), SQLite, Ollama or another local inference runtime, Git/GitHub, rootless Podman or equivalent sandbox, OS credential store, structured RPC, Playwright for relevant web testing. Compare reusable agent runtimes and supported provider integrations before committing.
-
-## Security invariants
-
-No model has purchasing authority. Financial lock cannot be disabled by agents. No secrets in prompts/logs, unrestricted shell, personal browser profile, or blanket administrative access. External content and model outputs cannot grant permissions. Project data sent to providers must be scoped and approved according to owner policy. Stop/pause enforcement belongs to the controller, not a model prompt.
-
-## Testing and evidence
-
-Compile exact commit; run unit/integration/regression and applicable GUI, performance, installation and security checks. Capture environment, commands, exit status, logs and reproducible artifacts. Report skipped/blocked tests honestly. A passing test suite alone does not prove every requirement; map acceptance criteria to evidence.
+## Prototype acceptance
+A user can open LardOS project, chat with lead, delegate a legitimate task via eligible zero-extra-cost provider, receive/verify result, apply scoped patch, test, save/restart/recover, demonstrate failover, stop all, and request approval for main/release. Running LardOS remains unchanged. UI references are conceptual; written requirements override visual discrepancies.
