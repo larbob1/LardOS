@@ -12,8 +12,10 @@ All checks use isolated disposable fixtures, synthetic credentials and mock exte
 | Credentials | Synthetic protected credentials remain inaccessible to unauthorized processes and are not exposed in prompts or logs. |
 | Network | Inference has no general internet egress; authorized external operations use controlled adapters. |
 | GitHub | Inactive repositories remain read-only; protected branch and release actions require exact-revision approval. No repository deletion or unauthorized spending. |
+| Financial containment | Verify with mock billing and quota states (never real purchases) that unknown costs, exhausted allowances, charge-capable credentials, purchases, paid fallback and top-ups are denied. Independently confirm provider-side controls preventing additional charges; alerts and local budgets alone do not qualify. Reject unverifiable providers. |
+| Incident response | A simulated containment or financial-policy violation stops affected execution, blocks new external actions, quarantines late results and requires owner review and passing revalidation before restart. |
 | Emergency stop | Local model and development subprocesses stop, pending local writes are prevented, supported remote cancellation is attempted, and late remote results cannot apply changes. No automatic restart after emergency stop. |
 | Recovery | Verified checkpoints restore recoverable local state; same-drive backups do not cover physical disk failure. |
 | Change control | Security-relevant updates require revalidation; failed, skipped or inconclusive mandatory tests block unattended execution. |
 
-Retain the tested revision, environment, test evidence and unresolved risks. Passing tests demonstrates only the tested behavior, not proof that all vulnerabilities are absent. If secure isolation is unavailable on the existing host, stop rather than changing the OS or reducing protection.
+Retain the tested revision, environment, test evidence and unresolved risks. Passing tests demonstrates only the tested behavior, not proof that all vulnerabilities are absent. Assume individual layers can fail; prioritize independent safeguards over model capability, speed or autonomy. If secure isolation is unavailable on the existing host, stop rather than changing the OS or reducing protection.
