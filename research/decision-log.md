@@ -6,14 +6,14 @@
 |---|---|---|---|
 | D01 | Local lead | Agreed | Semi-autonomous, single point of contact; park blockers and continue same-project work. |
 | D02 | Workforce | Agreed | Dynamic scaling within resources, quotas and coordination capacity. |
-| D03 | Reasoning | Agreed | Cloud does most complex reasoning/coding; local model coordinates and can code locally for permitted tasks. |
+| D03 | Reasoning | Agreed | Cloud does complex reasoning/coding; local model plans and coordinates. Defer cloud-dependent tasks when eligible capacity is exhausted. |
 | D04 | Planning | Agreed | Start automatically after enough requirements; escalate significant changes. |
 | D05 | Memory | Agreed | Durable local project history; share verified lessons, isolate private data. |
 | D06 | Development | Agreed | GitHub-first, local PC mainly testing/coordination. |
 | D07 | GitHub | Agreed | Automatic dev work; explicit approval before main merge and separately before release; automatic discovery of all accessible repositories; inactive repositories read-only; only active repository writable. |
 | D08 | Testing | Agreed | Auto-generate tests, optional owner criteria; pass required tests before requesting main merge; headless/virtual display, real desktop with permission. |
 | D09 | Autonomy | Agreed | Continue useful in-scope small tasks, deep bug hunting and tests; standby if exhausted. Persistent recovery. |
-| D10 | Security | Agreed | No purchases; scoped repos/tools, personal files protected; trusted free dependencies; dedicated configurable drive, minimum 2 GB free plus job headroom; no spillover. |
+| D10 | Security | Agreed | No purchases; scoped repos/tools, personal files protected; trusted free dependencies only inside workspace; no host OS modifications or privilege elevation; dedicated configurable drive, minimum 2 GB free plus job headroom; no spillover. |
 | D11 | Resources | Agreed principle | Hardware-aware scaling and defer demanding tests while PC busy; automatic gaming pause/resume with model unloaded; exact thresholds pending benchmarking. |
 | D12 | UI | Agreed | Fullscreen minimal grayscale, status colors only; dashboard active-project progress and approvals/blockers; square repository grid; expandable project workspace including agents; separate clean chat; Settings; global red Stop All. |
 | D13 | Concurrency | Agreed | Exactly one active project at a time, many workers within it; checkpoint before switching. |
@@ -24,6 +24,14 @@
 | D17 | Public-safe repository | Agreed | Keep source and documentation suitable for potential future publication; private runtime data and credentials stay outside Git; no separate publish mode or automatic visibility change. |
 | D18 | Approvals | Agreed | Explain each proposal with research, exact changes, review/test evidence, risks and alternatives with pros/cons. |
 | D19 | Model routing | Agreed | Research eligible models periodically, choose based on task fit and observed performance; independent reviewer required. |
+
+| D20 | Pending approvals | Agreed | Continue unblocked development while waiting; refresh rationale and evidence; changed candidate requires fresh approval. |
+| D21 | Scope and presence | Agreed | Work on explicitly activated project while owner is away; implement approved features and in-scope fixes/optimizations; ask before new features or changed intent. |
+| D22 | Notifications | Agreed | Dashboard-only approvals, blockers and milestones; no desktop notifications. |
+| D23 | Cloud context | Agreed | Automatically share relevant authorized active-project code when necessary with permitted providers, protecting secrets, personal and unrelated data. |
+| D24 | Recovery | Agreed | Automatic backups and recovery of memory, settings, work and agent state on dedicated drive; same-drive backup cannot protect against disk failure. |
+| D25 | Branch cleanup | Agreed | Automatically delete obsolete temporary branches only after successful verified integration; protect permanent branches and preserve untested or unique work. |
+| D26 | Host isolation | Agreed | No host OS changes, privileged installs or system modifications; provision free tools inside dedicated workspace; block if impossible. |
 
 ## Research queue
 1. Benchmark local coordinator candidates on a representative Linux PC (16 GB RAM, 8 GB VRAM). Measure structured tool reliability, latency, context memory and contention.
