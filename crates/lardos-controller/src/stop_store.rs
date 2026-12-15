@@ -614,9 +614,9 @@ mod tests {
         File::create(fixture.0.join(PENDING_NAME)).unwrap();
         assert!(matches!(
             controller.stop(false),
-            Err(crate::PersistedControllerError::Gate(PersistedGateError::Store(
+            Err(crate::PersistedControllerError::Store(
                 StoreError::InterruptedWrite
-            )))
+            ))
         ));
         assert_eq!(
             controller_status(&mut controller, 1).mode,
@@ -625,9 +625,9 @@ mod tests {
         fs::remove_file(fixture.0.join(PENDING_NAME)).unwrap();
         assert!(matches!(
             controller.stop(false),
-            Err(crate::PersistedControllerError::Gate(PersistedGateError::Gate(
-                StopError::StorageFault
-            )))
+            Err(crate::PersistedControllerError::Gate(
+                lardos_core::mock_controller::GateError::Stop(StopError::StorageFault)
+            ))
         ));
         assert_eq!(
             controller_status(&mut controller, 2).mode,
@@ -646,8 +646,159 @@ mod tests {
         File::create(fixture.0.join(PENDING_NAME)).unwrap();
         assert!(matches!(
             crate::PersistedController::restore(fixture.store()),
-            Err(crate::PersistedControllerError::Store(StoreError::InterruptedWrite))
+            Err(crate::PersistedControllerError::Store(
+                StoreError::InterruptedWrite
+            ))
         ));
+    }
+
+    fn controller_fixture(store: StopStore) -> crate::PersistedController {
+        use lardos_core::platform::{
+            Evidence, Filesystem, MockBudget, PlatformFixture, STORAGE_RESERVE_BYTES,
+        };
+
+        crate::PersistedController::restore_mock_fixture(
+            store,
+            PlatformFixture {
+                filesystem: Filesystem::NativeExt4,
+                root_identity_verified: true,
+                root_available: true,
+                free_bytes: Some(STORAGE_RESERVE_BYTES + 1024),
+                root_confinement: Evidence::Enforced,
+                owned_process_cleanup: Evidence::Enforced,
+                controller_loss_cleanup: Evidence::Enforced,
+                cpu_limit: Evidence::Enforced,
+                memory_limit: Evidence::Enforced,
+                process_limit: Evidence::Enforced,
+                gpu_memory_limit: Evidence::Unknown,
+            },
+            MockBudget {
+                cpu_millicores: 500,
+                memory_bytes: 128 * 1024 * 1024,
+                processes: 8,
+                gpu_memory_bytes: None,
+                storage_headroom_bytes: 1024,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn default_controller_cannot_restart_on_unknown_platform() {
+        use lardos_core::{mock_controller::GateError, platform::Blocker};
+
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        store.initialize_stopped().unwrap();
+        let mut controller = crate::PersistedController::restore(store).unwrap();
+        assert!(matches!(
+            controller.request_mock_restart(MockRole::Owner, restart_checks()),
+            Err(crate::PersistedControllerError::Gate(GateError::Platform(
+                Blocker::RootUnavailable
+            )))
+        ));
+        assert_eq!(
+            controller.activate_mock(MockRole::Owner, 1),
+            Err(GateError::NotReady)
+        );
+    }
+
+    #[test]
+    fn durable_controller_stop_revokes_pending_work_and_previous_lease() {
+        use lardos_core::{
+            authorization::{Denial, MockOperation, MockRequest},
+            lifecycle::Mode,
+            mock_controller::GateError,
+            mock_workflow::WorkflowError,
+        };
+
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        store.initialize_stopped().unwrap();
+        let mut controller = controller_fixture(store);
+        assert_eq!(
+            controller.activate_mock(MockRole::Owner, 1),
+            Err(GateError::NotReady)
+        );
+        controller
+            .request_mock_restart(MockRole::Owner, restart_checks())
+            .unwrap();
+        assert_eq!(
+            controller_status(&mut controller, 1).mode,
+            Mode::Operational
+        );
+        let lease = controller.activate_mock(MockRole::Owner, 1).unwrap();
+        let request = MockRequest {
+            id: 1,
+            lease,
+            operation: MockOperation::Draft,
+            candidate: None,
+            expires_at: 100,
+        };
+        controller.begin_mock(MockRole::Lead, request, 1).unwrap();
+        controller.stop(false).unwrap();
+        assert_eq!(
+            controller.complete_mock(MockRole::Lead, request, 2),
+            Err(GateError::NotReady)
+        );
+        controller
+            .request_mock_restart(MockRole::Owner, restart_checks())
+            .unwrap();
+        let next = controller.activate_mock(MockRole::Owner, 1).unwrap();
+        assert_ne!(lease, next);
+        assert_eq!(
+            controller.begin_mock(MockRole::Lead, request, 3),
+            Err(GateError::Workflow(WorkflowError::Policy(
+                Denial::StaleLease
+            )))
+        );
+        let fresh = MockRequest {
+            lease: next,
+            ..request
+        };
+        controller.begin_mock(MockRole::Lead, fresh, 3).unwrap();
+        controller.complete_mock(MockRole::Lead, fresh, 4).unwrap();
+    }
+
+    #[test]
+    fn durable_controller_write_failure_revokes_pending_work() {
+        use lardos_core::{
+            authorization::{MockOperation, MockRequest},
+            lifecycle::Mode,
+            mock_controller::GateError,
+        };
+
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        store.initialize_stopped().unwrap();
+        let mut controller = controller_fixture(store);
+        controller
+            .request_mock_restart(MockRole::Owner, restart_checks())
+            .unwrap();
+        let lease = controller.activate_mock(MockRole::Owner, 1).unwrap();
+        let request = MockRequest {
+            id: 1,
+            lease,
+            operation: MockOperation::Draft,
+            candidate: None,
+            expires_at: 100,
+        };
+        controller.begin_mock(MockRole::Lead, request, 1).unwrap();
+        File::create(fixture.0.join(PENDING_NAME)).unwrap();
+        assert!(matches!(
+            controller.stop(true),
+            Err(crate::PersistedControllerError::Store(
+                StoreError::InterruptedWrite
+            ))
+        ));
+        assert_eq!(
+            controller.complete_mock(MockRole::Lead, request, 2),
+            Err(GateError::NotReady)
+        );
+        assert_eq!(
+            controller_status(&mut controller, 1).mode,
+            Mode::SecurityLockdown
+        );
     }
 
     #[test]
