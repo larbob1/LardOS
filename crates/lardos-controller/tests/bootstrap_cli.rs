@@ -39,3 +39,29 @@ fn unknown_or_extra_arguments_are_rejected() {
         assert!(String::from_utf8_lossy(&result.stderr).contains("No operation performed"));
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn storage_probe_requires_a_single_absolute_directory() {
+    for args in [
+        &["--probe-storage-root"][..],
+        &["--probe-storage-root", "/proc/self", "extra"][..],
+    ] {
+        assert_eq!(run(args).status.code(), Some(2));
+    }
+
+    let relative = run(&["--probe-storage-root", "."]);
+    assert_eq!(relative.status.code(), Some(1));
+    assert!(relative.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&relative.stderr).contains("AbsolutePathRequired"));
+
+    let proc = run(&["--probe-storage-root", "/proc/self"]);
+    assert_eq!(proc.status.code(), Some(1));
+    assert!(proc.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&proc.stderr).contains("UnsupportedFilesystem"));
+
+    let file = run(&["--probe-storage-root", "/proc/self/mountinfo"]);
+    assert_eq!(file.status.code(), Some(1));
+    assert!(file.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&file.stderr).contains("NotADirectory"));
+}

@@ -1,8 +1,10 @@
-//! Inert development entry point; only a fixed read-only subprocess probe is supported.
+//! Read-only development entry point for controller and storage diagnostics.
 #![forbid(unsafe_code)]
 
 #[cfg(unix)]
 mod private_probe;
+#[cfg(target_os = "linux")]
+mod storage_probe;
 
 use lardos_controller::Controller;
 use lardos_core::{
@@ -17,6 +19,10 @@ fn main() -> ExitCode {
     match (args.next(), args.next()) {
         (None, None) => print_status(),
         (Some(arg), None) if arg == "--status" => print_status(),
+        #[cfg(target_os = "linux")]
+        (Some(arg), Some(root)) if arg == "--probe-storage-root" && args.next().is_none() => {
+            probe_storage_root(std::path::Path::new(&root))
+        }
         #[cfg(unix)]
         (Some(arg), None) if arg == "--serve-private-status" => serve_private_status(),
         #[cfg(unix)]
@@ -34,11 +40,27 @@ fn main() -> ExitCode {
             );
             #[cfg(unix)]
             println!("Run --probe-private-status for a read-only subprocess communication check.");
+            #[cfg(target_os = "linux")]
+            println!("Run --probe-storage-root ABSOLUTE_DIRECTORY to check its Linux mount.");
             ExitCode::SUCCESS
         }
         _ => {
             eprintln!("Unsupported arguments. No operation performed. See --help.");
             ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn probe_storage_root(root: &std::path::Path) -> ExitCode {
+    match storage_probe::check(root) {
+        Ok(()) => {
+            println!("storage_probe=ok filesystem=ext4 mount=writable identity=stable");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Storage root probe blocked ({error:?}).");
+            ExitCode::FAILURE
         }
     }
 }

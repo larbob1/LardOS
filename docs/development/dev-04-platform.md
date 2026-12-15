@@ -7,3 +7,15 @@ Platform fixtures explicitly distinguish Unknown, Unsupported, Observed and Enfo
 Success is only synthetic preflight readiness, not an authorization token, production capability attestation, resource reservation or proof that a particular numeric limit is enforceable. Actual limit-specific evidence, aggregate available capacity, device selection, authentic root identity and enforcement, trusted observations, CPU-only isolation, dynamic resource scheduling, disconnect handling, OS-level containment and descendant cleanup remain future integration/testing work. Do not accept untrusted fixture values from agents. No formatting, mounting or configuration changes permitted. No automatic fallback to another storage root or weaker controls.
 
 Seven new unit tests cover valid CPU fixture, root availability/identity, filesystems, reserve boundary, overflow/zero budgets, mandatory enforcement evidence and GPU monitoring versus enforced limit. Expected Linux inventory 52 tests; latest code not compiled or tested. Last reported 26/31 passes at dfca520, five Unix socket tests unresolved. DEV-03 and DEV-04 model work remains unvalidated. No tests removed, no acceptance waived. Batch local validation next; run all tests and report actual failures, do not bypass security restrictions.
+
+## DEV-04B — Read-only Linux storage-root probe
+
+Run the probe on an existing, explicitly authorized absolute directory:
+
+```sh
+cargo run --offline --locked -p lardos-controller -- --probe-storage-root /path/to/authorized-root
+```
+
+The probe opens the selected directory, reads the descriptor's kernel mount ID from `/proc/self/fdinfo`, and finds its unique entry in the current process's mount table. It requires kernel ext4 and a read/write mount and superblock. With the original directory held open, it then checks whether the selected path still resolves to the same mount, device and inode. Missing, ambiguous or oversized evidence blocks the probe. [Kernel procfs documentation](https://docs.kernel.org/filesystems/proc.html) · [Mount table format](https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html)
+
+Success is a point-in-time mount and directory identity check. Write access, space and job headroom, confinement, physical storage identity, and revalidation at effect boundaries remain separate. The probe reads kernel metadata and leaves the selected filesystem intact. [Validation](validation/dev-04-storage-probe.md)
