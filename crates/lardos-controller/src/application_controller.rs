@@ -45,6 +45,39 @@ impl From<GateError> for ControllerError {
 
 pub type Result<T> = std::result::Result<T, ControllerError>;
 
+/// Presentation metadata only; never an execution capability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewStage {
+    Idle,
+    AwaitingDraft,
+    AwaitingReview,
+    AwaitingOwner,
+    Expired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixtureStatus {
+    pub mode: Mode,
+    pub active_project: Option<i64>,
+    pub review_stage: ReviewStage,
+    pub assignment_id: Option<i64>,
+    pub proposal_id: Option<u64>,
+    pub proposal_expired: bool,
+    pub execution_enabled: bool,
+    pub live_providers_enabled: bool,
+}
+
+/// Owner-visible copy of the exact reviewed draft and its acceptance criteria.
+/// Equality against the pending controller-owned snapshot is required on approval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftReview {
+    pub assignment: Assignment,
+    pub acceptance: String,
+    pub draft: String,
+    pub reviewer: Worker,
+    pub review_note: String,
+}
+
 struct Pending {
     assignment: Assignment,
     request: MockRequest,
@@ -110,6 +143,29 @@ impl ApplicationController {
 
     pub fn active_project(&self) -> Option<i64> {
         self.active.map(|(project, _)| project)
+    }
+
+    /// Read-only synthetic status. Expiry is reported without mutating state.
+    pub fn fixture_status(&self, actor: MockRole) -> Result<FixtureStatus> {
+        Self::owner(actor)?;
+        let now = self.clock.elapsed().as_secs();
+        let review_stage = match &self.pending {
+            None => ReviewStage::Idle,
+            Some(p) if now >= p.request.expires_at => ReviewStage::Expired,
+            Some(p) if p.draft.is_none() => ReviewStage::AwaitingDraft,
+            Some(p) if p.review.is_none() => ReviewStage::AwaitingReview,
+            Some(_) => ReviewStage::AwaitingOwner,
+        };
+        Ok(FixtureStatus {
+            mode: self.mode(),
+            active_project: self.active_project(),
+            review_stage,
+            assignment_id: self.pending.as_ref().map(|p| p.assignment.id),
+            proposal_id: self.pending_proposal.as_ref().map(|p| p.id),
+            proposal_expired: self.pending_proposal.as_ref().is_some_and(|p| now >= p.expires_at),
+            execution_enabled: false,
+            live_providers_enabled: false,
+        })
     }
 
     fn owner(actor: MockRole) -> Result<()> {
@@ -492,20 +548,44 @@ impl ApplicationController {
         Ok(())
     }
 
-    /// Explicit owner approval of this exact synthetic draft/review.
+    /// Inspect the complete reviewed text before deciding. Read-only.
+    pub fn review_snapshot(&self, actor: MockRole, assignment: &Assignment) -> Result<DraftReview> {
+        Self::owner(actor)?;
+        self.require_ready()?;
+        let pending = self.pending.as_ref().ok_or(ControllerError::StaleAssignment)?;
+        if &pending.assignment != assignment
+            || self.active_project() != Some(assignment.project)
+            || self.clock.elapsed().as_secs() >= pending.request.expires_at
+        {
+            return Err(ControllerError::StaleAssignment);
+        }
+        let draft = pending.draft.as_ref().ok_or(ControllerError::ReviewRequired)?;
+        let (reviewer, note) = pending.review.as_ref().ok_or(ControllerError::ReviewRequired)?;
+        Ok(DraftReview {
+            assignment: assignment.clone(),
+            acceptance: self.store.assignment_acceptance(assignment)?,
+            draft: draft.clone(),
+            reviewer: *reviewer,
+            review_note: note.clone(),
+        })
+    }
+
+    /// Explicit synthetic owner approval requires the exact reviewed snapshot.
     /// No external integration, execution, or real approval is performed.
     pub fn approve_draft(
-        &mut self, actor: MockRole, assignment: &Assignment,
+        &mut self, actor: MockRole, snapshot: &DraftReview,
     ) -> Result<AttemptState> {
         Self::owner(actor)?;
-        let request = self.check_pending(assignment)?;
-        let (draft, reviewer, review_note) = {
-            let pending = self.pending.as_ref().ok_or(ControllerError::InconsistentState)?;
-            let draft = pending.draft.as_ref().ok_or(ControllerError::ReviewRequired)?;
-            let (reviewer, review_note) = pending.review.as_ref().ok_or(ControllerError::ReviewRequired)?;
-            (draft.clone(), *reviewer, review_note.clone())
+        let request = self.check_pending(&snapshot.assignment)?;
+        let current = match self.review_snapshot(actor, &snapshot.assignment) {
+            Ok(current) => current,
+            Err(error) => return Err(error),
         };
-        self.finish(assignment, request, Outcome::Success, &draft, Some((reviewer, &review_note)))
+        if &current != snapshot {
+            return Err(ControllerError::InvalidReview);
+        }
+        self.finish(&current.assignment, request, Outcome::Success, &current.draft,
+            Some((current.reviewer, &current.review_note)))
     }
 
     /// Failure or retry only; success must pass the draft/review/owner sequence.
