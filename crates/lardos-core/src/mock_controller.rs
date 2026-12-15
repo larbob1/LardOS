@@ -17,7 +17,7 @@ pub enum GateError {
     Lifecycle(InvalidTransition),
 }
 
-/// Owns a fixed synthetic platform/budget and a single mock workflow.
+/// Owns a synthetic platform observation, fixed budget and single mock workflow.
 /// Readiness is a conjunction, never an execution permission.
 #[derive(Debug)]
 pub struct MockController {
@@ -78,6 +78,21 @@ impl MockController {
     pub fn stop(&mut self, incident: bool) -> Result<StopRecord, GateError> {
         self.workflow.invalidate();
         self.stop_gate.stop(incident).map_err(GateError::Stop)
+    }
+
+    /// Replace the synthetic observation from the trusted test harness.
+    /// Any failed required check invalidates work and permanently closes this
+    /// instance, including an outstanding restart write. No automatic resume.
+    pub fn update_platform_fixture(
+        &mut self,
+        platform: PlatformFixture,
+    ) -> Result<(), GateError> {
+        self.platform = platform;
+        if let Err(blocker) = check_fixture(&self.platform, self.budget) {
+            self.storage_failed();
+            return Err(GateError::Platform(blocker));
+        }
+        Ok(())
     }
 
     /// A storage or observation fault cannot be cleared in this instance.
@@ -150,7 +165,7 @@ mod tests {
     use super::*;
     use crate::{
         authorization::{Denial, MockOperation},
-        platform::{Evidence, Filesystem, STORAGE_RESERVE_BYTES},
+        platform::{Evidence, Filesystem, Requirement, STORAGE_RESERVE_BYTES},
         stop_gate::Latch,
     };
 
@@ -313,5 +328,104 @@ mod tests {
             Err(GateError::Stop(StopError::StorageFault))
         );
         assert!(!controller.mock_ready());
+    }
+
+    #[test]
+    fn root_loss_revokes_work_and_restoration_does_not_rearm() {
+        let mut controller = stopped(platform());
+        arm(&mut controller);
+        let lease = controller.activate(MockRole::Owner, 1).unwrap();
+        let req = request(lease, 1);
+        controller.begin(MockRole::Lead, req, 1).unwrap();
+        let lost = PlatformFixture {
+            root_available: false,
+            ..platform()
+        };
+        assert_eq!(
+            controller.update_platform_fixture(lost),
+            Err(GateError::Platform(Blocker::RootUnavailable))
+        );
+        assert!(!controller.mock_ready());
+        assert_eq!(
+            controller.complete(MockRole::Lead, req, 2),
+            Err(GateError::NotReady)
+        );
+        assert_eq!(controller.update_platform_fixture(platform()), Ok(()));
+        assert!(!controller.mock_ready());
+        assert_eq!(
+            controller.request_restart(MockRole::Owner, checks()),
+            Err(GateError::Stop(StopError::StorageFault))
+        );
+    }
+
+    #[test]
+    fn capability_loss_during_restart_blocks_late_ack() {
+        let mut controller = stopped(platform());
+        let armed = controller.request_restart(MockRole::Owner, checks()).unwrap();
+        let lost = PlatformFixture {
+            root_confinement: Evidence::Unknown,
+            ..platform()
+        };
+        assert_eq!(
+            controller.update_platform_fixture(lost),
+            Err(GateError::Platform(Blocker::NotEnforced(
+                Requirement::RootConfinement,
+                Evidence::Unknown
+            )))
+        );
+        assert_eq!(controller.update_platform_fixture(platform()), Ok(()));
+        assert_eq!(
+            controller.confirm_write(armed),
+            Err(GateError::Stop(StopError::StorageFault))
+        );
+        assert!(!controller.mock_ready());
+    }
+
+    #[test]
+    fn storage_pressure_and_enforcement_loss_close_admission() {
+        for (observation, expected) in [
+            (
+                PlatformFixture {
+                    free_bytes: Some(STORAGE_RESERVE_BYTES),
+                    ..platform()
+                },
+                Blocker::InsufficientStorage,
+            ),
+            (
+                PlatformFixture {
+                    memory_limit: Evidence::Observed,
+                    ..platform()
+                },
+                Blocker::NotEnforced(Requirement::MemoryLimit, Evidence::Observed),
+            ),
+        ] {
+            let mut controller = stopped(platform());
+            arm(&mut controller);
+            let lease = controller.activate(MockRole::Owner, 1).unwrap();
+            assert_eq!(
+                controller.update_platform_fixture(observation),
+                Err(GateError::Platform(expected))
+            );
+            assert_eq!(
+                controller.begin(MockRole::Lead, request(lease, 1), 1),
+                Err(GateError::NotReady)
+            );
+        }
+    }
+
+    #[test]
+    fn valid_observation_refresh_preserves_pending_work() {
+        let mut controller = stopped(platform());
+        arm(&mut controller);
+        let lease = controller.activate(MockRole::Owner, 1).unwrap();
+        let req = request(lease, 1);
+        controller.begin(MockRole::Lead, req, 1).unwrap();
+        let refreshed = PlatformFixture {
+            free_bytes: Some(STORAGE_RESERVE_BYTES + 4096),
+            ..platform()
+        };
+        assert_eq!(controller.update_platform_fixture(refreshed), Ok(()));
+        assert!(controller.mock_ready());
+        assert_eq!(controller.complete(MockRole::Lead, req, 2), Ok(()));
     }
 }
