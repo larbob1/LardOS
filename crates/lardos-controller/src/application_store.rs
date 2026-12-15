@@ -268,6 +268,19 @@ impl ApplicationStore {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Correlation value for inert proposal snapshots, not authentication.
+    pub(crate) fn fixture_session_id(&self) -> Result<Vec<u8>> {
+        let value: Vec<u8> = self.db.query_row(
+            "SELECT session_id FROM scheduler_control WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )?;
+        if value.len() != 16 {
+            return Err(StoreError::InvalidSchema);
+        }
+        Ok(value)
+    }
+
     pub(crate) fn fixture_latch(&self) -> Result<lardos_core::stop_gate::StopRecord> {
         let bytes: Vec<u8> = self.db.query_row(
             "SELECT record FROM fixture_controller_latch WHERE singleton=1",
