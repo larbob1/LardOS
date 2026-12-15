@@ -1,8 +1,8 @@
 # LardOS version archive
 
-This branch stores historical releases and backups, not ongoing development. Use `dev` for current development, `research` for research and planning, and `main` for stable releases. All changes require explicit owner approval.
+This branch stores historical releases and backups, not ongoing development. Use `dev` for current development, `research` for research and planning, `proposals` for unapproved scope ideas, and `main` for stable releases. All changes require explicit owner approval.
 
-- `ui/Dev0.0.01/`: seven exact historical UI HTML revisions.
+- `ui/Dev0.0.01/`: seven exact historical UI HTML revisions plus the separately archived Revision 7 workspace header logo correction.
 - `development/Dev0.0.01/`: exact development checkpoint, including its original documentation and UI.
 - `research/Dev0.0.01/`: original research branch snapshot.
 - `releases/`: reserved for old stable releases; none exist yet.

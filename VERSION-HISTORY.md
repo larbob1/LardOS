@@ -14,4 +14,11 @@ Development checkpoint: `1e85df5f8e42411b66569bedb6818e9bd5dd5d08`. Research sna
 | [6](ui/Dev0.0.01/Revision-6.html) | `4fc88f40376f12d040e226878bc249b33f72ef87` | `c29487591285bba6df7d955bfcfa93eb30782170` |
 | [7](ui/Dev0.0.01/Revision-7.html) | `2cfb1a0c236f826d094b2f256126e8f7210a37f7` | `40b34ae445e4e3a95f78e31f1debb329533c6289` |
 
+### Revision 7 — approved workspace header logo correction
+
+- [Exact corrected HTML](ui/Dev0.0.01/Revision-7-logo-correction.html)
+- Source commit: `0684404a47d960fff2a3b18a6a3c30484759f930`
+- Original HTML blob: `994767a979f15888c5eaa1e187d5d9230eaf6c76`
+- Original Revision 7 and the pre-correction development checkpoint remain unchanged.
+
 No stable release has been published. Future archived snapshots require owner approval.
