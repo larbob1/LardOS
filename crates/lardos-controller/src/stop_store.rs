@@ -537,6 +537,119 @@ mod tests {
         ));
     }
 
+    fn controller_status(
+        controller: &mut crate::PersistedController,
+        id: u64,
+    ) -> lardos_core::protocol::StatusReply {
+        use lardos_core::{
+            protocol::{Operation, Request, VERSION},
+            wire,
+        };
+
+        controller
+            .submit_status_frame(&wire::encode(Request {
+                version: VERSION,
+                id,
+                operation: Operation::Status,
+            }))
+            .unwrap();
+        let reply = controller.next_status().unwrap();
+        assert_eq!(reply.id, id);
+        assert!(!reply.execution_enabled);
+        assert!(!reply.live_providers_enabled);
+        reply
+    }
+
+    #[test]
+    fn controller_restores_every_latch_without_arming() {
+        use lardos_core::lifecycle::Mode;
+
+        for (latch, mode) in [
+            (Latch::Stopped, Mode::EmergencyStopped),
+            (Latch::Incident, Mode::SecurityLockdown),
+            (Latch::Armed, Mode::SecurityLockdown),
+        ] {
+            let fixture = Fixture::new();
+            let mut store = fixture.store();
+            store.initialize_stopped().unwrap();
+            store.commit(record(2, latch)).unwrap();
+            let mut controller = crate::PersistedController::restore(store).unwrap();
+            assert_eq!(controller_status(&mut controller, 1).mode, mode);
+            drop(controller);
+            assert_eq!(fixture.store().load().unwrap(), record(2, latch));
+        }
+    }
+
+    #[test]
+    fn controller_stop_persists_and_incident_cannot_be_downgraded() {
+        use lardos_core::lifecycle::Mode;
+
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        store.initialize_stopped().unwrap();
+        let mut controller = crate::PersistedController::restore(store).unwrap();
+        assert_eq!(controller.stop(false).unwrap(), record(2, Latch::Stopped));
+        assert_eq!(
+            controller_status(&mut controller, 1).mode,
+            Mode::EmergencyStopped
+        );
+        assert_eq!(controller.stop(true).unwrap(), record(3, Latch::Incident));
+        assert_eq!(controller.stop(false).unwrap(), record(4, Latch::Incident));
+        assert_eq!(
+            controller_status(&mut controller, 2).mode,
+            Mode::SecurityLockdown
+        );
+        drop(controller);
+        assert_eq!(fixture.store().load().unwrap(), record(4, Latch::Incident));
+    }
+
+    #[test]
+    fn controller_storage_failure_escalates_and_stays_blocked() {
+        use lardos_core::lifecycle::Mode;
+
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        store.initialize_stopped().unwrap();
+        let mut controller = crate::PersistedController::restore(store).unwrap();
+        File::create(fixture.0.join(PENDING_NAME)).unwrap();
+        assert!(matches!(
+            controller.stop(false),
+            Err(crate::PersistedControllerError::Gate(PersistedGateError::Store(
+                StoreError::InterruptedWrite
+            )))
+        ));
+        assert_eq!(
+            controller_status(&mut controller, 1).mode,
+            Mode::SecurityLockdown
+        );
+        fs::remove_file(fixture.0.join(PENDING_NAME)).unwrap();
+        assert!(matches!(
+            controller.stop(false),
+            Err(crate::PersistedControllerError::Gate(PersistedGateError::Gate(
+                StopError::StorageFault
+            )))
+        ));
+        assert_eq!(
+            controller_status(&mut controller, 2).mode,
+            Mode::SecurityLockdown
+        );
+    }
+
+    #[test]
+    fn controller_restore_rejects_missing_and_interrupted_records() {
+        let fixture = Fixture::new();
+        assert!(matches!(
+            crate::PersistedController::restore(fixture.store()),
+            Err(crate::PersistedControllerError::Store(StoreError::MissingRecord))
+        ));
+        fixture.store().initialize_stopped().unwrap();
+        File::create(fixture.0.join(PENDING_NAME)).unwrap();
+        assert!(matches!(
+            crate::PersistedController::restore(fixture.store()),
+            Err(crate::PersistedControllerError::Store(StoreError::InterruptedWrite))
+        ));
+    }
+
     #[test]
     fn synced_store_acknowledges_only_the_current_stop_gate_write() {
         let fixture = Fixture::new();
