@@ -1,0 +1,12 @@
+[package]
+name = "lardos-controller"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+lardos-core = { path = "../lardos-core", version = "=0.1.0" }
+
+[lints]
+workspace = true

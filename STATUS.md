@@ -1,3 +1,13 @@
 # Development status
 
-Phase 0. Functional application: not started and not authorized. Stable release: none. Corrected Revision 7 is the frozen UI baseline; [HTML](ui-preview/LardOS-Dev0.0.01.html), blob 994767a979f15888c5eaa1e187d5d9230eaf6c76. [Checkpoint](ui-preview/CHECKPOINT.md). Native GUI, real browser accessibility and application acceptance are pending. The research/ files on this branch are the D01–D48 historical snapshot. Current D01–D50 and all active blockers are maintained in [canonical status](https://github.com/larbob1/LardOS/blob/research/STATUS.md) and [research queue](https://github.com/larbob1/LardOS/blob/research/planning/research-queue.md); no duplicated live status.
+Phase 1 authorized: DEV-01–05 on dev. [Authorization and plan](docs/development/phase-1.md).
+
+| Task | State |
+| --- | --- |
+| DEV-01 Rust foundation | In progress: initial workspace, inert CLI and tests authored; Cargo build/test and generated lockfile pending |
+| DEV-02 controller lifecycle | Not started |
+| DEV-03 independent authorization | Not started |
+| DEV-04 platform supervision | Not started |
+| DEV-05 emergency stop | Not started |
+
+No production security acceptance, live providers, autonomous execution or stable release. The frozen UI is [corrected Revision 7](ui-preview/LardOS-Dev0.0.01.html), blob 994767a979f15888c5eaa1e187d5d9230eaf6c76. The local research/ directory is historical D01–D48. Canonical planning D01–D56 is pinned in the Phase 1 record; its pre-authorization status is superseded only by this explicitly authorized scope. No further work beyond DEV-01–05 without approval.

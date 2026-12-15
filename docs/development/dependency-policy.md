@@ -1,0 +1,7 @@
+# Dependency and license policy — DEV-01
+
+Current direct dependencies: lardos-controller -> lardos-core (workspace path, exact internal version 0.1.0); zero external Rust crates. Standard library and compiler are existing development-toolchain components. No package install, network dependency fetch, model download or new spending authorized by this checkpoint. Workspace minimum Rust 1.85 is a provisional choice, not tested compatibility. No final project license chosen; packages explicitly non-publishable.
+
+Before adding a third-party component, record exact name/version, trusted source, integrity/provenance evidence, purpose, license and transitive compatibility, security advisories, supported platforms and resource/portability impact. Resolve license compatibility before adoption/distribution; seek owner decision if unresolved. Pin versions and retain generated Cargo.lock for application builds. Prefer offline reproducible validation after authorized dependency acquisition. No automatic host changes, paid services or unverified artifacts. Dependencies must never receive authority beyond the controller's independently enforced policy.
+
+Ignore rules are defense in depth, not secret storage or containment. Keep credentials, private runtime data and personal paths out of Git and prompts. Inspect staged changes for accidental data. No publishing or stable release before owner approval.

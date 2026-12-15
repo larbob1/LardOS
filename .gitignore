@@ -1,0 +1,18 @@
+# Build artifacts. Keep Cargo.lock under version control once Cargo generates it.
+/target/
+
+# Local-only runtime and test data; never place real credentials in source.
+/local/
+/runtime/
+/test-output/
+/.env
+/.env.*
+!/.env.example
+*.pem
+*.key
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm

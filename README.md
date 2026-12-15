@@ -1,19 +1,19 @@
 # LardOS — Development
 
-Phase 0 only. No functional development is authorized. Current content is an approved UI-only mockup plus a historical planning snapshot, not a running application.
+Phase 1 secure-core development has begun following explicit owner authorization. This branch contains a frozen UI preview and initial Rust workspace, not a working AI application.
 
-[Agent instructions](AGENTS.md) · [Development status](STATUS.md) · [Frozen UI preview](ui-preview/LardOS-Dev0.0.01.html) · [UI checkpoint](ui-preview/CHECKPOINT.md)
+[Agent instructions](AGENTS.md) · [Development status](STATUS.md) · [Phase 1 scope and validation](docs/development/phase-1.md) · [Frozen UI preview](ui-preview/LardOS-Dev0.0.01.html) · [UI checkpoint](ui-preview/CHECKPOINT.md)
 
-[Agent instructions](https://github.com/larbob1/LardOS/blob/research/AGENTS.md) · [Current status](https://github.com/larbob1/LardOS/blob/research/STATUS.md) · [Handoff](https://github.com/larbob1/LardOS/blob/research/HANDOFF.md) · [Decision log](https://github.com/larbob1/LardOS/blob/research/planning/decision-log.md) · [Research index](https://github.com/larbob1/LardOS/blob/research/RESEARCH-INDEX.md)
+The workspace contains lardos-core and lardos-controller. Initial executable supports status/version/help only, with no workload or provider operations. Build/test evidence pending; see the Phase 1 validation instructions. No stable release or unattended operation.
 
-The local research/ directory is the retained D01–D48 checkpoint, not a competing current specification. Current decisions D01–D50 live on research. Do not synchronize historical copies automatically or modify frozen HTML (blob 994767a979f15888c5eaa1e187d5d9230eaf6c76). No Rust scaffolding until separate owner approval.
+Planning baseline: [final specification](https://github.com/larbob1/LardOS/blob/b3adfbd7f1d299b759d25f5402f6604f1128d54c/architecture/final-planning-specification.md), [development backlog](https://github.com/larbob1/LardOS/blob/b3adfbd7f1d299b759d25f5402f6604f1128d54c/planning/development-backlog.md), [decisions](https://github.com/larbob1/LardOS/blob/b3adfbd7f1d299b759d25f5402f6604f1128d54c/planning/decision-log.md). Local research/ is a retained D01–D48 snapshot; do not synchronize it automatically. Preserve frozen HTML blob 994767a979f15888c5eaa1e187d5d9230eaf6c76.
 
 ## Branch navigation
 
-- [main](https://github.com/larbob1/LardOS/tree/main): stable, owner-approved releases.
-- [dev](https://github.com/larbob1/LardOS/tree/dev): approved development and frozen UI preview.
+- [main](https://github.com/larbob1/LardOS/tree/main): stable owner-approved releases.
+- [dev](https://github.com/larbob1/LardOS/tree/dev): approved development and frozen UI.
 - [research](https://github.com/larbob1/LardOS/tree/research): canonical planning and research.
-- [proposals](https://github.com/larbob1/LardOS/tree/proposals): unapproved scope proposals and dispositions.
+- [proposals](https://github.com/larbob1/LardOS/tree/proposals): unapproved scope proposals.
 - [version](https://github.com/larbob1/LardOS/tree/version): historical checkpoints and releases.
 
-Legacy Research and Dev0.0.01 remain preserved; their retirement is not approved.
+Legacy branches remain preserved. No UI redesign, live provider activation, additional spending, host modifications or release authorized.
