@@ -7,6 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 const SCHEMA_1: &str = include_str!("../migrations/0001_application.sql");
 const SCHEMA_2: &str = include_str!("../migrations/0002_scheduler.sql");
 const SCHEMA_3: &str = include_str!("../migrations/0003_scheduler_integrity.sql");
+const SCHEMA_4: &str = include_str!("../migrations/0004_fixture_controller.sql");
 const MAX_ROWS: i64 = 100;
 
 #[derive(Debug)]
@@ -129,11 +130,11 @@ pub struct HistoryEntry {
 
 /// Owns the only connection. All mutation requires exclusive Rust access.
 /// In-memory only until production storage and dependency gates are satisfied.
-pub struct ApplicationStore {
+pub(crate) struct ApplicationStore {
     db: Connection,
 }
 
-fn valid_text(value: &str, maximum: usize) -> bool {
+pub(crate) fn valid_text(value: &str, maximum: usize) -> bool {
     !value.trim().is_empty() && value.len() <= maximum && !value.contains('\0')
 }
 
@@ -148,7 +149,7 @@ impl ApplicationStore {
     pub fn new_fixture() -> Result<Self> {
         let db = Connection::open_in_memory()?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA max_page_count=4096;")?;
-        for (version, migration) in [(0_i64, SCHEMA_1), (1, SCHEMA_2), (2, SCHEMA_3)] {
+        for (version, migration) in [(0_i64, SCHEMA_1), (1, SCHEMA_2), (2, SCHEMA_3), (3, SCHEMA_4)] {
             let actual: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
             if actual != version {
                 return Err(StoreError::InvalidSchema);
@@ -157,7 +158,7 @@ impl ApplicationStore {
         }
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         let foreign_keys: i64 = db.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
-        if version != 3 || foreign_keys != 1 {
+        if version != 4 || foreign_keys != 1 {
             return Err(StoreError::InvalidSchema);
         }
         Ok(Self { db })
@@ -266,6 +267,72 @@ impl ApplicationStore {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    pub(crate) fn fixture_latch(&self) -> Result<lardos_core::stop_gate::StopRecord> {
+        let bytes: Vec<u8> = self.db.query_row(
+            "SELECT record FROM fixture_controller_latch WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )?;
+        lardos_core::stop_gate::StopRecord::decode(&bytes).map_err(|_| StoreError::InvalidSchema)
+    }
+
+    /// Acknowledge the controller's exact next record and clear scheduler
+    /// admission in the same in-memory transaction. Not disk durability.
+    pub(crate) fn commit_fixture_latch(
+        &mut self,
+        expected: lardos_core::stop_gate::StopRecord,
+        next: lardos_core::stop_gate::StopRecord,
+    ) -> Result<()> {
+        use lardos_core::stop_gate::Latch;
+        if expected.generation.checked_add(1) != Some(next.generation) {
+            return Err(StoreError::InvalidSchema);
+        }
+        let (state, reason) = match next.latch {
+            Latch::Stopped => ("cancelled", "Owner stopped synthetic work"),
+            Latch::Incident => ("interrupted", "Incident requires reconciliation"),
+            Latch::Armed => ("interrupted", "Restart requires fresh assignment"),
+        };
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE fixture_controller_latch SET record=? WHERE singleton=1 AND record=?",
+            params![next.encode().as_slice(), expected.encode().as_slice()],
+        )?;
+        if changed != 1 {
+            return Err(StoreError::InvalidSchema);
+        }
+        tx.execute(
+            "UPDATE task_attempts SET state=?,result=? WHERE state='running'",
+            params![state, reason],
+        )?;
+        let changed = tx.execute(
+            "UPDATE scheduler_control SET project_id=NULL,mode='stopped',
+             generation=generation+1,session_id=randomblob(16) WHERE singleton=1",
+            [],
+        )?;
+        if changed != 1 {
+            return Err(StoreError::InvalidSchema);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn project_available(&self, project: i64) -> Result<bool> {
+        validate_id(project)?;
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND archived=0)",
+            [project],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn next_ready_task(&self) -> Result<Option<(i64, i64)>> {
+        Ok(self.db.query_row(
+            "SELECT project_id,id FROM scheduler_ready ORDER BY priority DESC,id LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?)
+    }
+
     pub fn select_project(&mut self, project: i64) -> Result<()> {
         validate_id(project)?;
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -362,10 +429,6 @@ impl ApplicationStore {
         }
         tx.commit()?;
         Ok(state)
-    }
-
-    pub fn stop(&mut self) -> Result<()> {
-        self.halt("cancelled", "Owner stopped synthetic work")
     }
 
     /// Synthetic recovery transition only; there is no disk reopening here.
