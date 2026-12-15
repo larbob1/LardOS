@@ -28,3 +28,7 @@ Previous three formatting corrections passed. New formatting findings in authori
 Five Unix stream failures repeat prior [diagnostics](dev-02a-c-diagnostics.md): three client read-timeout setup denials, one client write denial, one adapter PermissionDenied with underlying operation unknown. Sandbox policy suspected, not confirmed. No restriction changed or bypassed. Five tests remain failed/unverified; do not skip or treat as passing.
 
 DEV-03–05: all 29 synthetic model tests passed. This does not establish authenticated identity, actual OS enforcement, durable latch or cancellation, persistent controller operation or production acceptance. DEV-01 remains accepted; DEV-02–05 remain open. Next: apply exact whitespace patch and verify, then connect independent models via an inert synthetic composition; actual transport and platform acceptance require permitted compatible test evidence. No live operation or later-phase authorization implied.
+
+## Formatting follow-up
+
+Owner supplied the complete ten-hunk rustfmt patch for authorization.rs, platform.rs and stop_gate.rs. Applied exact replacements after verifying each old fragment occurred once; normalized source comparison confirms only whitespace and Rust optional trailing commas changed. No logic or tests altered. Rustfmt/build retest on the corrected revision remains pending. Five Unix stream tests remain unresolved; all production gates remain open.

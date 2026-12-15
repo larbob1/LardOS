@@ -49,8 +49,7 @@ impl StopRecord {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, StopError> {
-        let bytes: &[u8; RECORD_BYTES] =
-            bytes.try_into().map_err(|_| StopError::InvalidRecord)?;
+        let bytes: &[u8; RECORD_BYTES] = bytes.try_into().map_err(|_| StopError::InvalidRecord)?;
         if bytes[..4] != MAGIC || bytes[4] != VERSION || bytes[6..8] != [0, 0] {
             return Err(StopError::InvalidRecord);
         }

@@ -69,10 +69,7 @@ pub enum Blocker {
 
 /// Check synthetic prerequisites only. Success conveys no execution permission.
 /// No fallback path, disk writes, privileged operations or actual workload launch.
-pub fn check_fixture(
-    platform: &PlatformFixture,
-    budget: MockBudget,
-) -> Result<(), Blocker> {
+pub fn check_fixture(platform: &PlatformFixture, budget: MockBudget) -> Result<(), Blocker> {
     if !platform.root_available {
         return Err(Blocker::RootUnavailable);
     }
@@ -101,7 +98,10 @@ pub fn check_fixture(
 
     for (requirement, evidence) in [
         (Requirement::RootConfinement, platform.root_confinement),
-        (Requirement::OwnedProcessCleanup, platform.owned_process_cleanup),
+        (
+            Requirement::OwnedProcessCleanup,
+            platform.owned_process_cleanup,
+        ),
         (
             Requirement::ControllerLossCleanup,
             platform.controller_loss_cleanup,
@@ -179,7 +179,11 @@ mod tests {
 
     #[test]
     fn unsupported_or_unknown_filesystem_blocks() {
-        for filesystem in [Filesystem::Exfat, Filesystem::Experimental, Filesystem::Unknown] {
+        for filesystem in [
+            Filesystem::Exfat,
+            Filesystem::Experimental,
+            Filesystem::Unknown,
+        ] {
             let platform = PlatformFixture {
                 filesystem,
                 ..fixture()
@@ -195,7 +199,10 @@ mod tests {
     fn storage_reserve_and_headroom_are_both_required() {
         let mut platform = fixture();
         platform.free_bytes = None;
-        assert_eq!(check_fixture(&platform, budget()), Err(Blocker::StorageUnknown));
+        assert_eq!(
+            check_fixture(&platform, budget()),
+            Err(Blocker::StorageUnknown)
+        );
         platform.free_bytes = Some(STORAGE_RESERVE_BYTES + 1023);
         assert_eq!(
             check_fixture(&platform, budget()),
@@ -216,13 +223,31 @@ mod tests {
             Err(Blocker::StorageOverflow)
         );
         for invalid in [
-            MockBudget { cpu_millicores: 0, ..budget() },
-            MockBudget { memory_bytes: 0, ..budget() },
-            MockBudget { processes: 0, ..budget() },
-            MockBudget { gpu_memory_bytes: Some(0), ..budget() },
-            MockBudget { storage_headroom_bytes: 0, ..budget() },
+            MockBudget {
+                cpu_millicores: 0,
+                ..budget()
+            },
+            MockBudget {
+                memory_bytes: 0,
+                ..budget()
+            },
+            MockBudget {
+                processes: 0,
+                ..budget()
+            },
+            MockBudget {
+                gpu_memory_bytes: Some(0),
+                ..budget()
+            },
+            MockBudget {
+                storage_headroom_bytes: 0,
+                ..budget()
+            },
         ] {
-            assert_eq!(check_fixture(&fixture(), invalid), Err(Blocker::InvalidBudget));
+            assert_eq!(
+                check_fixture(&fixture(), invalid),
+                Err(Blocker::InvalidBudget)
+            );
         }
     }
 
@@ -230,12 +255,48 @@ mod tests {
     fn observed_or_unknown_safety_controls_do_not_count_as_enforced() {
         for evidence in [Evidence::Unknown, Evidence::Unsupported, Evidence::Observed] {
             for (requirement, platform) in [
-                (Requirement::RootConfinement, PlatformFixture { root_confinement: evidence, ..fixture() }),
-                (Requirement::OwnedProcessCleanup, PlatformFixture { owned_process_cleanup: evidence, ..fixture() }),
-                (Requirement::ControllerLossCleanup, PlatformFixture { controller_loss_cleanup: evidence, ..fixture() }),
-                (Requirement::CpuLimit, PlatformFixture { cpu_limit: evidence, ..fixture() }),
-                (Requirement::MemoryLimit, PlatformFixture { memory_limit: evidence, ..fixture() }),
-                (Requirement::ProcessLimit, PlatformFixture { process_limit: evidence, ..fixture() }),
+                (
+                    Requirement::RootConfinement,
+                    PlatformFixture {
+                        root_confinement: evidence,
+                        ..fixture()
+                    },
+                ),
+                (
+                    Requirement::OwnedProcessCleanup,
+                    PlatformFixture {
+                        owned_process_cleanup: evidence,
+                        ..fixture()
+                    },
+                ),
+                (
+                    Requirement::ControllerLossCleanup,
+                    PlatformFixture {
+                        controller_loss_cleanup: evidence,
+                        ..fixture()
+                    },
+                ),
+                (
+                    Requirement::CpuLimit,
+                    PlatformFixture {
+                        cpu_limit: evidence,
+                        ..fixture()
+                    },
+                ),
+                (
+                    Requirement::MemoryLimit,
+                    PlatformFixture {
+                        memory_limit: evidence,
+                        ..fixture()
+                    },
+                ),
+                (
+                    Requirement::ProcessLimit,
+                    PlatformFixture {
+                        process_limit: evidence,
+                        ..fixture()
+                    },
+                ),
             ] {
                 assert_eq!(
                     check_fixture(&platform, budget()),

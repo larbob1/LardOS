@@ -314,11 +314,23 @@ mod tests {
         );
         policy.approve_mock(MockRole::Owner, req, 1).unwrap();
         for changed in [
-            MockRequest { candidate: Some([2; 32]), ..req },
-            MockRequest { operation: MockOperation::Release, ..req },
-            MockRequest { operation: MockOperation::Install, ..req },
+            MockRequest {
+                candidate: Some([2; 32]),
+                ..req
+            },
+            MockRequest {
+                operation: MockOperation::Release,
+                ..req
+            },
+            MockRequest {
+                operation: MockOperation::Install,
+                ..req
+            },
             MockRequest { id: 2, ..req },
-            MockRequest { expires_at: 101, ..req },
+            MockRequest {
+                expires_at: 101,
+                ..req
+            },
         ] {
             assert_eq!(
                 admit(&mut policy, changed),
@@ -346,7 +358,13 @@ mod tests {
             Err(Denial::InvalidId)
         );
         assert_eq!(
-            admit(&mut policy, MockRequest { candidate: None, ..req }),
+            admit(
+                &mut policy,
+                MockRequest {
+                    candidate: None,
+                    ..req
+                }
+            ),
             Err(Denial::InvalidCandidate)
         );
         policy.approve_mock(MockRole::Owner, req, 1).unwrap();
@@ -375,7 +393,11 @@ mod tests {
         admit(&mut policy, request(lease, 2, MockOperation::Inspect)).unwrap();
         assert_eq!(admit(&mut policy, req), Err(Denial::Replay));
         assert_eq!(
-            policy.approve_mock(MockRole::Owner, request(lease, 3, MockOperation::Install), 1),
+            policy.approve_mock(
+                MockRole::Owner,
+                request(lease, 3, MockOperation::Install),
+                1
+            ),
             Ok(())
         );
     }
