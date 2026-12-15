@@ -224,7 +224,13 @@ impl PersistedController {
     }
 
     fn persist(&mut self, record: StopRecord) -> Result<StopRecord, PersistedControllerError> {
-        if let Err(error) = self.store.commit(record) {
+        let result = self.store.load().and_then(|current| {
+            if current != self.expected_record {
+                return Err(stop_store::StoreError::GenerationMismatch);
+            }
+            self.store.commit(record)
+        });
+        if let Err(error) = result {
             self.core.storage_failed();
             return Err(PersistedControllerError::Store(error));
         }
