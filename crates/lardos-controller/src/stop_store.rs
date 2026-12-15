@@ -802,6 +802,55 @@ mod tests {
     }
 
     #[test]
+    fn durable_controller_clears_protected_approval_on_stop() {
+        use lardos_core::{
+            authorization::{Denial, MockOperation, MockRequest},
+            mock_controller::GateError,
+            mock_workflow::WorkflowError,
+        };
+
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        store.initialize_stopped().unwrap();
+        let mut controller = controller_fixture(store);
+        controller
+            .request_mock_restart(MockRole::Owner, restart_checks())
+            .unwrap();
+        let lease = controller.activate_mock(MockRole::Owner, 1).unwrap();
+        let request = MockRequest {
+            id: 1,
+            lease,
+            operation: MockOperation::MainMerge,
+            candidate: Some([1; 32]),
+            expires_at: 100,
+        };
+        assert_eq!(
+            controller.approve_mock(MockRole::Lead, request, 1),
+            Err(GateError::Workflow(WorkflowError::Policy(
+                Denial::WrongRole
+            )))
+        );
+        controller.approve_mock(MockRole::Owner, request, 1).unwrap();
+        controller.stop(false).unwrap();
+        controller
+            .request_mock_restart(MockRole::Owner, restart_checks())
+            .unwrap();
+        let fresh = MockRequest {
+            lease: controller.activate_mock(MockRole::Owner, 1).unwrap(),
+            ..request
+        };
+        assert_eq!(
+            controller.begin_mock(MockRole::Lead, fresh, 2),
+            Err(GateError::Workflow(WorkflowError::Policy(
+                Denial::MissingExactApproval
+            )))
+        );
+        controller.approve_mock(MockRole::Owner, fresh, 2).unwrap();
+        controller.begin_mock(MockRole::Lead, fresh, 2).unwrap();
+        controller.complete_mock(MockRole::Lead, fresh, 3).unwrap();
+    }
+
+    #[test]
     fn synced_store_acknowledges_only_the_current_stop_gate_write() {
         let fixture = Fixture::new();
         let mut store = fixture.store();
