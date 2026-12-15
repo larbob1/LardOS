@@ -1,0 +1,3 @@
+# Proposal branch agent instructions
+
+Follow the [canonical authority rules](https://github.com/larbob1/LardOS/blob/research/AGENTS.md) and D44 in the [decision log](https://github.com/larbob1/LardOS/blob/research/planning/decision-log.md). This branch is for ideas and evidence, not implementation. Use one stable PROP ID, record source and disposition in [index](PROPOSAL-INDEX.md), retain history, and obtain explicit owner approval before edits, scope expansion, or implementation. A record in ideas/ is not approval to investigate or implement it. Approved UI remains frozen; no edits to HTML/CSS/JS. Follow existing cloud eligibility, resource and cost limits.

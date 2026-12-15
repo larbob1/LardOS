@@ -17,4 +17,4 @@ Prioritize approved work and legitimate blocker investigation. Research new scop
 
 Mature proposals should be surfaced in the existing Approvals & blockers system for owner approval, deferral or denial. No new primary UI page is implied. Keep private runtime data, secrets and unrelated project contents out of Git.
 
-See [PROPOSAL-INDEX.md](PROPOSAL-INDEX.md) and [PROPOSAL-TEMPLATE.md](PROPOSAL-TEMPLATE.md). No proposal is currently approved or pending.
+See [PROPOSAL-INDEX.md](PROPOSAL-INDEX.md) and [PROPOSAL-TEMPLATE.md](PROPOSAL-TEMPLATE.md). Six previously recorded UI suggestions are now indexed as ideas only. None is approved or pending approval. See [AGENTS.md](AGENTS.md). UI-06 and UI-07 remain validation topics in the canonical research queue; UI-08 was previously completed as documentation only. D50 voice is approved future scope, not an unapproved idea.
