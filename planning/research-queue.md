@@ -2,13 +2,24 @@
 
 Canonical operational queue; no new approval. Original queue from the D01–D50 decision log preserved below, with current disposition separately stated. [Original snapshot](https://github.com/larbob1/LardOS/blob/81276d53360b1ca55febf270299c877c37975cd0/research/decision-log.md).
 
-## Current priorities
+## Current priorities (owner-agreed research direction)
 
-- SEC-01C combined Landlock/seccomp/namespace/resource test, then explicit cancellation and GPU supervision. Await owner-supplied Codex report. A/B initial checks reported passed, no full security acceptance.
-- PORT-01 portable dependencies and relocation, native ext4 target validation (D49; blocked until authorized existing volume). No further broad alternative filesystem comparison.
-- Controller, scheduler, storage/SQLite, agent coordination specifications and permissions; no implementation.
-- Eligible cloud integration, hard zero-cost policy and privacy verification; local model licensing and resource tests; native GUI and accessibility evidence, UI unchanged.
-- Recovery/update, Gaming Mode, release and license planning. D50 voice research later; no UI changes.
+Prioritize application specifications rather than additional reference-PC experiments. This reorders research only, not approved product scope, phase gates or implementation authorization.
+
+| Order | Research deliverable | Priority |
+| --- | --- | --- |
+| 1 | Controller architecture and component interfaces; capability and platform boundaries | Critical |
+| 2 | Agent coordination and communication | Critical |
+| 3 | Durable task scheduling and autonomous workflow | Critical |
+| 4 | Authorized cloud provider integration, eligibility, privacy and independently verified zero-cost enforcement | Critical |
+| 5 | Permissions, approvals and authorization | Critical |
+| 6 | Persistent memory and database design | High |
+| 7 | Portable installation and dependency management | High |
+| 8 | Failure recovery and self-development | High |
+| 9 | Cross-platform compatibility design (Linux first; Windows later under D48) | High |
+| 10 | Final architecture audit and development plan for explicit owner approval | Critical |
+
+SEC-01 and SEC-02 synthetic feasibility passed. SEC-03 monitoring and reclamation evidence preserved; unprivileged hard VRAM enforcement unresolved. Further device-specific experiments, actual model performance, native ext4 validation (D49; authorized existing target required), native GUI/browser/accessibility, Gaming Mode under load and full production security/resource validation remain outstanding; schedule them at the appropriate prototype/acceptance stage. Do not waive any mandatory gate or assume universal compatibility from one host. Resolve any pre-development feasibility blocker before authorizing affected work. No host changes, downloads or functional implementation authorized. Keep approved visual baseline unchanged; D50 voice research deferred.
 
 ## Original research queue (preserved)
 
