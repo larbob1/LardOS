@@ -262,6 +262,9 @@ fn serve_session(
         return Err(SessionError::Unauthorized);
     }
 
+    if getppid().as_raw() != expected_parent {
+        return Err(SessionError::Unauthorized);
+    }
     let mut controller = initialize()?;
     for _ in 0..MAX_SESSION_REQUESTS {
         let start = Instant::now();
@@ -280,9 +283,15 @@ fn serve_session(
         {
             return Err(SessionError::Unauthorized);
         }
+        if getppid().as_raw() != expected_parent {
+            return Err(SessionError::Unauthorized);
+        }
         // Observe the latest state only after the launcher acknowledges the request.
         let reply = controller.next_status().ok_or(SessionError::MissingReply)?;
         let encoded = encode_reply(reply).map_err(SessionError::Encode)?;
+        if getppid().as_raw() != expected_parent {
+            return Err(SessionError::Unauthorized);
+        }
         write_within(&mut stream, &encoded, start, budget)?;
     }
     Ok(())
