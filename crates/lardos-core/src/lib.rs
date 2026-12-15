@@ -1,6 +1,9 @@
 //! Shared bootstrap vocabulary. Not a security enforcement implementation.
 #![forbid(unsafe_code)]
 
+pub mod lifecycle;
+pub mod protocol;
+
 /// Describes the intentionally inert first development checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BootstrapStatus;

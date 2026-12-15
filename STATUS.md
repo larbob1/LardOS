@@ -4,8 +4,8 @@ Phase 1 authorized: DEV-01–05 on dev. [Authorization and plan](docs/developmen
 
 | Task | State |
 | --- | --- |
-| DEV-01 Rust foundation | In progress: first debug/release builds and 5/5 tests passed on 727db2c; formatting correction and generated lockfile committed; corrected revision retest pending. [Validation evidence](docs/development/validation/dev-01-first-build.md) |
-| DEV-02 controller lifecycle | Not started |
+| DEV-01 Rust foundation | PASS on 5ebb17d. [Corrected validation](docs/development/validation/dev-01-corrected.md) |
+| DEV-02 controller lifecycle | In progress: pure lifecycle and bounded typed status queue authored; local validation and authenticated IPC transport pending. [Checkpoint](docs/development/dev-02-controller.md) |
 | DEV-03 independent authorization | Not started |
 | DEV-04 platform supervision | Not started |
 | DEV-05 emergency stop | Not started |
