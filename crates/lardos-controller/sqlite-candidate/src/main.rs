@@ -4,7 +4,7 @@
 
 use lardos_sqlite_candidate::{
     ApplicationController, AttemptState, ControllerError, MemoryKind, MockRole, Mode,
-    Outcome, Result, TaskProposal, Worker,
+    Outcome, Result, ReviewStage, TaskProposal, Worker,
 };
 
 fn require(condition: bool) -> Result<()> {
@@ -21,6 +21,10 @@ fn run() -> Result<()> {
     let worker = MockRole::Worker;
     let mut app = ApplicationController::new_fixture()?;
     require(app.mode() == Mode::EmergencyStopped)?;
+    let status = app.fixture_status(owner)?;
+    require(status.review_stage == ReviewStage::Idle && status.active_project.is_none())?;
+    require(!status.execution_enabled && !status.live_providers_enabled)?;
+    require(matches!(app.fixture_status(lead), Err(ControllerError::WrongRole)))?;
     let project = app.create_project(owner, "Example application", "Synthetic fixture only")?;
     let other = app.create_project(owner, "Other project", "Separate synthetic data")?;
     let plan = app.create_task(owner, project, "Plan", "Record plan", 40)?;
@@ -42,6 +46,7 @@ fn run() -> Result<()> {
     require(matches!(app.claim(worker, Worker::FixtureA), Err(ControllerError::WrongRole)))?;
     let first = app.claim(lead, Worker::FixtureA)?.ok_or(ControllerError::InconsistentState)?;
     require(first.task == plan)?;
+    require(app.fixture_status(owner)?.review_stage == ReviewStage::AwaitingDraft)?;
     require(app.claim(lead, Worker::FixtureB)?.is_none())?;
     require(matches!(app.select_project(owner, other), Err(ControllerError::Busy)))?;
     require(matches!(
@@ -60,20 +65,31 @@ fn run() -> Result<()> {
         app.record_result(lead, &second, Outcome::Success, "Unreviewed plan"),
         Err(ControllerError::ReviewRequired)
     ))?;
-    require(matches!(app.approve_draft(owner, &second), Err(ControllerError::ReviewRequired)))?;
+    require(matches!(app.review_snapshot(owner, &second), Err(ControllerError::ReviewRequired)))?;
     app.submit_draft(lead, &second, "Synthetic plan")?;
+    require(app.fixture_status(owner)?.review_stage == ReviewStage::AwaitingReview)?;
     require(matches!(
         app.review_draft(lead, &second, Worker::FixtureB, "Self review"),
         Err(ControllerError::InvalidReview)
     ))?;
     app.review_draft(lead, &second, Worker::FixtureA, "Separate fixture review")?;
-    require(matches!(app.approve_draft(lead, &second), Err(ControllerError::WrongRole)))?;
-    require(app.approve_draft(owner, &second)? == AttemptState::Succeeded)?;
+    require(app.fixture_status(owner)?.review_stage == ReviewStage::AwaitingOwner)?;
+    let snapshot = app.review_snapshot(owner, &second)?;
+    require(snapshot.draft == "Synthetic plan" && snapshot.acceptance == "Record plan")?;
+    require(matches!(app.review_snapshot(lead, &second), Err(ControllerError::WrongRole)))?;
+    require(matches!(app.approve_draft(lead, &snapshot), Err(ControllerError::WrongRole)))?;
+    let mut changed = snapshot.clone();
+    changed.draft.push_str(" altered");
+    require(matches!(app.approve_draft(owner, &changed), Err(ControllerError::InvalidReview)))?;
+    require(app.approve_draft(owner, &snapshot)? == AttemptState::Succeeded)?;
+    require(app.fixture_status(owner)?.review_stage == ReviewStage::Idle)?;
+    require(matches!(app.approve_draft(owner, &snapshot), Err(ControllerError::StaleAssignment)))?;
     let next = app.claim(lead, Worker::FixtureA)?.ok_or(ControllerError::InconsistentState)?;
     require(next.task == review)?;
     app.submit_draft(lead, &next, "Synthetic review task result")?;
     app.review_draft(lead, &next, Worker::FixtureB, "Separate fixture review")?;
-    require(app.approve_draft(owner, &next)? == AttemptState::Succeeded)?;
+    let reviewed = app.review_snapshot(owner, &next)?;
+    require(app.approve_draft(owner, &reviewed)? == AttemptState::Succeeded)?;
     require(app.tasks(lead, project)?.iter().all(|task| task.state == "completed"))?;
     require(app.history(lead, project)?.len() == 3)?;
     let memory = app.search_memory(lead, project, "interface")?;
@@ -95,6 +111,7 @@ fn run() -> Result<()> {
     ))?;
     let count = app.tasks(owner, project)?.len();
     let pending = app.propose_task(lead, project, proposal.clone())?;
+    require(app.fixture_status(owner)?.proposal_id == Some(pending.id()))?;
     require(app.tasks(owner, project)?.len() == count)?;
     require(app.pending_proposal(owner)?.as_ref() == Some(&pending))?;
     require(matches!(
@@ -137,10 +154,12 @@ fn run() -> Result<()> {
     require(interrupted.task == parked)?;
     app.submit_draft(lead, &interrupted, "Pending synthetic draft")?;
     app.review_draft(lead, &interrupted, Worker::FixtureA, "Pending separate review")?;
+    let interrupted_snapshot = app.review_snapshot(owner, &interrupted)?;
     app.recover_fixture(owner)?;
     require(matches!(
-        app.approve_draft(owner, &interrupted), Err(ControllerError::Inactive)
+        app.approve_draft(owner, &interrupted_snapshot), Err(ControllerError::Inactive)
     ))?;
+    require(app.fixture_status(owner)?.review_stage == ReviewStage::Idle)?;
     require(app.mode() == Mode::SecurityLockdown && app.active_project().is_none())?;
     require(matches!(
         app.record_result(lead, &interrupted, Outcome::Success, "Late result"),
