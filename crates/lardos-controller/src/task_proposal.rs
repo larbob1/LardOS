@@ -41,3 +41,12 @@ impl PendingProposal {
         &self.proposal
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProposalHistoryEntry {
+    pub id: i64,
+    pub project: i64,
+    pub proposal: TaskProposal,
+    pub state: String,
+    pub task_id: Option<i64>,
+}
