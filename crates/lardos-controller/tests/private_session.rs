@@ -3,6 +3,7 @@
 #![cfg(target_os = "linux")]
 #![forbid(unsafe_code)]
 
+use lardos_controller::private_channel::{LAUNCH_TOKEN_BYTES, MAX_SESSION_REQUESTS};
 use lardos_core::{
     lifecycle::Mode,
     protocol::{Operation, Request, VERSION},
@@ -19,6 +20,7 @@ use std::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+const TEST_TOKEN: [u8; LAUNCH_TOKEN_BYTES] = [1; LAUNCH_TOKEN_BYTES];
 
 struct SessionChild(Child);
 
@@ -45,17 +47,26 @@ impl Drop for SessionChild {
     }
 }
 
-fn launch() -> (UnixStream, SessionChild) {
+fn launch_with_bootstrap(credential: &[u8]) -> (UnixStream, SessionChild) {
     let (client, server) = UnixStream::pair().expect("private Unix socket pair");
+    let (mut provision, bootstrap) = UnixStream::pair().expect("bootstrap Unix socket pair");
     client.set_read_timeout(Some(TIMEOUT)).unwrap();
     client.set_write_timeout(Some(TIMEOUT)).unwrap();
+    provision.set_write_timeout(Some(TIMEOUT)).unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_lardos-controller"))
         .arg("--serve-private-status")
         .stdin(Stdio::from(OwnedFd::from(server)))
-        .stdout(Stdio::null())
+        .stdout(Stdio::from(OwnedFd::from(bootstrap)))
         .spawn()
         .expect("launch isolated read-only controller subprocess");
+    provision.write_all(credential).unwrap();
     (client, SessionChild(child))
+}
+
+fn launch() -> (UnixStream, SessionChild) {
+    let (mut client, child) = launch_with_bootstrap(&TEST_TOKEN);
+    client.write_all(&TEST_TOKEN).unwrap();
+    (client, child)
 }
 
 fn request(id: u64) -> [u8; REQUEST_BYTES] {
@@ -95,6 +106,58 @@ fn subprocess_retains_replay_history_between_requests() {
     client.write_all(&request(7)).unwrap();
     let mut byte = [0; 1];
     assert_eq!(client.read(&mut byte).unwrap(), 0);
+    assert_eq!(child.finish().code(), Some(1));
+}
+
+#[test]
+fn subprocess_closes_at_request_limit() {
+    let (mut client, mut child) = launch();
+    for id in 1..=MAX_SESSION_REQUESTS as u64 {
+        exchange(&mut client, id);
+    }
+    assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
+    assert!(child.finish().success());
+}
+
+#[test]
+fn refuses_wrong_or_truncated_launch_token() {
+    let wrong_token = [2; LAUNCH_TOKEN_BYTES];
+    for token in [
+        wrong_token.as_slice(),
+        &TEST_TOKEN[..LAUNCH_TOKEN_BYTES - 1],
+    ] {
+        let (mut client, mut child) = launch_with_bootstrap(&TEST_TOKEN);
+        client.write_all(token).unwrap();
+        if token.len() < LAUNCH_TOKEN_BYTES {
+            client.shutdown(Shutdown::Write).unwrap();
+        }
+        assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
+        assert_eq!(child.finish().code(), Some(1));
+    }
+}
+
+#[test]
+fn refuses_absent_or_oversized_bootstrap_record() {
+    for credential in [&[][..], &[1; LAUNCH_TOKEN_BYTES + 1][..]] {
+        let (mut client, mut child) = launch_with_bootstrap(credential);
+        assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
+        assert_eq!(child.finish().code(), Some(1));
+    }
+}
+
+#[test]
+fn refuses_status_descriptor_reused_for_bootstrap() {
+    let (mut client, server) = UnixStream::pair().unwrap();
+    client.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let mut child = SessionChild(
+        Command::new(env!("CARGO_BIN_EXE_lardos-controller"))
+            .arg("--serve-private-status")
+            .stdin(Stdio::from(OwnedFd::from(server.try_clone().unwrap())))
+            .stdout(Stdio::from(OwnedFd::from(server)))
+            .spawn()
+            .unwrap(),
+    );
+    assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
     assert_eq!(child.finish().code(), Some(1));
 }
 

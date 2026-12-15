@@ -1,14 +1,17 @@
 //! Experimental one-shot and bounded-session exchanges over private Unix endpoints.
-//! No listener, filesystem socket, credentials or caller authentication.
-//! A connected stream alone is not proof of authority.
+//! The subprocess session requires a launch credential on the status stream.
 use crate::{Controller, SubmitError};
 use lardos_core::{
     reply_wire::{encode_reply, ReplyError},
     wire::REQUEST_BYTES,
 };
 use std::{
+    fs::File,
     io::{self, Read, Write},
-    os::unix::net::UnixStream,
+    os::{
+        fd::OwnedFd,
+        unix::{fs::MetadataExt, net::UnixStream},
+    },
     time::{Duration, Instant},
 };
 
@@ -17,6 +20,7 @@ const BUDGET: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionError {
     Io(io::ErrorKind),
+    Unauthorized,
     WrongLength,
     Rejected(SubmitError),
     MissingReply,
@@ -92,33 +96,82 @@ fn serve_with_budget(mut stream: UnixStream, budget: Duration) -> Result<(), Ses
 /// Maximum requests and wall-clock budget of the read-only development session.
 /// Each frame also has its own two-second read/write budget.
 pub const MAX_SESSION_REQUESTS: usize = 256;
+pub const LAUNCH_TOKEN_BYTES: usize = 32;
 const SESSION_BUDGET: Duration = Duration::from_secs(60);
 
-/// Handle successive fixed-size requests with one controller and bounded memory.
-/// Only unnamed, connected Unix endpoints supplied by a trusted launcher are
-/// supported. Endpoint possession is not production caller authentication.
-/// No filesystem listener, workload dispatch, provider or lifecycle command.
-pub fn serve_private_status_session(mut stream: UnixStream) -> Result<(), SessionError> {
+fn configure_endpoint(stream: &UnixStream) -> Result<(), SessionError> {
     if !stream.local_addr()?.is_unnamed() || !stream.peer_addr()?.is_unnamed() {
         return Err(SessionError::Io(io::ErrorKind::InvalidInput));
     }
     stream.set_nonblocking(false)?;
+    Ok(())
+}
+
+fn read_until_full_or_eof(
+    stream: &mut UnixStream,
+    buffer: &mut [u8],
+    start: Instant,
+    budget: Duration,
+) -> Result<usize, SessionError> {
+    let mut used = 0;
+    while used < buffer.len() {
+        stream.set_read_timeout(Some(remaining(start, budget)?))?;
+        match stream.read(&mut buffer[used..]) {
+            Ok(0) => break,
+            Ok(count) => used += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(used)
+}
+
+/// Serve a read-only session on two distinct connected unnamed Unix sockets
+/// inherited from a trusted launcher. Bootstrap carries exactly one fresh
+/// token followed by EOF. The status peer gets one attempt to present it.
+/// This binds the peer to this launch's credential, not to an OS user or role.
+pub fn serve_private_status_session(
+    status: OwnedFd,
+    bootstrap: OwnedFd,
+) -> Result<(), SessionError> {
     let session_start = Instant::now();
+    let status = File::from(status);
+    let bootstrap = File::from(bootstrap);
+    let status_identity = status.metadata()?;
+    let bootstrap_identity = bootstrap.metadata()?;
+    if (status_identity.dev(), status_identity.ino())
+        == (bootstrap_identity.dev(), bootstrap_identity.ino())
+    {
+        return Err(SessionError::Unauthorized);
+    }
+    let mut stream = UnixStream::from(OwnedFd::from(status));
+    let mut bootstrap = UnixStream::from(OwnedFd::from(bootstrap));
+    configure_endpoint(&stream)?;
+    configure_endpoint(&bootstrap)?;
+    let mut expected = [0; LAUNCH_TOKEN_BYTES + 1];
+    if read_until_full_or_eof(&mut bootstrap, &mut expected, session_start, BUDGET)?
+        != LAUNCH_TOKEN_BYTES
+    {
+        return Err(SessionError::Unauthorized);
+    }
+    drop(bootstrap);
+    let mut supplied = [0; LAUNCH_TOKEN_BYTES];
+    if read_until_full_or_eof(&mut stream, &mut supplied, session_start, BUDGET)?
+        != LAUNCH_TOKEN_BYTES
+        || supplied != expected[..LAUNCH_TOKEN_BYTES]
+    {
+        return Err(SessionError::Unauthorized);
+    }
+
     let mut controller = Controller::default();
     for _ in 0..MAX_SESSION_REQUESTS {
-        let budget = BUDGET.min(remaining(session_start, SESSION_BUDGET)?);
         let start = Instant::now();
+        let budget = BUDGET.min(remaining(session_start, SESSION_BUDGET)?);
         let mut frame = [0; REQUEST_BYTES];
-        let mut used = 0;
-        while used < frame.len() {
-            stream.set_read_timeout(Some(remaining(start, budget)?))?;
-            match stream.read(&mut frame[used..]) {
-                Ok(0) if used == 0 => return Ok(()),
-                Ok(0) => return Err(SessionError::WrongLength),
-                Ok(count) => used += count,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error.into()),
-            }
+        match read_until_full_or_eof(&mut stream, &mut frame, start, budget)? {
+            0 => return Ok(()),
+            REQUEST_BYTES => {}
+            _ => return Err(SessionError::WrongLength),
         }
         controller
             .submit_status_frame(&frame)

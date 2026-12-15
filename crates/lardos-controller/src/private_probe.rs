@@ -1,5 +1,6 @@
 //! Manually invoked read-only probe of the controller subprocess.
 //! No arbitrary executable, shell, network connection or workload is accepted.
+use lardos_controller::private_channel::LAUNCH_TOKEN_BYTES;
 use lardos_core::{
     lifecycle::Mode,
     protocol::{Operation, Request, VERSION},
@@ -8,6 +9,7 @@ use lardos_core::{
 };
 use std::{
     env,
+    fs::File,
     io::{self, Read, Write},
     net::Shutdown,
     os::{fd::OwnedFd, unix::net::UnixStream},
@@ -53,22 +55,27 @@ fn remaining(start: Instant) -> io::Result<Duration> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "private status probe deadline"))
 }
 
-fn exchange(stream: &mut UnixStream, id: u64, start: Instant) -> io::Result<()> {
-    let frame = wire::encode(Request {
-        version: VERSION,
-        id,
-        operation: Operation::Status,
-    });
+fn write_within(stream: &mut UnixStream, bytes: &[u8], start: Instant) -> io::Result<()> {
     let mut written = 0;
-    while written < frame.len() {
+    while written < bytes.len() {
         stream.set_write_timeout(Some(remaining(start)?))?;
-        match stream.write(&frame[written..]) {
+        match stream.write(&bytes[written..]) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
             Ok(count) => written += count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         }
     }
+    Ok(())
+}
+
+fn exchange(stream: &mut UnixStream, id: u64, start: Instant) -> io::Result<()> {
+    let frame = wire::encode(Request {
+        version: VERSION,
+        id,
+        operation: Operation::Status,
+    });
+    write_within(stream, &frame, start)?;
     let mut reply_bytes = [0; REPLY_BYTES];
     let mut used = 0;
     while used < reply_bytes.len() {
@@ -98,22 +105,27 @@ fn exchange(stream: &mut UnixStream, id: u64, start: Instant) -> io::Result<()> 
 
 /// Start this executable in its fixed read-only service mode, exchange two
 /// correlated frames, then require clean EOF and a successful child exit.
-/// This is a development smoke probe, not authentication or a supervisor.
+/// The launcher provisions a one-use credential for this read-only session.
 pub fn run() -> io::Result<()> {
     let start = Instant::now();
     let executable = env::current_exe()?;
     let (mut client, server) = UnixStream::pair()?;
-    client.set_read_timeout(Some(remaining(start)?))?;
-    client.set_write_timeout(Some(remaining(start)?))?;
+    let (mut provision, bootstrap) = UnixStream::pair()?;
+    let mut token = [0; LAUNCH_TOKEN_BYTES];
+    File::open("/dev/urandom")?.read_exact(&mut token)?;
     let mut child = ProbeChild(
         Command::new(executable)
             .arg("--serve-private-status")
             .env_clear()
             .stdin(Stdio::from(OwnedFd::from(server)))
-            .stdout(Stdio::null())
+            .stdout(Stdio::from(OwnedFd::from(bootstrap)))
             .stderr(Stdio::null())
             .spawn()?,
     );
+
+    write_within(&mut provision, &token, start)?;
+    drop(provision);
+    write_within(&mut client, &token, start)?;
 
     exchange(&mut client, 1, start)?;
     exchange(&mut client, 2, start)?;
