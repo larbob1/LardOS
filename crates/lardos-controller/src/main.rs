@@ -33,6 +33,8 @@ fn main() -> ExitCode {
         }
         #[cfg(target_os = "linux")]
         (Some(arg), None) if arg == "--probe-private-status" => probe_private_status(),
+        #[cfg(target_os = "linux")]
+        (Some(arg), None) if arg == "--probe-process-resources" => probe_process_resources(),
         (Some(arg), None) if arg == "--version" => {
             println!("lardos-controller {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -50,6 +52,8 @@ fn main() -> ExitCode {
             println!("Run --probe-private-status for a read-only subprocess communication check.");
             #[cfg(target_os = "linux")]
             println!("Run --probe-storage-root ABSOLUTE_DIRECTORY to observe its Linux mount and available space.");
+            #[cfg(target_os = "linux")]
+            println!("Run --probe-process-resources for read-only CPU and memory observations.");
             ExitCode::SUCCESS
         }
         _ => {
@@ -74,6 +78,23 @@ fn probe_storage_root(root: &std::path::Path) -> ExitCode {
         }
         Err(error) => {
             eprintln!("Storage root probe blocked ({error:?}).");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn probe_process_resources() -> ExitCode {
+    match lardos_controller::resource_probe::observe_self() {
+        Ok(sample) => {
+            println!(
+                "resource_probe=ok user_cpu_ticks={} system_cpu_ticks={} resident_bytes={} threads={} enforcement=unverified execution=disabled",
+                sample.user_cpu_ticks, sample.system_cpu_ticks, sample.resident_bytes, sample.threads
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Process resource probe blocked ({:?}).", error.kind());
             ExitCode::FAILURE
         }
     }
