@@ -41,6 +41,7 @@ pub enum StoreError {
     WriterActive,
     UnsafeEntry,
     UnsafeRoot,
+    SyntheticRestartDenied,
     Root(crate::storage_probe::StorageError),
     Io(io::Error),
 }
@@ -96,7 +97,7 @@ impl StopStore {
         if let Some(root) = &self.verified {
             root.revalidate().map_err(StoreError::Root)?;
             let metadata = self.root.metadata()?;
-            if metadata.uid() != geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
+            if !private_root_mode(metadata.uid(), metadata.mode(), geteuid().as_raw()) {
                 return Err(StoreError::UnsafeRoot);
             }
         }
@@ -174,6 +175,9 @@ impl StopStore {
     /// memory before calling this and remain blocked if this returns an error.
     /// Exclusive access prevents concurrent transactions through this instance.
     pub fn commit(&mut self, record: StopRecord) -> Result<(), StoreError> {
+        if self.has_verified_root() && record.latch == Latch::Armed {
+            return Err(StoreError::SyntheticRestartDenied);
+        }
         let current = self.load()?;
         if current.generation.checked_add(1) != Some(record.generation) {
             return Err(StoreError::GenerationMismatch);
@@ -242,6 +246,11 @@ impl StopStore {
     }
 }
 
+// Reject roots writable by group/other or owned by a different user.
+fn private_root_mode(owner: u32, mode: u32, effective_user: u32) -> bool {
+    owner == effective_user && mode & 0o022 == 0
+}
+
 /// Errors from the serialized synthetic gate and real filesystem adapter.
 #[derive(Debug)]
 pub enum PersistedGateError {
@@ -288,6 +297,9 @@ impl PersistedMockStopGate {
         actor: MockRole,
         checks: RestartChecks,
     ) -> Result<StopRecord, PersistedGateError> {
+        if self.store.has_verified_root() {
+            return Err(PersistedGateError::Store(StoreError::SyntheticRestartDenied));
+        }
         let record = self
             .gate
             .request_restart(actor, checks)
@@ -356,6 +368,15 @@ mod tests {
 
     fn record(generation: u64, latch: Latch) -> StopRecord {
         StopRecord { generation, latch }
+    }
+
+    #[test]
+    fn root_policy_rejects_other_writers_and_owners() {
+        assert!(private_root_mode(1000, 0o700, 1000));
+        assert!(private_root_mode(1000, 0o755, 1000));
+        assert!(!private_root_mode(1000, 0o775, 1000));
+        assert!(!private_root_mode(1000, 0o702, 1000));
+        assert!(!private_root_mode(1001, 0o700, 1000));
     }
 
     #[test]
