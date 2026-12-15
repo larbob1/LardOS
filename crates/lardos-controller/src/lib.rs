@@ -4,6 +4,8 @@
 
 #[cfg(unix)]
 pub mod private_channel;
+#[cfg(target_os = "linux")]
+pub mod stop_store;
 
 use lardos_core::{
     lifecycle::Lifecycle,
