@@ -118,6 +118,11 @@ impl MockStopGate {
         self.ready && !self.storage_fault && !self.awaiting_write
     }
 
+    /// A fault or unreconciled incident requires lockdown rather than ordinary stop.
+    pub(crate) fn lockdown_required(&self) -> bool {
+        self.storage_fault || self.review_required
+    }
+
     /// Stop immediately in memory before requesting the record write.
     /// An incident or unreconciled startup cannot be downgraded to manual stop.
     /// Superseding a pending intent assumes it has not been submitted to storage.
