@@ -50,6 +50,13 @@ impl Drop for SessionChild {
 }
 
 fn launch_with_bootstrap(credential: &[u8]) -> (UnixStream, UnixStream, SessionChild) {
+    launch_with_args(credential, &["--serve-private-status"])
+}
+
+fn launch_with_args(
+    credential: &[u8],
+    args: &[&str],
+) -> (UnixStream, UnixStream, SessionChild) {
     let (client, server) = UnixStream::pair().expect("private Unix socket pair");
     let (mut provision, bootstrap) = UnixStream::pair().expect("bootstrap Unix socket pair");
     client.set_read_timeout(Some(TIMEOUT)).unwrap();
@@ -57,7 +64,7 @@ fn launch_with_bootstrap(credential: &[u8]) -> (UnixStream, UnixStream, SessionC
     provision.set_read_timeout(Some(TIMEOUT)).unwrap();
     provision.set_write_timeout(Some(TIMEOUT)).unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_lardos-controller"))
-        .arg("--serve-private-status")
+        .args(args)
         .stdin(Stdio::from(OwnedFd::from(server)))
         .stdout(Stdio::from(OwnedFd::from(bootstrap)))
         .spawn()
@@ -222,4 +229,14 @@ fn manual_probe_requires_two_replies_and_successful_exit() {
     assert!(report.contains("execution=disabled"));
     assert!(report.contains("live_providers=disabled"));
     assert!(report.contains("security_acceptance=not_tested"));
+}
+
+#[test]
+fn authenticated_persisted_session_rejects_unsupported_storage() {
+    let (mut client, mut launcher, mut child) =
+        launch_with_args(&TEST_TOKEN, &["--serve-private-status-root", "/proc/self"]);
+    client.write_all(&TEST_TOKEN).unwrap();
+    assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
+    assert_eq!(launcher.read(&mut [0; 1]).unwrap(), 0);
+    assert_eq!(child.finish().code(), Some(1));
 }
