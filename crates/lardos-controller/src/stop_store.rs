@@ -10,24 +10,30 @@
 #![forbid(unsafe_code)]
 
 use lardos_core::stop_gate::{Latch, StopRecord, RECORD_BYTES};
+use nix::{
+    errno::Errno,
+    fcntl::{openat, renameat, Flock, FlockArg, OFlag},
+    sys::stat::Mode,
+};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::File,
     io::{self, Read, Write},
-    path::{Path, PathBuf},
 };
 
 const RECORD_NAME: &str = "stop.record";
 const PENDING_NAME: &str = "stop.next";
 const MAX_READ: u64 = (RECORD_BYTES + 1) as u64;
+const FILE_MODE: Mode = Mode::from_bits_truncate(0o600);
 
 #[derive(Debug)]
 pub enum StoreError {
-    InvalidRoot,
     MissingRecord,
     InvalidRecord,
     InterruptedWrite,
     GenerationMismatch,
     AlreadyInitialized,
+    WriterActive,
+    UnsafeEntry,
     Io(io::Error),
 }
 
@@ -37,25 +43,28 @@ impl From<io::Error> for StoreError {
     }
 }
 
-/// Single-writer record store rooted at an existing absolute directory.
-/// Callers must verify the storage root before constructing this store.
-#[derive(Debug, Clone)]
+/// Single-writer record store rooted at a verified Linux ext4 directory.
+/// Every entry operation stays relative to the pinned directory descriptor.
+#[derive(Debug)]
 pub struct StopStore {
-    root: PathBuf,
+    root: Flock<File>,
 }
 
 impl StopStore {
-    pub fn open(root: &Path) -> Result<Self, StoreError> {
-        if !root.is_absolute() {
-            return Err(StoreError::InvalidRoot);
-        }
-        let metadata = fs::symlink_metadata(root)?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            return Err(StoreError::InvalidRoot);
-        }
-        Ok(Self {
-            root: root.to_path_buf(),
-        })
+    pub fn open(root: crate::storage_probe::VerifiedStorageRoot) -> Result<Self, StoreError> {
+        Self::from_directory(root.into_directory())
+    }
+
+    fn from_directory(directory: File) -> Result<Self, StoreError> {
+        let root =
+            Flock::lock(directory, FlockArg::LockExclusiveNonblock).map_err(|(_, error)| {
+                if error == Errno::EWOULDBLOCK {
+                    StoreError::WriterActive
+                } else {
+                    Self::io_error(error)
+                }
+            })?;
+        Ok(Self { root })
     }
 
     /// Read one exact, bounded record. A leftover staged write is an
@@ -65,12 +74,17 @@ impl StopStore {
             return Err(StoreError::InterruptedWrite);
         }
         let mut bytes = Vec::with_capacity(RECORD_BYTES + 1);
-        match File::open(self.root.join(RECORD_NAME)) {
-            Ok(file) => file.take(MAX_READ).read_to_end(&mut bytes)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        match self.open_at(RECORD_NAME, OFlag::O_RDONLY | OFlag::O_NONBLOCK) {
+            Ok(file) => {
+                if !file.metadata()?.is_file() {
+                    return Err(StoreError::InvalidRecord);
+                }
+                file.take(MAX_READ).read_to_end(&mut bytes)?
+            }
+            Err(StoreError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
                 return Err(StoreError::MissingRecord)
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(error),
         };
         StopRecord::decode(&bytes).map_err(|_| StoreError::InvalidRecord)
     }
@@ -85,10 +99,13 @@ impl StopStore {
             generation: 1,
             latch: Latch::Stopped,
         };
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(self.root.join(RECORD_NAME))?;
+        let mut file = match self.open_new(RECORD_NAME) {
+            Ok(file) => file,
+            Err(StoreError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(StoreError::AlreadyInitialized)
+            }
+            Err(error) => return Err(error),
+        };
         file.write_all(&record.encode())?;
         file.sync_all()?;
         self.sync_root()?;
@@ -103,29 +120,63 @@ impl StopStore {
             return Err(StoreError::GenerationMismatch);
         }
 
-        let mut staged = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(self.root.join(PENDING_NAME))?;
+        let mut staged = self.open_new(PENDING_NAME)?;
         staged.write_all(&record.encode())?;
         staged.sync_all()?;
         drop(staged);
 
-        fs::rename(self.root.join(PENDING_NAME), self.root.join(RECORD_NAME))?;
+        renameat(&*self.root, PENDING_NAME, &*self.root, RECORD_NAME).map_err(Self::io_error)?;
         self.sync_root()?;
         Ok(())
     }
 
     fn exists(&self, name: &str) -> Result<bool, StoreError> {
-        match fs::symlink_metadata(self.root.join(name)) {
+        match openat(
+            &*self.root,
+            name,
+            OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        ) {
             Ok(_) => Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error.into()),
+            Err(Errno::ENOENT) => Ok(false),
+            Err(error) => Err(Self::io_error(error)),
         }
     }
 
+    fn open_at(&self, name: &str, flags: OFlag) -> Result<File, StoreError> {
+        let fd = openat(
+            &*self.root,
+            name,
+            flags | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|error| {
+            if error == Errno::ELOOP {
+                StoreError::UnsafeEntry
+            } else {
+                Self::io_error(error)
+            }
+        })?;
+        Ok(File::from(fd))
+    }
+
+    fn open_new(&self, name: &str) -> Result<File, StoreError> {
+        let fd = openat(
+            &*self.root,
+            name,
+            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            FILE_MODE,
+        )
+        .map_err(Self::io_error)?;
+        Ok(File::from(fd))
+    }
+
+    fn io_error(error: Errno) -> StoreError {
+        StoreError::Io(io::Error::from_raw_os_error(error as i32))
+    }
+
     fn sync_root(&self) -> Result<(), StoreError> {
-        File::open(&self.root)?.sync_all()?;
+        self.root.sync_all()?;
         Ok(())
     }
 }
@@ -133,7 +184,15 @@ impl StopStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use lardos_core::{
+        authorization::MockRole,
+        stop_gate::{MockStopGate, RestartChecks, StopError},
+    };
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -156,16 +215,18 @@ mod tests {
         }
 
         fn store(&self) -> StopStore {
-            StopStore::open(&self.0).unwrap()
+            StopStore::from_directory(File::open(self.0.join(".")).unwrap()).unwrap()
         }
     }
 
     impl Drop for Fixture {
         fn drop(&mut self) {
-            for name in [RECORD_NAME, PENDING_NAME] {
-                let _ = fs::remove_file(self.0.join(name));
+            for directory in [self.0.clone(), self.0.with_extension("moved")] {
+                for name in [RECORD_NAME, PENDING_NAME] {
+                    let _ = fs::remove_file(directory.join(name));
+                }
+                let _ = fs::remove_dir(&directory);
             }
-            let _ = fs::remove_dir(&self.0);
         }
     }
 
@@ -241,18 +302,75 @@ mod tests {
     }
 
     #[test]
-    fn refuses_relative_or_symlink_roots() {
-        assert!(matches!(
-            StopStore::open(Path::new("relative-root")),
-            Err(StoreError::InvalidRoot)
-        ));
+    fn pins_root_directory_and_serializes_writers() {
         let fixture = Fixture::new();
-        let link = fixture.0.with_extension("link");
-        std::os::unix::fs::symlink(&fixture.0, &link).unwrap();
+        let store = fixture.store();
         assert!(matches!(
-            StopStore::open(&link),
-            Err(StoreError::InvalidRoot)
+            StopStore::from_directory(File::open(fixture.0.join(".")).unwrap()),
+            Err(StoreError::WriterActive)
         ));
-        fs::remove_file(link).unwrap();
+        store.initialize_stopped().unwrap();
+
+        let moved = fixture.0.with_extension("moved");
+        fs::rename(&fixture.0, &moved).unwrap();
+        fs::create_dir(&fixture.0).unwrap();
+        let armed = record(2, Latch::Armed);
+        store.commit(armed).unwrap();
+        assert_eq!(
+            StopRecord::decode(&fs::read(moved.join(RECORD_NAME)).unwrap()),
+            Ok(armed)
+        );
+        assert!(!fixture.0.join(RECORD_NAME).exists());
+    }
+
+    #[test]
+    fn refuses_symlink_record_entries() {
+        let fixture = Fixture::new();
+        let store = fixture.store();
+        store.initialize_stopped().unwrap();
+        fs::remove_file(fixture.0.join(RECORD_NAME)).unwrap();
+        fs::write(
+            fixture.0.join("outside"),
+            record(1, Latch::Stopped).encode(),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(fixture.0.join("outside"), fixture.0.join(RECORD_NAME)).unwrap();
+        assert!(matches!(store.load(), Err(StoreError::UnsafeEntry)));
+    }
+
+    #[test]
+    fn synced_store_acknowledges_only_the_current_stop_gate_write() {
+        let fixture = Fixture::new();
+        let store = fixture.store();
+        let initial = store.initialize_stopped().unwrap();
+        let mut gate = MockStopGate::restore(Some(&initial.encode()));
+        let checks = RestartChecks {
+            root_and_storage_verified: true,
+            prior_work_quiesced: true,
+            outstanding_effects_reconciled: true,
+            authorization_revalidated: true,
+            platform_revalidated: true,
+            incident_reviewed: false,
+        };
+
+        let armed = gate.request_restart(MockRole::Owner, checks).unwrap();
+        assert!(!gate.mock_ready());
+        store.commit(armed).unwrap();
+        gate.confirm_write(armed).unwrap();
+        assert!(gate.mock_ready());
+
+        let incident = gate.stop(true).unwrap();
+        assert_eq!(incident.latch, Latch::Incident);
+        assert!(!gate.mock_ready());
+        store.commit(incident).unwrap();
+        gate.confirm_write(incident).unwrap();
+        assert_eq!(store.load().unwrap(), incident);
+
+        let mut restored = MockStopGate::restore(Some(&store.load().unwrap().encode()));
+        assert!(!restored.mock_ready());
+        assert_eq!(
+            restored.request_restart(MockRole::Owner, checks),
+            Err(StopError::ReviewRequired)
+        );
     }
 }

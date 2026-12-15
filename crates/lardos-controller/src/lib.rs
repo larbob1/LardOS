@@ -6,6 +6,8 @@
 pub mod private_channel;
 #[cfg(target_os = "linux")]
 pub mod stop_store;
+#[cfg(target_os = "linux")]
+pub mod storage_probe;
 
 use lardos_core::{
     lifecycle::Lifecycle,

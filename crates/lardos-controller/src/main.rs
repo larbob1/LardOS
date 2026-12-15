@@ -3,10 +3,8 @@
 
 #[cfg(target_os = "linux")]
 mod private_probe;
-#[cfg(target_os = "linux")]
-mod storage_probe;
 
-use lardos_controller::Controller;
+use lardos_controller::{storage_probe, Controller};
 use lardos_core::{
     lifecycle::Mode,
     protocol::{Operation, Request, VERSION},

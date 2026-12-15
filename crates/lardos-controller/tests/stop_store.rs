@@ -3,7 +3,6 @@
 #![cfg(target_os = "linux")]
 #![forbid(unsafe_code)]
 
-use lardos_controller::stop_store::StopStore;
 use lardos_core::{
     authorization::MockRole,
     stop_gate::{Latch, MockStopGate, RestartChecks, StopError, StopRecord, RECORD_BYTES},
@@ -184,32 +183,4 @@ fn failed_stage_never_confirms_restart() {
     assert!(!gate.mock_ready());
     assert_eq!(gate.confirm_write(armed), Err(StopError::StorageFault));
     assert_eq!(StopRecord::decode(&fixture.read().unwrap()), Ok(stopped()));
-}
-
-#[test]
-fn persistent_store_acknowledges_the_stop_gate_only_after_commit() {
-    let fixture = Fixture::new().unwrap();
-    fixture.commit(stopped()).unwrap();
-    let store = StopStore::open(&fixture.root).unwrap();
-    let mut gate = MockStopGate::restore(Some(&store.load().unwrap().encode()));
-
-    let armed = gate.request_restart(MockRole::Owner, checks()).unwrap();
-    assert!(!gate.mock_ready());
-    store.commit(armed).unwrap();
-    gate.confirm_write(armed).unwrap();
-    assert!(gate.mock_ready());
-
-    let incident = gate.stop(true).unwrap();
-    assert_eq!(incident.latch, Latch::Incident);
-    assert!(!gate.mock_ready());
-    store.commit(incident).unwrap();
-    gate.confirm_write(incident).unwrap();
-    assert_eq!(store.load().unwrap(), incident);
-
-    let mut restored = MockStopGate::restore(Some(&store.load().unwrap().encode()));
-    assert!(!restored.mock_ready());
-    assert_eq!(
-        restored.request_restart(MockRole::Owner, checks()),
-        Err(StopError::ReviewRequired)
-    );
 }

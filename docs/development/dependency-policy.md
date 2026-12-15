@@ -8,7 +8,7 @@ Ignore rules are defense in depth, not secret storage or containment. Keep crede
 
 ## Approved Linux peer-credential dependency
 
-Owner-approved for the DEV-02 Linux caller-identity implementation: `nix = 0.32.0`, exact-pinned, `default-features = false`, features `net`, `process`, and `user`. It wraps `SO_PEERCRED` without unsafe code in LardOS and supplies the current effective UID/GID and parent PID checks. Source is the `nix` crate from crates.io, maintained at [nix-rust/nix](https://github.com/nix-rust/nix). Cargo.lock records the exact package checksums.
+Owner-approved for the DEV-02 Linux caller-identity implementation and DEV-05 stop-store confinement: `nix = 0.32.0`, exact-pinned, `default-features = false`, features `fs`, `net`, `process`, and `user`. Its safe wrappers provide `SO_PEERCRED`, descriptor-relative `openat`/`renameat`, and directory `flock` without unsafe code in LardOS. Source is the `nix` crate from crates.io, maintained at [nix-rust/nix](https://github.com/nix-rust/nix). Cargo.lock records the exact package checksums.
 
 Locked runtime graph: `nix 0.32.0` (MIT), `libc 0.2.191` (MIT OR Apache-2.0), `bitflags 2.13.2` (MIT OR Apache-2.0), `cfg-if 1.0.5` (MIT OR Apache-2.0), and `memoffset 0.9.1` (MIT). Build-time graph: `autocfg 1.5.2` (Apache-2.0 OR MIT) and `cfg_aliases 0.2.2` (MIT). This dependency set is approved for private development use; it does not authorize redistribution or publication.
 

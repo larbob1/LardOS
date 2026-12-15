@@ -10,7 +10,7 @@ const FDINFO_LIMIT: usize = 4 * 1024;
 const MOUNTINFO_LIMIT: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum StorageError {
+pub enum StorageError {
     AbsolutePathRequired,
     RootUnavailable(io::ErrorKind),
     MountEvidenceUnavailable(io::ErrorKind),
@@ -27,12 +27,30 @@ struct RootIdentity {
     mount: u64,
 }
 
-pub(super) fn check(root: &Path) -> Result<(), StorageError> {
+pub struct VerifiedStorageRoot {
+    directory: File,
+}
+
+impl VerifiedStorageRoot {
+    pub(crate) fn into_directory(self) -> File {
+        self.directory
+    }
+}
+
+pub fn check(root: &Path) -> Result<(), StorageError> {
+    open_verified(root).map(drop)
+}
+
+/// Verify the selected writable ext4 mount and retain its exact directory
+/// handle. Later store operations can remain relative to this pinned handle
+/// even if the original path is replaced.
+pub fn open_verified(root: &Path) -> Result<VerifiedStorageRoot, StorageError> {
     let directory = open_directory(root)?;
     let identity = identity_of(&directory)?;
     let mounts = read_proc("/proc/self/mountinfo", MOUNTINFO_LIMIT)?;
     require_writable_ext4(&mounts, identity.mount)?;
-    require_same_root(root, &identity)
+    require_same_root(root, &identity)?;
+    Ok(VerifiedStorageRoot { directory })
 }
 
 fn open_directory(root: &Path) -> Result<File, StorageError> {
