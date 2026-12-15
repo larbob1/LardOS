@@ -1,5 +1,8 @@
-//! Inert development entry point. No agents, subprocesses or network calls.
+//! Inert development entry point; only a fixed read-only subprocess probe is supported.
 #![forbid(unsafe_code)]
+
+#[cfg(unix)]
+mod private_probe;
 
 use lardos_controller::Controller;
 use lardos_core::{
@@ -16,6 +19,8 @@ fn main() -> ExitCode {
         (Some(arg), None) if arg == "--status" => print_status(),
         #[cfg(unix)]
         (Some(arg), None) if arg == "--serve-private-status" => serve_private_status(),
+        #[cfg(unix)]
+        (Some(arg), None) if arg == "--probe-private-status" => probe_private_status(),
         (Some(arg), None) if arg == "--version" => {
             println!("lardos-controller {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -25,6 +30,8 @@ fn main() -> ExitCode {
             println!("Development bootstrap only; workload execution is not implemented.");
             #[cfg(unix)]
             println!("Experimental --serve-private-status requires an inherited private Unix socket.");
+            #[cfg(unix)]
+            println!("Run --probe-private-status for a read-only subprocess communication check.");
             ExitCode::SUCCESS
         }
         _ => {
@@ -76,6 +83,21 @@ fn serve_private_status() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Private status session closed: {error:?}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(unix)]
+fn probe_private_status() -> ExitCode {
+    match private_probe::run() {
+        Ok(()) => {
+            println!("private_status_probe=ok; replies=2; child_exit=success");
+            println!("{}", BootstrapStatus.report());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Private status probe failed: {:?}: {error}", error.kind());
             ExitCode::FAILURE
         }
     }

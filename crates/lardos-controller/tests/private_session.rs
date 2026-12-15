@@ -108,3 +108,22 @@ fn refuses_non_socket_standard_input() {
     assert_eq!(result.status.code(), Some(1));
     assert!(result.stdout.is_empty());
 }
+
+#[test]
+fn manual_probe_requires_two_replies_and_successful_exit() {
+    let result = Command::new(env!("CARGO_BIN_EXE_lardos-controller"))
+        .arg("--probe-private-status")
+        .stdin(Stdio::null())
+        .output()
+        .expect("launch manual status probe");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report = String::from_utf8(result.stdout).unwrap();
+    assert!(report.contains("private_status_probe=ok; replies=2; child_exit=success"));
+    assert!(report.contains("execution=disabled"));
+    assert!(report.contains("live_providers=disabled"));
+    assert!(report.contains("security_acceptance=not_tested"));
+}
