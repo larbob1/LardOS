@@ -20,6 +20,7 @@ class Assignment:
     attempt: int
     worker: str
     title: str
+    session_id: bytes
 
 
 @contextmanager
@@ -35,7 +36,7 @@ def transaction(db):
 
 def migrate(db):
     for version, filename in enumerate(
-        ("0001_application.sql", "0002_scheduler.sql")
+        ("0001_application.sql", "0002_scheduler.sql", "0003_scheduler_integrity.sql")
     ):
         actual = db.execute("PRAGMA user_version").fetchone()[0]
         if actual != version:
@@ -48,7 +49,7 @@ class Scheduler:
 
     def __init__(self, db):
         self.db = db
-        if db.execute("PRAGMA user_version").fetchone() != (2,):
+        if db.execute("PRAGMA user_version").fetchone() != (3,):
             raise ValueError("unsupported scheduler schema")
         if db.execute("PRAGMA foreign_keys").fetchone() != (1,):
             raise ValueError("foreign keys required")
@@ -62,7 +63,8 @@ class Scheduler:
                 (state, reason),
             )
             self.db.execute(
-                "UPDATE scheduler_control SET mode='stopped', generation=generation+1"
+                "UPDATE scheduler_control SET mode='stopped', generation=generation+1, "
+                "session_id=randomblob(16)"
             )
 
     def stop(self):
@@ -94,9 +96,9 @@ class Scheduler:
             if row is None:
                 return None
             project, task, title = row
-            generation = self.db.execute(
-                "SELECT generation FROM scheduler_control"
-            ).fetchone()[0]
+            generation, session_id = self.db.execute(
+                "SELECT generation,session_id FROM scheduler_control"
+            ).fetchone()
             attempt = self.db.execute(
                 "SELECT count(*)+1 FROM task_attempts WHERE project_id=? AND task_id=?",
                 (project, task),
@@ -105,7 +107,7 @@ class Scheduler:
                 "INSERT INTO task_attempts(project_id,task_id,generation,attempt_no,worker,state) "
                 "VALUES (?,?,?,?,?,'running')", (project, task, generation, attempt, worker)
             )
-            return Assignment(cursor.lastrowid, project, task, generation, attempt, worker, title)
+            return Assignment(cursor.lastrowid, project, task, generation, attempt, worker, title, session_id)
 
     def result(self, assignment, outcome, note):
         if outcome not in ("success", "retryable", "failed"):
@@ -114,7 +116,7 @@ class Scheduler:
             raise ValueError("invalid result")
         with transaction(self.db):
             row = self.db.execute(
-                "SELECT a.project_id,a.task_id,a.generation,a.attempt_no,a.worker,t.title "
+                "SELECT a.project_id,a.task_id,a.generation,a.attempt_no,a.worker,t.title,c.session_id "
                 "FROM task_attempts a JOIN scheduler_control c ON c.project_id=a.project_id "
                 "JOIN tasks t ON t.project_id=a.project_id AND t.id=a.task_id "
                 "JOIN projects p ON p.id=a.project_id "
@@ -123,7 +125,7 @@ class Scheduler:
                 (assignment.id,),
             ).fetchone()
             if row != (assignment.project, assignment.task, assignment.generation,
-                       assignment.attempt, assignment.worker, assignment.title):
+                       assignment.attempt, assignment.worker, assignment.title, assignment.session_id):
                 raise ValueError("stale or mismatched assignment")
             state = "succeeded" if outcome == "success" else outcome
             if state == "retryable" and assignment.attempt == 3:
