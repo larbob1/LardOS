@@ -1,8 +1,9 @@
 //! Filesystem-backed stop records for the Phase 1 controller.
 //!
 //! This store uses fixed names, bounded records, file synchronization and
-//! same-directory replacement. It does not establish a trusted storage root,
-//! exclude concurrent writers, or detect restoration of an older disk image.
+//! same-directory replacement. Mutable access serializes writes within one
+//! instance; an advisory lock excludes other cooperating instances. It does
+//! not establish a trusted storage root or detect disk-image rollback.
 //! It must not be used to authorize workload execution until those properties
 //! have independently been enforced.
 
@@ -14,10 +15,12 @@ use nix::{
     errno::Errno,
     fcntl::{openat, renameat, Flock, FlockArg, OFlag},
     sys::stat::Mode,
+    unistd::geteuid,
 };
 use std::{
     fs::File,
     io::{self, Read, Write},
+    os::unix::fs::MetadataExt,
 };
 
 const RECORD_NAME: &str = "stop.record";
@@ -76,8 +79,15 @@ impl StopStore {
         let mut bytes = Vec::with_capacity(RECORD_BYTES + 1);
         match self.open_at(RECORD_NAME, OFlag::O_RDONLY | OFlag::O_NONBLOCK) {
             Ok(file) => {
-                if !file.metadata()?.is_file() {
+                let metadata = file.metadata()?;
+                if !metadata.is_file() {
                     return Err(StoreError::InvalidRecord);
+                }
+                if metadata.nlink() != 1
+                    || metadata.uid() != geteuid().as_raw()
+                    || metadata.mode() & 0o077 != 0
+                {
+                    return Err(StoreError::UnsafeEntry);
                 }
                 file.take(MAX_READ).read_to_end(&mut bytes)?
             }
@@ -91,7 +101,7 @@ impl StopStore {
 
     /// Explicitly create the initial stopped record. This never runs on open
     /// or startup, and refuses to replace any existing record or pending file.
-    pub fn initialize_stopped(&self) -> Result<StopRecord, StoreError> {
+    pub fn initialize_stopped(&mut self) -> Result<StopRecord, StoreError> {
         if self.exists(RECORD_NAME)? || self.exists(PENDING_NAME)? {
             return Err(StoreError::AlreadyInitialized);
         }
@@ -114,7 +124,8 @@ impl StopStore {
 
     /// Persist exactly the next generation. The caller must block work in
     /// memory before calling this and remain blocked if this returns an error.
-    pub fn commit(&self, record: StopRecord) -> Result<(), StoreError> {
+    /// Exclusive access prevents concurrent transactions through this instance.
+    pub fn commit(&mut self, record: StopRecord) -> Result<(), StoreError> {
         let current = self.load()?;
         if current.generation.checked_add(1) != Some(record.generation) {
             return Err(StoreError::GenerationMismatch);
@@ -190,6 +201,7 @@ mod tests {
     };
     use std::{
         fs,
+        os::unix::fs::PermissionsExt,
         path::PathBuf,
         sync::atomic::{AtomicU64, Ordering},
     };
@@ -222,7 +234,7 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             for directory in [self.0.clone(), self.0.with_extension("moved")] {
-                for name in [RECORD_NAME, PENDING_NAME] {
+                for name in [RECORD_NAME, PENDING_NAME, "outside"] {
                     let _ = fs::remove_file(directory.join(name));
                 }
                 let _ = fs::remove_dir(&directory);
@@ -237,7 +249,7 @@ mod tests {
     #[test]
     fn initialization_is_explicit_and_durable_record_round_trips() {
         let fixture = Fixture::new();
-        let store = fixture.store();
+        let mut store = fixture.store();
         assert!(matches!(store.load(), Err(StoreError::MissingRecord)));
         let initial = store.initialize_stopped().unwrap();
         assert_eq!(initial, record(1, Latch::Stopped));
@@ -251,7 +263,7 @@ mod tests {
     #[test]
     fn commits_next_generation_using_synced_replacement() {
         let fixture = Fixture::new();
-        let store = fixture.store();
+        let mut store = fixture.store();
         store.initialize_stopped().unwrap();
         let armed = record(2, Latch::Armed);
         store.commit(armed).unwrap();
@@ -264,7 +276,7 @@ mod tests {
     #[test]
     fn rejects_stale_generation_and_preserves_current_record() {
         let fixture = Fixture::new();
-        let store = fixture.store();
+        let mut store = fixture.store();
         let initial = store.initialize_stopped().unwrap();
         assert!(matches!(
             store.commit(record(3, Latch::Armed)),
@@ -276,7 +288,7 @@ mod tests {
     #[test]
     fn interrupted_staging_blocks_load_and_future_commits() {
         let fixture = Fixture::new();
-        let store = fixture.store();
+        let mut store = fixture.store();
         let initial = store.initialize_stopped().unwrap();
         File::create(fixture.0.join(PENDING_NAME)).unwrap();
         assert!(matches!(store.load(), Err(StoreError::InterruptedWrite)));
@@ -293,8 +305,9 @@ mod tests {
     #[test]
     fn missing_oversized_and_corrupt_records_fail_closed() {
         let fixture = Fixture::new();
-        let store = fixture.store();
+        let mut store = fixture.store();
         assert!(matches!(store.load(), Err(StoreError::MissingRecord)));
+        store.initialize_stopped().unwrap();
         fs::write(fixture.0.join(RECORD_NAME), [0; RECORD_BYTES + 1]).unwrap();
         assert!(matches!(store.load(), Err(StoreError::InvalidRecord)));
         fs::write(fixture.0.join(RECORD_NAME), [0; RECORD_BYTES]).unwrap();
@@ -304,7 +317,7 @@ mod tests {
     #[test]
     fn pins_root_directory_and_serializes_writers() {
         let fixture = Fixture::new();
-        let store = fixture.store();
+        let mut store = fixture.store();
         assert!(matches!(
             StopStore::from_directory(File::open(fixture.0.join(".")).unwrap()),
             Err(StoreError::WriterActive)
@@ -326,7 +339,7 @@ mod tests {
     #[test]
     fn refuses_symlink_record_entries() {
         let fixture = Fixture::new();
-        let store = fixture.store();
+        let mut store = fixture.store();
         store.initialize_stopped().unwrap();
         fs::remove_file(fixture.0.join(RECORD_NAME)).unwrap();
         fs::write(
@@ -339,9 +352,45 @@ mod tests {
     }
 
     #[test]
+    fn rejects_hard_linked_records() {
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        let initial = store.initialize_stopped().unwrap();
+        fs::hard_link(fixture.0.join(RECORD_NAME), fixture.0.join("outside")).unwrap();
+        assert!(matches!(store.load(), Err(StoreError::UnsafeEntry)));
+        assert!(matches!(
+            store.commit(record(2, Latch::Armed)),
+            Err(StoreError::UnsafeEntry)
+        ));
+        assert_eq!(
+            fs::read(fixture.0.join("outside")).unwrap(),
+            initial.encode()
+        );
+        assert!(!fixture.0.join(PENDING_NAME).exists());
+    }
+
+    #[test]
+    fn rejects_records_with_group_or_other_permissions() {
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        store.initialize_stopped().unwrap();
+        fs::set_permissions(
+            fixture.0.join(RECORD_NAME),
+            fs::Permissions::from_mode(0o640),
+        )
+        .unwrap();
+        assert!(matches!(store.load(), Err(StoreError::UnsafeEntry)));
+        assert!(matches!(
+            store.commit(record(2, Latch::Armed)),
+            Err(StoreError::UnsafeEntry)
+        ));
+        assert!(!fixture.0.join(PENDING_NAME).exists());
+    }
+
+    #[test]
     fn synced_store_acknowledges_only_the_current_stop_gate_write() {
         let fixture = Fixture::new();
-        let store = fixture.store();
+        let mut store = fixture.store();
         let initial = store.initialize_stopped().unwrap();
         let mut gate = MockStopGate::restore(Some(&initial.encode()));
         let checks = RestartChecks {
