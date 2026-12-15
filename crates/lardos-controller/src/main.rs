@@ -116,14 +116,19 @@ fn probe_cgroup_limits() -> ExitCode {
     }
 
     match cgroup_probe::observe_self() {
-        Ok(limits) => {
+        Ok(observation) => {
+            let limits = observation.limits;
+            let usage = observation.usage;
             println!(
-                "cgroup_probe=ok cpu_quota_us={} cpu_period_us={} memory_max_bytes={} tasks_max={} populated={} ownership=unverified enforcement=unverified execution=disabled",
+                "cgroup_probe=ok cpu_quota_us={} cpu_period_us={} memory_max_bytes={} tasks_max={} populated={} cpu_usage_us={} memory_current_bytes={} tasks_current={} ownership=unverified enforcement=unverified execution=disabled",
                 display(limits.cpu_quota_us),
                 limits.cpu_period_us,
                 display(limits.memory_bytes),
                 display(limits.tasks),
-                limits.populated
+                limits.populated,
+                usage.cpu_usage_us,
+                usage.memory_current_bytes,
+                usage.tasks_current
             );
             ExitCode::SUCCESS
         }
