@@ -33,6 +33,7 @@ struct RootIdentity {
     mount: u64,
 }
 
+#[derive(Debug)]
 pub struct VerifiedStorageRoot {
     directory: File,
     identity: RootIdentity,
@@ -59,8 +60,8 @@ impl VerifiedStorageRoot {
         require_same_root(&self.path, &self.identity)
     }
 
-    pub(crate) fn into_directory(self) -> File {
-        self.directory
+    pub(crate) fn duplicate_directory(&self) -> io::Result<File> {
+        self.directory.try_clone()
     }
 }
 
