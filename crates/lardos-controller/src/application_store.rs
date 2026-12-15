@@ -1,0 +1,390 @@
+//! Native SQLite application storage candidate for disposable synthetic data.
+//! No arbitrary database path, provider access, process launch or authorization.
+#![forbid(unsafe_code)]
+
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+
+const SCHEMA_1: &str = include_str!("../migrations/0001_application.sql");
+const SCHEMA_2: &str = include_str!("../migrations/0002_scheduler.sql");
+const MAX_ROWS: i64 = 100;
+
+#[derive(Debug)]
+pub enum StoreError {
+    Database(rusqlite::Error),
+    InvalidInput,
+    InvalidSchema,
+    NotAvailable,
+    StaleAssignment,
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, StoreError>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Project {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Task {
+    pub id: i64,
+    pub title: String,
+    pub priority: i64,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryRecord {
+    pub id: i64,
+    pub title: String,
+    pub body: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryKind {
+    Note,
+    Lesson,
+    Summary,
+}
+
+impl MemoryKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Note => "note",
+            Self::Lesson => "lesson",
+            Self::Summary => "summary",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Worker {
+    FixtureA,
+    FixtureB,
+}
+
+impl Worker {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::FixtureA => "fixture-worker-a",
+            Self::FixtureB => "fixture-worker-b",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assignment {
+    pub id: i64,
+    pub project: i64,
+    pub task: i64,
+    pub generation: i64,
+    pub attempt: i64,
+    pub worker: Worker,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Success,
+    Retryable,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttemptState {
+    Succeeded,
+    Retryable,
+    Failed,
+}
+
+impl AttemptState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Succeeded => "succeeded",
+            Self::Retryable => "retryable",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryEntry {
+    pub task: i64,
+    pub attempt: i64,
+    pub worker: String,
+    pub state: String,
+    pub result: Option<String>,
+}
+
+/// Owns the only connection. All mutation requires exclusive Rust access.
+/// In-memory only until production storage and dependency gates are satisfied.
+pub struct ApplicationStore {
+    db: Connection,
+}
+
+fn valid_text(value: &str, maximum: usize) -> bool {
+    !value.trim().is_empty() && value.len() <= maximum && !value.contains('\0')
+}
+
+fn validate_id(id: i64) -> Result<()> {
+    if id <= 0 {
+        return Err(StoreError::InvalidInput);
+    }
+    Ok(())
+}
+
+impl ApplicationStore {
+    pub fn new_fixture() -> Result<Self> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA max_page_count=4096;")?;
+        for (version, migration) in [(0_i64, SCHEMA_1), (1, SCHEMA_2)] {
+            let actual: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            if actual != version {
+                return Err(StoreError::InvalidSchema);
+            }
+            db.execute_batch(migration)?;
+        }
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let foreign_keys: i64 = db.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
+        if version != 2 || foreign_keys != 1 {
+            return Err(StoreError::InvalidSchema);
+        }
+        Ok(Self { db })
+    }
+
+    pub fn create_project(&mut self, name: &str, description: &str) -> Result<i64> {
+        if !valid_text(name, 120) || description.len() > 4000 || description.contains('\0') {
+            return Err(StoreError::InvalidInput);
+        }
+        self.db.execute(
+            "INSERT INTO projects(name,description) VALUES (?,?)",
+            params![name, description],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    pub fn projects(&self) -> Result<Vec<Project>> {
+        let mut statement = self.db.prepare(
+            "SELECT id,name,description FROM projects WHERE archived=0 ORDER BY id LIMIT ?",
+        )?;
+        let rows = statement.query_map([MAX_ROWS], |r| {
+            Ok(Project { id: r.get(0)?, name: r.get(1)?, description: r.get(2)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn create_task(
+        &mut self,
+        project: i64,
+        title: &str,
+        acceptance: &str,
+        priority: i64,
+    ) -> Result<i64> {
+        validate_id(project)?;
+        if !valid_text(title, 200) || !valid_text(acceptance, 4000) || !(0..=100).contains(&priority) {
+            return Err(StoreError::InvalidInput);
+        }
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let next: i64 = tx.query_row(
+            "SELECT coalesce(max(id),0)+1 FROM tasks WHERE project_id=?",
+            [project], |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO tasks(project_id,id,title,acceptance,priority) VALUES (?,?,?,?,?)",
+            params![project, next, title, acceptance, priority],
+        )?;
+        tx.commit()?;
+        Ok(next)
+    }
+
+    pub fn add_dependency(&mut self, project: i64, task: i64, prerequisite: i64) -> Result<()> {
+        validate_id(project)?;
+        validate_id(task)?;
+        validate_id(prerequisite)?;
+        self.db.execute(
+            "INSERT INTO task_dependencies(project_id,task_id,prerequisite_id) VALUES (?,?,?)",
+            params![project, task, prerequisite],
+        )?;
+        Ok(())
+    }
+
+    pub fn tasks(&self, project: i64) -> Result<Vec<Task>> {
+        validate_id(project)?;
+        let mut statement = self.db.prepare(
+            "SELECT id,title,priority,state FROM tasks WHERE project_id=? ORDER BY id LIMIT ?",
+        )?;
+        let rows = statement.query_map(params![project, MAX_ROWS], |r| {
+            Ok(Task { id: r.get(0)?, title: r.get(1)?, priority: r.get(2)?, state: r.get(3)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn remember(
+        &mut self,
+        project: i64,
+        title: &str,
+        body: &str,
+        kind: MemoryKind,
+    ) -> Result<i64> {
+        validate_id(project)?;
+        if !valid_text(title, 200) || !valid_text(body, 16000) {
+            return Err(StoreError::InvalidInput);
+        }
+        self.db.execute(
+            "INSERT INTO memory_records(project_id,title,body,kind) VALUES (?,?,?,?)",
+            params![project, title, body, kind.as_str()],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    pub fn search_memory(&self, project: i64, term: &str) -> Result<Vec<MemoryRecord>> {
+        validate_id(project)?;
+        if !valid_text(term, 200) {
+            return Err(StoreError::InvalidInput);
+        }
+        // Literal phrase rather than arbitrary FTS query syntax.
+        let phrase = format!("\"{}\"", term.replace('"', "\"\""));
+        let mut statement = self.db.prepare(
+            "SELECT m.id,m.title,m.body,m.kind FROM memory_search
+             JOIN memory_records m ON m.id=memory_search.rowid
+             WHERE m.project_id=? AND memory_search MATCH ? ORDER BY m.id LIMIT 20",
+        )?;
+        let rows = statement.query_map(params![project, phrase], |r| {
+            Ok(MemoryRecord { id: r.get(0)?, title: r.get(1)?, body: r.get(2)?, kind: r.get(3)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn select_project(&mut self, project: i64) -> Result<()> {
+        validate_id(project)?;
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let running: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_attempts WHERE state='running')", [], |r| r.get(0),
+        )?;
+        let available: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND archived=0)", [project], |r| r.get(0),
+        )?;
+        if running || !available {
+            return Err(StoreError::NotAvailable);
+        }
+        tx.execute(
+            "UPDATE scheduler_control SET project_id=?,mode='ready',generation=generation+1",
+            [project],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn claim(&mut self, worker: Worker) -> Result<Option<Assignment>> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row: Option<(i64, i64, String)> = tx.query_row(
+            "SELECT project_id,id,title FROM scheduler_ready ORDER BY priority DESC,id LIMIT 1",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional()?;
+        let Some((project, task, title)) = row else {
+            return Ok(None);
+        };
+        let generation: i64 = tx.query_row("SELECT generation FROM scheduler_control", [], |r| r.get(0))?;
+        let attempt: i64 = tx.query_row(
+            "SELECT count(*)+1 FROM task_attempts WHERE project_id=? AND task_id=?",
+            params![project, task], |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO task_attempts(project_id,task_id,generation,attempt_no,worker,state)
+             VALUES (?,?,?,?,?,'running')",
+            params![project, task, generation, attempt, worker.as_str()],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(Some(Assignment { id, project, task, generation, attempt, worker, title }))
+    }
+
+    pub fn record_result(
+        &mut self,
+        assignment: &Assignment,
+        outcome: Outcome,
+        note: &str,
+    ) -> Result<AttemptState> {
+        if !valid_text(note, 4000) {
+            return Err(StoreError::InvalidInput);
+        }
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let valid: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_attempts a
+             JOIN scheduler_control c ON c.project_id=a.project_id
+             JOIN tasks t ON t.project_id=a.project_id AND t.id=a.task_id
+             JOIN projects p ON p.id=a.project_id
+             WHERE a.id=? AND a.project_id=? AND a.task_id=? AND a.generation=?
+             AND a.attempt_no=? AND a.worker=? AND t.title=?
+             AND a.state='running' AND c.mode='ready' AND c.generation=a.generation
+             AND t.state='queued' AND p.archived=0)",
+            params![assignment.id, assignment.project, assignment.task, assignment.generation,
+                assignment.attempt, assignment.worker.as_str(), assignment.title],
+            |r| r.get(0),
+        )?;
+        if !valid {
+            return Err(StoreError::StaleAssignment);
+        }
+        let state = match outcome {
+            Outcome::Success => AttemptState::Succeeded,
+            Outcome::Retryable if assignment.attempt < 3 => AttemptState::Retryable,
+            Outcome::Retryable | Outcome::Failed => AttemptState::Failed,
+        };
+        tx.execute(
+            "UPDATE task_attempts SET state=?,result=? WHERE id=?",
+            params![state.as_str(), note, assignment.id],
+        )?;
+        if state == AttemptState::Succeeded {
+            let changed = tx.execute(
+                "UPDATE tasks SET state='completed' WHERE project_id=? AND id=? AND state='queued'",
+                params![assignment.project, assignment.task],
+            )?;
+            if changed != 1 {
+                return Err(StoreError::StaleAssignment);
+            }
+        }
+        tx.commit()?;
+        Ok(state)
+    }
+
+    pub fn stop(&mut self) -> Result<()> {
+        self.halt("cancelled", "Owner stopped synthetic work")
+    }
+
+    /// Synthetic recovery transition only; there is no disk reopening here.
+    pub fn recover_session(&mut self) -> Result<()> {
+        self.halt("interrupted", "Reconciliation required")
+    }
+
+    fn halt(&mut self, state: &str, note: &str) -> Result<()> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE task_attempts SET state=?,result=? WHERE state='running'",
+            params![state, note],
+        )?;
+        tx.execute("UPDATE scheduler_control SET mode='stopped',generation=generation+1", [])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn history(&self, project: i64) -> Result<Vec<HistoryEntry>> {
+        validate_id(project)?;
+        let mut statement = self.db.prepare(
+            "SELECT task_id,attempt_no,worker,state,result FROM task_attempts
+             WHERE project_id=? ORDER BY id LIMIT ?",
+        )?;
+        let rows = statement.query_map(params![project, MAX_ROWS], |r| {
+            Ok(HistoryEntry { task: r.get(0)?, attempt: r.get(1)?, worker: r.get(2)?,
+                state: r.get(3)?, result: r.get(4)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+}
