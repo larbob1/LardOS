@@ -40,82 +40,159 @@ impl Controller {
     }
 }
 
+#[cfg(target_os = "linux")]
+use lardos_core::{
+    authorization::{MockRequest, MockRole, ProjectLease},
+    mock_controller::{GateError, MockController},
+    platform::{Evidence, Filesystem, MockBudget, PlatformFixture},
+    stop_gate::{RestartChecks, StopRecord},
+};
+
 /// Errors from the provisional filesystem-backed controller.
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
 pub enum PersistedControllerError {
     Store(stop_store::StoreError),
-    Gate(stop_store::PersistedGateError),
-    Lifecycle(lardos_core::lifecycle::InvalidTransition),
+    Gate(GateError),
 }
 
-/// Development-only composition of status and durable stop handling.
-/// It exposes no restart, execution, provider, or privileged IPC operation.
-/// The store root and stop authority still need independent enforcement.
+/// One composed synthetic policy, lifecycle and stop gate with a real store.
+/// The public mock methods are fixtures, not authenticated production commands.
+/// The existing CLI and private status service do not dispatch these methods.
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
 pub struct PersistedController {
-    controller: Controller,
-    gate: stop_store::PersistedMockStopGate,
+    core: MockController,
+    store: stop_store::StopStore,
+    status_queue: StatusQueue,
 }
 
 #[cfg(target_os = "linux")]
 impl PersistedController {
-    /// Restore the current latch without arming or provisioning a record.
-    /// A missing or interrupted record prevents construction.
+    /// Restore with no asserted platform enforcement. Mock restart is denied
+    /// unless an explicit synthetic fixture supplies the required observations.
     pub fn restore(store: stop_store::StopStore) -> Result<Self, PersistedControllerError> {
-        use lardos_core::{lifecycle::Event, stop_gate::Latch};
+        Self::restore_mock_fixture(
+            store,
+            PlatformFixture {
+                filesystem: Filesystem::Unknown,
+                root_identity_verified: false,
+                root_available: false,
+                free_bytes: None,
+                root_confinement: Evidence::Unknown,
+                owned_process_cleanup: Evidence::Unknown,
+                controller_loss_cleanup: Evidence::Unknown,
+                cpu_limit: Evidence::Unknown,
+                memory_limit: Evidence::Unknown,
+                process_limit: Evidence::Unknown,
+                gpu_memory_limit: Evidence::Unknown,
+            },
+            MockBudget {
+                cpu_millicores: 0,
+                memory_bytes: 0,
+                processes: 0,
+                gpu_memory_bytes: None,
+                storage_headroom_bytes: 0,
+            },
+        )
+    }
 
-        let (gate, record) = stop_store::PersistedMockStopGate::restore_with_record(store)
-            .map_err(PersistedControllerError::Store)?;
-        let mut controller = Controller::default();
-        let event = match record.latch {
-            Latch::Stopped => Event::EmergencyStop,
-            Latch::Incident | Latch::Armed => Event::SecurityIncident,
-        };
-        controller
-            .lifecycle
-            .transition(event)
-            .map_err(PersistedControllerError::Lifecycle)?;
-        Ok(Self { controller, gate })
+    /// Synthetic harness only. No actual platform capability is attested.
+    pub fn restore_mock_fixture(
+        store: stop_store::StopStore,
+        platform: PlatformFixture,
+        budget: MockBudget,
+    ) -> Result<Self, PersistedControllerError> {
+        let record = store.load().map_err(PersistedControllerError::Store)?;
+        Ok(Self {
+            core: MockController::restore(Some(&record.encode()), platform, budget),
+            store,
+            status_queue: StatusQueue::default(),
+        })
     }
 
     pub fn submit_status_frame(&mut self, frame: &[u8]) -> Result<(), SubmitError> {
-        self.controller.submit_status_frame(frame)
+        let request = wire::decode(frame).map_err(SubmitError::Decode)?;
+        self.status_queue.submit(request).map_err(SubmitError::Queue)
     }
 
     pub fn next_status(&mut self) -> Option<StatusReply> {
-        self.controller.next_status()
+        self.status_queue.next_reply(self.core.status_mode())
     }
 
-    /// Internal development stop operation, not exposed over IPC.
-    /// Reflect the stop immediately, then persist; errors escalate to lockdown.
-    pub fn stop(
-        &mut self,
-        incident: bool,
-    ) -> Result<lardos_core::stop_gate::StopRecord, PersistedControllerError> {
-        use lardos_core::lifecycle::{Event, Mode};
+    /// The core revokes leases and pending work before the store is touched.
+    /// A failed or uncertain transaction permanently locks this instance.
+    pub fn stop(&mut self, incident: bool) -> Result<StopRecord, PersistedControllerError> {
+        let record = self
+            .core
+            .stop(incident)
+            .map_err(PersistedControllerError::Gate)?;
+        self.persist(record)
+    }
 
-        let incident = incident || self.controller.lifecycle.mode() == Mode::SecurityLockdown;
-        let event = if incident {
-            Event::SecurityIncident
-        } else {
-            Event::EmergencyStop
-        };
-        self.controller
-            .lifecycle
-            .transition(event)
-            .map_err(PersistedControllerError::Lifecycle)?;
-        match self.gate.stop(incident) {
-            Ok(record) => Ok(record),
-            Err(error) => {
-                self.controller
-                    .lifecycle
-                    .transition(Event::SecurityIncident)
-                    .map_err(PersistedControllerError::Lifecycle)?;
-                Err(PersistedControllerError::Gate(error))
-            }
+    /// Only a synthetic owner with passing fixture checks may request restart.
+    /// No mock admission occurs until the exact armed record is synced.
+    pub fn request_mock_restart(
+        &mut self,
+        actor: MockRole,
+        checks: RestartChecks,
+    ) -> Result<StopRecord, PersistedControllerError> {
+        let record = self
+            .core
+            .request_restart(actor, checks)
+            .map_err(PersistedControllerError::Gate)?;
+        self.persist(record)
+    }
+
+    pub fn activate_mock(&mut self, actor: MockRole, project: u64) -> Result<ProjectLease, GateError> {
+        self.core.activate(actor, project)
+    }
+
+    pub fn revoke_mock(&mut self, actor: MockRole) -> Result<(), GateError> {
+        self.core.revoke(actor)
+    }
+
+    pub fn approve_mock(
+        &mut self,
+        actor: MockRole,
+        request: MockRequest,
+        now: u64,
+    ) -> Result<(), GateError> {
+        self.core.approve(actor, request, now)
+    }
+
+    pub fn begin_mock(
+        &mut self,
+        actor: MockRole,
+        request: MockRequest,
+        now: u64,
+    ) -> Result<(), GateError> {
+        self.core.begin(actor, request, now)
+    }
+
+    pub fn complete_mock(
+        &mut self,
+        actor: MockRole,
+        request: MockRequest,
+        now: u64,
+    ) -> Result<(), GateError> {
+        self.core.complete(actor, request, now)
+    }
+
+    pub fn update_mock_platform(&mut self, platform: PlatformFixture) -> Result<(), GateError> {
+        self.core.update_platform_fixture(platform)
+    }
+
+    fn persist(&mut self, record: StopRecord) -> Result<StopRecord, PersistedControllerError> {
+        if let Err(error) = self.store.commit(record) {
+            self.core.storage_failed();
+            return Err(PersistedControllerError::Store(error));
         }
+        if let Err(error) = self.core.confirm_write(record) {
+            self.core.storage_failed();
+            return Err(PersistedControllerError::Gate(error));
+        }
+        Ok(record)
     }
 }
 
