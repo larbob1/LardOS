@@ -25,6 +25,7 @@ pub struct PendingProposal {
     pub(crate) project: i64,
     pub(crate) proposal: TaskProposal,
     pub(crate) expires_at: u64,
+    pub(crate) session_id: Vec<u8>,
 }
 
 impl PendingProposal {
