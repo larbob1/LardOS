@@ -119,6 +119,16 @@ fn run() -> Result<()> {
         app.approve_proposal(owner, &switched),
         Err(ControllerError::StaleProposal)
     ))?;
+    let history = app.proposal_history(owner, project, 0)?;
+    require(history.len() == 3)?;
+    require(history[0].state == "rejected" && history[0].task_id.is_none())?;
+    require(history[1].state == "approved" && history[1].task_id.is_some())?;
+    require(history[2].state == "invalidated" && history[2].task_id.is_none())?;
+    require(app.proposal_history(owner, project, history[0].id)?.len() == 2)?;
+    require(matches!(
+        app.proposal_history(lead, project, 0),
+        Err(ControllerError::WrongRole)
+    ))?;
     println!("Proposal approval created one inert task; rejection and switching invalidated snapshots");
 
     app.select_project(owner, other)?;
