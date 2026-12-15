@@ -10,7 +10,10 @@
 #![cfg(target_os = "linux")]
 #![forbid(unsafe_code)]
 
-use lardos_core::stop_gate::{Latch, StopRecord, RECORD_BYTES};
+use lardos_core::{
+    authorization::MockRole,
+    stop_gate::{Latch, MockStopGate, RestartChecks, StopError, StopRecord, RECORD_BYTES},
+};
 use nix::{
     errno::Errno,
     fcntl::{openat, renameat, Flock, FlockArg, OFlag},
@@ -192,13 +195,70 @@ impl StopStore {
     }
 }
 
+/// Errors from the serialized synthetic gate and real filesystem adapter.
+#[derive(Debug)]
+pub enum PersistedGateError {
+    Gate(StopError),
+    Store(StoreError),
+}
+
+/// Owns the gate and its store so no external caller can acknowledge a write
+/// or interleave stop/restart transactions. Restart checks remain synthetic;
+/// this adapter is not a production authorization or workload admission gate.
+#[derive(Debug)]
+pub struct PersistedMockStopGate {
+    gate: MockStopGate,
+    store: StopStore,
+}
+
+impl PersistedMockStopGate {
+    /// Never provisions a missing record or arms the gate on startup.
+    pub fn restore(store: StopStore) -> Result<Self, StoreError> {
+        let record = store.load()?;
+        let gate = MockStopGate::restore(Some(&record.encode()));
+        Ok(Self { gate, store })
+    }
+
+    pub fn mock_ready(&self) -> bool {
+        self.gate.mock_ready()
+    }
+
+    /// Stop in memory first, then synchronously persist the stop record.
+    pub fn stop(&mut self, incident: bool) -> Result<StopRecord, PersistedGateError> {
+        let record = self.gate.stop(incident).map_err(PersistedGateError::Gate)?;
+        self.persist(record)
+    }
+
+    /// Fixture-only restart. No trusted identity or platform enforcement is
+    /// established by the caller's synthetic role and checks.
+    pub fn request_mock_restart(
+        &mut self,
+        actor: MockRole,
+        checks: RestartChecks,
+    ) -> Result<StopRecord, PersistedGateError> {
+        let record = self
+            .gate
+            .request_restart(actor, checks)
+            .map_err(PersistedGateError::Gate)?;
+        self.persist(record)
+    }
+
+    fn persist(&mut self, record: StopRecord) -> Result<StopRecord, PersistedGateError> {
+        if let Err(error) = self.store.commit(record) {
+            self.gate.storage_failed();
+            return Err(PersistedGateError::Store(error));
+        }
+        if let Err(error) = self.gate.confirm_write(record) {
+            self.gate.storage_failed();
+            return Err(PersistedGateError::Gate(error));
+        }
+        Ok(record)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lardos_core::{
-        authorization::MockRole,
-        stop_gate::{MockStopGate, RestartChecks, StopError},
-    };
     use std::{
         fs,
         os::unix::fs::PermissionsExt,
@@ -385,6 +445,91 @@ mod tests {
             Err(StoreError::UnsafeEntry)
         ));
         assert!(!fixture.0.join(PENDING_NAME).exists());
+    }
+
+    fn restart_checks() -> RestartChecks {
+        RestartChecks {
+            root_and_storage_verified: true,
+            prior_work_quiesced: true,
+            outstanding_effects_reconciled: true,
+            authorization_revalidated: true,
+            platform_revalidated: true,
+            incident_reviewed: false,
+        }
+    }
+
+    #[test]
+    fn superseded_unsubmitted_restart_persists_the_exact_next_generation() {
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        let initial = store.initialize_stopped().unwrap();
+        let mut gate = MockStopGate::restore(Some(&initial.encode()));
+        let armed = gate
+            .request_restart(MockRole::Owner, restart_checks())
+            .unwrap();
+        let incident = gate.stop(true).unwrap();
+        assert_eq!(incident.generation, armed.generation);
+        store.commit(incident).unwrap();
+        gate.confirm_write(incident).unwrap();
+        assert_eq!(store.load().unwrap(), record(2, Latch::Incident));
+        assert!(!gate.mock_ready());
+    }
+
+    #[test]
+    fn persisted_gate_serializes_restart_stop_and_restore() {
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        store.initialize_stopped().unwrap();
+        let mut gate = PersistedMockStopGate::restore(store).unwrap();
+        assert!(!gate.mock_ready());
+        assert!(matches!(
+            gate.request_mock_restart(MockRole::Lead, restart_checks()),
+            Err(PersistedGateError::Gate(StopError::WrongRole))
+        ));
+        let armed = gate
+            .request_mock_restart(MockRole::Owner, restart_checks())
+            .unwrap();
+        assert_eq!(armed, record(2, Latch::Armed));
+        assert!(gate.mock_ready());
+        assert_eq!(gate.stop(true).unwrap(), record(3, Latch::Incident));
+        assert!(!gate.mock_ready());
+        drop(gate);
+
+        let mut restored = PersistedMockStopGate::restore(fixture.store()).unwrap();
+        assert!(!restored.mock_ready());
+        assert!(matches!(
+            restored.request_mock_restart(MockRole::Owner, restart_checks()),
+            Err(PersistedGateError::Gate(StopError::ReviewRequired))
+        ));
+    }
+
+    #[test]
+    fn persisted_gate_never_rearms_after_storage_error() {
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        store.initialize_stopped().unwrap();
+        let mut gate = PersistedMockStopGate::restore(store).unwrap();
+        gate.request_mock_restart(MockRole::Owner, restart_checks())
+            .unwrap();
+        File::create(fixture.0.join(PENDING_NAME)).unwrap();
+        assert!(matches!(
+            gate.stop(false),
+            Err(PersistedGateError::Store(StoreError::InterruptedWrite))
+        ));
+        assert!(!gate.mock_ready());
+        fs::remove_file(fixture.0.join(PENDING_NAME)).unwrap();
+        assert!(matches!(
+            gate.request_mock_restart(MockRole::Owner, restart_checks()),
+            Err(PersistedGateError::Gate(StopError::StorageFault))
+        ));
+        assert!(!gate.mock_ready());
+        drop(gate);
+
+        let mut restored = PersistedMockStopGate::restore(fixture.store()).unwrap();
+        assert!(matches!(
+            restored.request_mock_restart(MockRole::Owner, restart_checks()),
+            Err(PersistedGateError::Gate(StopError::ReviewRequired))
+        ));
     }
 
     #[test]
