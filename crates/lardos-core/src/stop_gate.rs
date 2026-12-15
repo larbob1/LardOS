@@ -120,6 +120,8 @@ impl MockStopGate {
 
     /// Stop immediately in memory before requesting the record write.
     /// An incident or unreconciled startup cannot be downgraded to manual stop.
+    /// Superseding a pending intent assumes it has not been submitted to storage.
+    /// An uncertain or in-flight write must instead be treated as a storage fault.
     pub fn stop(&mut self, incident: bool) -> Result<StopRecord, StopError> {
         self.ready = false;
         self.review_required |= incident;
@@ -192,7 +194,13 @@ impl MockStopGate {
             return Err(StopError::StorageFault);
         }
         let previous = self.record.ok_or(StopError::StorageFault)?;
-        let Some(generation) = previous.generation.checked_add(1) else {
+        // An unsubmitted intent has already reserved the next generation.
+        // Replacing it must not skip the store's exact-next-generation check.
+        let generation = if self.awaiting_write {
+            previous.generation
+        } else if let Some(next) = previous.generation.checked_add(1) {
+            next
+        } else {
             self.storage_failed();
             return Err(StopError::GenerationExhausted);
         };
@@ -334,7 +342,7 @@ mod tests {
         let stale = gate.request_restart(MockRole::Owner, checks()).unwrap();
         let stop = gate.stop(true).unwrap();
         assert_eq!(stop.latch, Latch::Incident);
-        assert!(stop.generation > stale.generation);
+        assert_eq!(stop.generation, stale.generation);
         assert!(!gate.mock_ready());
         assert_eq!(
             gate.confirm_write(stale),
@@ -342,6 +350,28 @@ mod tests {
         );
         assert_eq!(gate.confirm_write(stop), Err(StopError::StorageFault));
         assert!(!gate.mock_ready());
+    }
+
+    #[test]
+    fn superseded_unsubmitted_restart_can_persist_without_generation_gap() {
+        let mut gate = stopped();
+        let armed = gate.request_restart(MockRole::Owner, checks()).unwrap();
+        let stop = gate.stop(true).unwrap();
+        assert_eq!(stop.generation, armed.generation);
+        assert_eq!(stop.generation, 2);
+        assert_eq!(gate.stop(false).unwrap(), stop);
+        gate.confirm_write(stop).unwrap();
+        assert!(!gate.mock_ready());
+        assert_eq!(
+            gate.request_restart(MockRole::Owner, checks()),
+            Err(StopError::ReviewRequired)
+        );
+        let reviewed = RestartChecks {
+            incident_reviewed: true,
+            ..checks()
+        };
+        let next = gate.request_restart(MockRole::Owner, reviewed).unwrap();
+        assert_eq!(next.generation, 3);
     }
 
     #[test]
