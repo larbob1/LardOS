@@ -8,6 +8,7 @@ const SCHEMA_1: &str = include_str!("../migrations/0001_application.sql");
 const SCHEMA_2: &str = include_str!("../migrations/0002_scheduler.sql");
 const SCHEMA_3: &str = include_str!("../migrations/0003_scheduler_integrity.sql");
 const SCHEMA_4: &str = include_str!("../migrations/0004_fixture_controller.sql");
+const SCHEMA_5: &str = include_str!("../migrations/0005_fixture_review.sql");
 const MAX_ROWS: i64 = 100;
 
 #[derive(Debug)]
@@ -149,7 +150,7 @@ impl ApplicationStore {
     pub fn new_fixture() -> Result<Self> {
         let db = Connection::open_in_memory()?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA max_page_count=4096;")?;
-        for (version, migration) in [(0_i64, SCHEMA_1), (1, SCHEMA_2), (2, SCHEMA_3), (3, SCHEMA_4)] {
+        for (version, migration) in [(0_i64, SCHEMA_1), (1, SCHEMA_2), (2, SCHEMA_3), (3, SCHEMA_4), (4, SCHEMA_5)] {
             let actual: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
             if actual != version {
                 return Err(StoreError::InvalidSchema);
@@ -158,7 +159,7 @@ impl ApplicationStore {
         }
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         let foreign_keys: i64 = db.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
-        if version != 4 || foreign_keys != 1 {
+        if version != 5 || foreign_keys != 1 {
             return Err(StoreError::InvalidSchema);
         }
         Ok(Self { db })
@@ -388,6 +389,7 @@ impl ApplicationStore {
         assignment: &Assignment,
         outcome: Outcome,
         note: &str,
+        review: Option<(Worker, &str)>,
     ) -> Result<AttemptState> {
         if !valid_text(note, 4000) {
             return Err(StoreError::InvalidInput);
@@ -408,6 +410,19 @@ impl ApplicationStore {
         )?;
         if !valid {
             return Err(StoreError::StaleAssignment);
+        }
+        if outcome == Outcome::Success {
+            let (reviewer, review_note) = review.ok_or(StoreError::InvalidInput)?;
+            if reviewer == assignment.worker || !valid_text(review_note, 4000) {
+                return Err(StoreError::InvalidInput);
+            }
+            tx.execute(
+                "INSERT INTO fixture_reviews(attempt_id,reviewer,review_note,owner_approved)
+                 VALUES (?,?,?,1)",
+                params![assignment.id, reviewer.as_str(), review_note],
+            )?;
+        } else if review.is_some() {
+            return Err(StoreError::InvalidInput);
         }
         let state = match outcome {
             Outcome::Success => AttemptState::Succeeded,
