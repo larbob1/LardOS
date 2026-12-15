@@ -40,6 +40,85 @@ impl Controller {
     }
 }
 
+/// Errors from the provisional filesystem-backed controller.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub enum PersistedControllerError {
+    Store(stop_store::StoreError),
+    Gate(stop_store::PersistedGateError),
+    Lifecycle(lardos_core::lifecycle::InvalidTransition),
+}
+
+/// Development-only composition of status and durable stop handling.
+/// It exposes no restart, execution, provider, or privileged IPC operation.
+/// The store root and stop authority still need independent enforcement.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub struct PersistedController {
+    controller: Controller,
+    gate: stop_store::PersistedMockStopGate,
+}
+
+#[cfg(target_os = "linux")]
+impl PersistedController {
+    /// Restore the current latch without arming or provisioning a record.
+    /// A missing or interrupted record prevents construction.
+    pub fn restore(store: stop_store::StopStore) -> Result<Self, PersistedControllerError> {
+        use lardos_core::{lifecycle::Event, stop_gate::Latch};
+
+        let (gate, record) = stop_store::PersistedMockStopGate::restore_with_record(store)
+            .map_err(PersistedControllerError::Store)?;
+        let mut controller = Controller::default();
+        let event = match record.latch {
+            Latch::Stopped => Event::EmergencyStop,
+            Latch::Incident | Latch::Armed => Event::SecurityIncident,
+        };
+        controller
+            .lifecycle
+            .transition(event)
+            .map_err(PersistedControllerError::Lifecycle)?;
+        Ok(Self { controller, gate })
+    }
+
+    pub fn submit_status_frame(&mut self, frame: &[u8]) -> Result<(), SubmitError> {
+        self.controller.submit_status_frame(frame)
+    }
+
+    pub fn next_status(&mut self) -> Option<StatusReply> {
+        self.controller.next_status()
+    }
+
+    /// Internal development stop operation, not exposed over IPC.
+    /// Reflect the stop immediately, then persist; errors escalate to lockdown.
+    pub fn stop(
+        &mut self,
+        incident: bool,
+    ) -> Result<lardos_core::stop_gate::StopRecord, PersistedControllerError> {
+        use lardos_core::lifecycle::{Event, Mode};
+
+        let incident = incident || self.controller.lifecycle.mode() == Mode::SecurityLockdown;
+        let event = if incident {
+            Event::SecurityIncident
+        } else {
+            Event::EmergencyStop
+        };
+        self.controller
+            .lifecycle
+            .transition(event)
+            .map_err(PersistedControllerError::Lifecycle)?;
+        match self.gate.stop(incident) {
+            Ok(record) => Ok(record),
+            Err(error) => {
+                self.controller
+                    .lifecycle
+                    .transition(Event::SecurityIncident)
+                    .map_err(PersistedControllerError::Lifecycle)?;
+                Err(PersistedControllerError::Gate(error))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
