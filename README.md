@@ -8,3 +8,8 @@ This branch stores historical releases and backups, not ongoing development. Use
 - `releases/`: reserved for old stable releases; none exist yet.
 
 See [VERSION-HISTORY.md](VERSION-HISTORY.md). No functional application or stable release exists as of December 14, 2026. Archived files are historical records, not current requirements.
+
+
+## Repository organization checkpoint
+
+[Pre-organization checkpoint manifest](checkpoints/2026-12-14-pre-organization.md) records all seven original branch heads, tree IDs and 76 branch-file entries. It is a recovery record, not a release. Existing archives and their historical paths are unchanged.
