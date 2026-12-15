@@ -1,6 +1,7 @@
 //! Shared bootstrap vocabulary. Not a security enforcement implementation.
 #![forbid(unsafe_code)]
 
+pub mod authorization;
 pub mod lifecycle;
 pub mod protocol;
 pub mod reply_wire;
