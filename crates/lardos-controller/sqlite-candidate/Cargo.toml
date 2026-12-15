@@ -10,9 +10,10 @@ rust-version = "1.89"
 publish = false
 
 [lib]
-path = "../src/application_store.rs"
+path = "../src/application_candidate.rs"
 
 [dependencies]
+lardos-core = { path = "../../lardos-core", version = "=0.1.0" }
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 
 [lints.rust]
