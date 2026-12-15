@@ -29,7 +29,9 @@ fn main() -> ExitCode {
             println!("Usage: lardos-controller [--status | --version | --help]");
             println!("Development bootstrap only; workload execution is not implemented.");
             #[cfg(unix)]
-            println!("Experimental --serve-private-status requires an inherited private Unix socket.");
+            println!(
+                "Experimental --serve-private-status requires an inherited private Unix socket."
+            );
             #[cfg(unix)]
             println!("Run --probe-private-status for a read-only subprocess communication check.");
             ExitCode::SUCCESS

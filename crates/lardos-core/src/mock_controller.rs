@@ -28,11 +28,7 @@ pub struct MockController {
 }
 
 impl MockController {
-    pub fn restore(
-        bytes: Option<&[u8]>,
-        platform: PlatformFixture,
-        budget: MockBudget,
-    ) -> Self {
+    pub fn restore(bytes: Option<&[u8]>, platform: PlatformFixture, budget: MockBudget) -> Self {
         Self {
             platform,
             budget,
@@ -83,10 +79,7 @@ impl MockController {
     /// Replace the synthetic observation from the trusted test harness.
     /// Any failed required check invalidates work and permanently closes this
     /// instance, including an outstanding restart write. No automatic resume.
-    pub fn update_platform_fixture(
-        &mut self,
-        platform: PlatformFixture,
-    ) -> Result<(), GateError> {
+    pub fn update_platform_fixture(&mut self, platform: PlatformFixture) -> Result<(), GateError> {
         self.platform = platform;
         if let Err(blocker) = check_fixture(&self.platform, self.budget) {
             self.storage_failed();
@@ -101,11 +94,7 @@ impl MockController {
         self.stop_gate.storage_failed();
     }
 
-    pub fn activate(
-        &mut self,
-        actor: MockRole,
-        project: u64,
-    ) -> Result<ProjectLease, GateError> {
+    pub fn activate(&mut self, actor: MockRole, project: u64) -> Result<ProjectLease, GateError> {
         self.require_ready()?;
         self.workflow
             .activate(actor, project)
@@ -215,7 +204,9 @@ mod tests {
     }
 
     fn arm(controller: &mut MockController) {
-        let record = controller.request_restart(MockRole::Owner, checks()).unwrap();
+        let record = controller
+            .request_restart(MockRole::Owner, checks())
+            .unwrap();
         controller.confirm_write(record).unwrap();
         assert!(controller.mock_ready());
     }
@@ -233,8 +224,13 @@ mod tests {
     #[test]
     fn startup_requires_both_platform_and_stop_gate() {
         let mut controller = stopped(platform());
-        assert_eq!(controller.activate(MockRole::Owner, 1), Err(GateError::NotReady));
-        let armed = controller.request_restart(MockRole::Owner, checks()).unwrap();
+        assert_eq!(
+            controller.activate(MockRole::Owner, 1),
+            Err(GateError::NotReady)
+        );
+        let armed = controller
+            .request_restart(MockRole::Owner, checks())
+            .unwrap();
         assert!(!controller.mock_ready());
         controller.confirm_write(armed).unwrap();
         assert!(controller.mock_ready());
@@ -260,14 +256,19 @@ mod tests {
         controller.begin(MockRole::Lead, old, 1).unwrap();
         let stop = controller.stop(false).unwrap();
         assert!(!controller.mock_ready());
-        assert_eq!(controller.complete(MockRole::Lead, old, 2), Err(GateError::NotReady));
+        assert_eq!(
+            controller.complete(MockRole::Lead, old, 2),
+            Err(GateError::NotReady)
+        );
         controller.confirm_write(stop).unwrap();
         arm(&mut controller);
         let new_lease = controller.activate(MockRole::Owner, 1).unwrap();
         assert_ne!(lease, new_lease);
         assert_eq!(
             controller.begin(MockRole::Lead, old, 2),
-            Err(GateError::Workflow(WorkflowError::Policy(Denial::StaleLease)))
+            Err(GateError::Workflow(WorkflowError::Policy(
+                Denial::StaleLease
+            )))
         );
     }
 
@@ -283,7 +284,9 @@ mod tests {
         };
         assert_eq!(
             controller.begin(MockRole::Lead, req, 1),
-            Err(GateError::Workflow(WorkflowError::Policy(Denial::MissingExactApproval)))
+            Err(GateError::Workflow(WorkflowError::Policy(
+                Denial::MissingExactApproval
+            )))
         );
         controller.approve(MockRole::Owner, req, 1).unwrap();
         controller.begin(MockRole::Lead, req, 1).unwrap();
@@ -297,14 +300,19 @@ mod tests {
     #[test]
     fn storage_loss_and_late_ack_leave_gate_closed() {
         let mut controller = stopped(platform());
-        let record = controller.request_restart(MockRole::Owner, checks()).unwrap();
+        let record = controller
+            .request_restart(MockRole::Owner, checks())
+            .unwrap();
         controller.storage_failed();
         assert_eq!(
             controller.confirm_write(record),
             Err(GateError::Stop(StopError::StorageFault))
         );
         assert!(!controller.mock_ready());
-        assert_eq!(controller.activate(MockRole::Owner, 1), Err(GateError::NotReady));
+        assert_eq!(
+            controller.activate(MockRole::Owner, 1),
+            Err(GateError::NotReady)
+        );
     }
 
     #[test]
@@ -361,7 +369,9 @@ mod tests {
     #[test]
     fn capability_loss_during_restart_blocks_late_ack() {
         let mut controller = stopped(platform());
-        let armed = controller.request_restart(MockRole::Owner, checks()).unwrap();
+        let armed = controller
+            .request_restart(MockRole::Owner, checks())
+            .unwrap();
         let lost = PlatformFixture {
             root_confinement: Evidence::Unknown,
             ..platform()

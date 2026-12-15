@@ -59,10 +59,7 @@ impl Fixture {
     }
 
     fn publish(&self) -> io::Result<()> {
-        fs::rename(
-            self.root.join("stop.next"),
-            self.root.join("stop.record"),
-        )?;
+        fs::rename(self.root.join("stop.next"), self.root.join("stop.record"))?;
         File::open(&self.root)?.sync_all()
     }
 
@@ -104,7 +101,9 @@ fn checks() -> RestartChecks {
 #[test]
 fn record_round_trip_through_synced_replacement() {
     let fixture = Fixture::new().expect("create isolated Cargo fixture");
-    fixture.commit(stopped()).expect("publish initial test record");
+    fixture
+        .commit(stopped())
+        .expect("publish initial test record");
     let mut gate = MockStopGate::restore(Some(&fixture.read().unwrap()));
     assert!(!gate.mock_ready());
     let armed = gate.request_restart(MockRole::Owner, checks()).unwrap();
