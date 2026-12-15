@@ -1,0 +1,3 @@
+# Development branch agent instructions
+
+The [canonical agent instructions](https://github.com/larbob1/LardOS/blob/research/AGENTS.md) govern this branch, together with the [decision log](https://github.com/larbob1/LardOS/blob/research/planning/decision-log.md) and explicit owner approvals. Read [current research status](https://github.com/larbob1/LardOS/blob/research/STATUS.md) before acting. Research and planning only; no implementation or UI edits. Verify live branch state; do not treat future product autonomy or a proposal as present authority. The frozen UI and historical checkpoint must remain intact. Do not create crates, manifests, CI or implementation scaffolding until authorized.
