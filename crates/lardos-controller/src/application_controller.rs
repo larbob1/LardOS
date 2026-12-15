@@ -577,10 +577,7 @@ impl ApplicationController {
     ) -> Result<AttemptState> {
         Self::owner(actor)?;
         let request = self.check_pending(&snapshot.assignment)?;
-        let current = match self.review_snapshot(actor, &snapshot.assignment) {
-            Ok(current) => current,
-            Err(error) => return Err(error),
-        };
+        let current = self.review_snapshot(actor, &snapshot.assignment)?;
         if &current != snapshot {
             return Err(ControllerError::InvalidReview);
         }
