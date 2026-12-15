@@ -41,6 +41,18 @@ impl MockController {
         self.require_ready().is_ok()
     }
 
+    /// Report synthetic readiness from the same gate that authorizes mock work.
+    /// An operational status here never enables actual execution.
+    pub fn status_mode(&self) -> Mode {
+        if self.stop_gate.lockdown_required() {
+            Mode::SecurityLockdown
+        } else if self.mock_ready() {
+            Mode::Operational
+        } else {
+            Mode::EmergencyStopped
+        }
+    }
+
     pub fn request_restart(
         &mut self,
         actor: MockRole,
