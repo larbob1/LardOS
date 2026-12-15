@@ -30,10 +30,15 @@ impl MockWorkflow {
     pub fn apply_internal_event(&mut self, event: Event) -> Result<Mode, InvalidTransition> {
         let mode = self.lifecycle.transition(event)?;
         if mode != Mode::Operational {
-            self.policy.invalidate();
-            self.pending = None;
+            self.invalidate();
         }
         Ok(mode)
+    }
+
+    /// Invalidate synthetic work without resetting the lease generation.
+    pub(crate) fn invalidate(&mut self) {
+        self.policy.invalidate();
+        self.pending = None;
     }
 
     pub fn activate(

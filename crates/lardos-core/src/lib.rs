@@ -3,6 +3,7 @@
 
 pub mod authorization;
 pub mod lifecycle;
+pub mod mock_controller;
 pub mod mock_workflow;
 pub mod platform;
 pub mod protocol;
