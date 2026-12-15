@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 use lardos_controller::private_channel::{
-    LAUNCHER_RECEIPT, LAUNCH_TOKEN_BYTES, MAX_SESSION_REQUESTS,
+    LAUNCHER_ACK, LAUNCHER_RECEIPT, LAUNCH_TOKEN_BYTES, MAX_SESSION_REQUESTS,
 };
 use lardos_core::{
     lifecycle::Mode,
@@ -86,6 +86,7 @@ fn exchange(stream: &mut UnixStream, launcher: &mut UnixStream, id: u64) {
     let mut receipt = [0];
     launcher.read_exact(&mut receipt).unwrap();
     assert_eq!(receipt, [LAUNCHER_RECEIPT]);
+    stream.write_all(&[LAUNCHER_ACK]).unwrap();
     let mut bytes = [0; REPLY_BYTES];
     stream.read_exact(&mut bytes).unwrap();
     let reply = decode_reply(&bytes).unwrap();
@@ -135,6 +136,19 @@ fn launcher_disconnect_closes_status_even_if_client_stays_connected() {
     drop(launcher);
     client.write_all(&request(2)).unwrap();
     assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
+    assert_eq!(child.finish().code(), Some(1));
+}
+
+#[test]
+fn refuses_status_reply_without_launcher_acknowledgement() {
+    let (mut client, mut launcher, mut child) = launch();
+    client.write_all(&request(1)).unwrap();
+    let mut receipt = [0];
+    launcher.read_exact(&mut receipt).unwrap();
+    assert_eq!(receipt, [LAUNCHER_RECEIPT]);
+    client.write_all(&[0]).unwrap();
+    assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
+    assert_eq!(launcher.read(&mut [0; 1]).unwrap(), 0);
     assert_eq!(child.finish().code(), Some(1));
 }
 

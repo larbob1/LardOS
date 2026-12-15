@@ -5,6 +5,10 @@ use lardos_core::{
     reply_wire::{encode_reply, ReplyError},
     wire::REQUEST_BYTES,
 };
+use nix::{
+    sys::socket::{getsockopt, sockopt, UnixCredentials},
+    unistd::{getegid, geteuid, getppid},
+};
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -63,11 +67,31 @@ fn write_within(
     Ok(())
 }
 
+fn peer_credentials(stream: &UnixStream) -> Result<UnixCredentials, SessionError> {
+    getsockopt(stream, sockopt::PeerCredentials).map_err(|_| SessionError::Unauthorized)
+}
+
+fn credentials_match_launcher(
+    peer: UnixCredentials,
+    expected_pid: i32,
+    expected_uid: u32,
+    expected_gid: u32,
+) -> bool {
+    expected_pid > 0
+        && peer.pid() == expected_pid
+        && peer.uid() == expected_uid
+        && peer.gid() == expected_gid
+}
+
 /// Experimental only: consume one already-connected endpoint and handle exactly
 /// one read-only status request. Caller must supply an isolated test endpoint.
 /// The request sender must half-close its write side after sending the frame.
 /// This function owns and closes the endpoint; no persistent service is exposed.
 pub fn serve_private_status_once(stream: UnixStream) -> Result<(), SessionError> {
+    let peer = peer_credentials(&stream)?;
+    if peer.pid() <= 0 || peer.uid() != geteuid().as_raw() {
+        return Err(SessionError::Unauthorized);
+    }
     serve_with_budget(stream, BUDGET)
 }
 
@@ -107,6 +131,7 @@ fn serve_with_budget(mut stream: UnixStream, budget: Duration) -> Result<(), Ses
 pub const MAX_SESSION_REQUESTS: usize = 256;
 pub const LAUNCH_TOKEN_BYTES: usize = 32;
 pub const LAUNCHER_RECEIPT: u8 = 1;
+pub const LAUNCHER_ACK: u8 = 2;
 const SESSION_BUDGET: Duration = Duration::from_secs(60);
 
 fn configure_endpoint(stream: &UnixStream) -> Result<(), SessionError> {
@@ -139,8 +164,8 @@ fn read_until_full_or_eof(
 /// Serve a read-only session on two distinct connected unnamed Unix sockets
 /// inherited from a trusted launcher. Bootstrap carries exactly one fresh
 /// token followed by a write half-close. The status peer gets one attempt to
-/// present it. The launcher keeps its read half open to receive one receipt
-/// before each status reply, so a disconnected launcher invalidates the session.
+/// present it. For each status reply, the launcher must receive a receipt and
+/// acknowledge it on the status stream before the controller sends the reply.
 pub fn serve_private_status_session(
     status: OwnedFd,
     bootstrap: OwnedFd,
@@ -159,6 +184,19 @@ pub fn serve_private_status_session(
     let mut bootstrap = UnixStream::from(OwnedFd::from(bootstrap));
     configure_endpoint(&stream)?;
     configure_endpoint(&bootstrap)?;
+    let expected_parent = getppid().as_raw();
+    let expected_uid = geteuid().as_raw();
+    let expected_gid = getegid().as_raw();
+    let status_peer = peer_credentials(&stream)?;
+    let bootstrap_peer = peer_credentials(&bootstrap)?;
+    if !credentials_match_launcher(status_peer, expected_parent, expected_uid, expected_gid)
+        || !credentials_match_launcher(bootstrap_peer, expected_parent, expected_uid, expected_gid)
+        || status_peer.pid() != bootstrap_peer.pid()
+        || status_peer.uid() != bootstrap_peer.uid()
+        || status_peer.gid() != bootstrap_peer.gid()
+    {
+        return Err(SessionError::Unauthorized);
+    }
     let mut expected = [0; LAUNCH_TOKEN_BYTES + 1];
     if read_until_full_or_eof(&mut bootstrap, &mut expected, session_start, BUDGET)?
         != LAUNCH_TOKEN_BYTES
@@ -189,6 +227,12 @@ pub fn serve_private_status_session(
         let reply = controller.next_status().ok_or(SessionError::MissingReply)?;
         let encoded = encode_reply(reply).map_err(SessionError::Encode)?;
         write_within(&mut bootstrap, &[LAUNCHER_RECEIPT], start, budget)?;
+        let mut acknowledgement = [0];
+        if read_until_full_or_eof(&mut stream, &mut acknowledgement, start, budget)? != 1
+            || acknowledgement != [LAUNCHER_ACK]
+        {
+            return Err(SessionError::Unauthorized);
+        }
         write_within(&mut stream, &encoded, start, budget)?;
     }
     Ok(())
@@ -234,6 +278,32 @@ mod tests {
         assert_eq!(reply.mode, Mode::Initializing);
         assert!(!reply.execution_enabled);
         assert!(!reply.live_providers_enabled);
+    }
+
+    #[test]
+    fn launcher_identity_requires_matching_process_and_current_user() {
+        let (client, server) = UnixStream::pair().unwrap();
+        let peer = peer_credentials(&server).unwrap();
+        assert!(peer.pid() > 0);
+        assert_eq!(peer.uid(), geteuid().as_raw());
+        let uid = geteuid().as_raw();
+        let gid = getegid().as_raw();
+        assert!(credentials_match_launcher(peer, peer.pid(), uid, gid));
+        assert!(!credentials_match_launcher(peer, peer.pid() + 1, uid, gid));
+        assert!(!credentials_match_launcher(
+            peer,
+            peer.pid(),
+            uid.wrapping_add(1),
+            gid
+        ));
+        assert!(!credentials_match_launcher(
+            peer,
+            peer.pid(),
+            uid,
+            gid.wrapping_add(1)
+        ));
+        assert!(!credentials_match_launcher(peer, 0, uid, gid));
+        drop(client);
     }
 
     #[test]

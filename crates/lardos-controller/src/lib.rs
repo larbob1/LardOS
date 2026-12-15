@@ -2,7 +2,7 @@
 //! No production service, process supervision or authorization.
 #![forbid(unsafe_code)]
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 pub mod private_channel;
 #[cfg(target_os = "linux")]
 pub mod stop_store;

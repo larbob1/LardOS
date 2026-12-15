@@ -1,7 +1,7 @@
 //! Read-only development entry point for controller and storage diagnostics.
 #![forbid(unsafe_code)]
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 mod private_probe;
 #[cfg(target_os = "linux")]
 mod storage_probe;
@@ -23,9 +23,9 @@ fn main() -> ExitCode {
         (Some(arg), Some(root)) if arg == "--probe-storage-root" && args.next().is_none() => {
             probe_storage_root(std::path::Path::new(&root))
         }
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         (Some(arg), None) if arg == "--serve-private-status" => serve_private_status(),
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         (Some(arg), None) if arg == "--probe-private-status" => probe_private_status(),
         (Some(arg), None) if arg == "--version" => {
             println!("lardos-controller {}", env!("CARGO_PKG_VERSION"));
@@ -34,11 +34,11 @@ fn main() -> ExitCode {
         (Some(arg), None) if arg == "--help" || arg == "-h" => {
             println!("Usage: lardos-controller [--status | --version | --help]");
             println!("Development bootstrap only; workload execution is not implemented.");
-            #[cfg(unix)]
+            #[cfg(target_os = "linux")]
             println!(
                 "Experimental --serve-private-status requires separate inherited Unix sockets for status and bootstrap."
             );
-            #[cfg(unix)]
+            #[cfg(target_os = "linux")]
             println!("Run --probe-private-status for a read-only subprocess communication check.");
             #[cfg(target_os = "linux")]
             println!("Run --probe-storage-root ABSOLUTE_DIRECTORY to check its Linux mount.");
@@ -91,7 +91,7 @@ fn print_status() -> ExitCode {
 
 /// Explicit development-only subprocess entry. Never opens a listener or
 /// accepts a pathname. Stdin carries status and stdout supplies the launch token.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn serve_private_status() -> ExitCode {
     use lardos_controller::private_channel::serve_private_status_session;
     use std::{io, os::fd::AsFd};
@@ -111,7 +111,7 @@ fn serve_private_status() -> ExitCode {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn probe_private_status() -> ExitCode {
     match private_probe::run() {
         Ok(()) => {

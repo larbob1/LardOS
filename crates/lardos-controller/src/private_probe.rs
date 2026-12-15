@@ -3,7 +3,7 @@
 mod owned_child;
 
 use self::owned_child::OwnedChild;
-use lardos_controller::private_channel::{LAUNCHER_RECEIPT, LAUNCH_TOKEN_BYTES};
+use lardos_controller::private_channel::{LAUNCHER_ACK, LAUNCHER_RECEIPT, LAUNCH_TOKEN_BYTES};
 use lardos_core::{
     lifecycle::Mode,
     protocol::{Operation, Request, VERSION},
@@ -78,6 +78,7 @@ fn exchange(
             "invalid private status launcher receipt",
         ));
     }
+    write_within(stream, &[LAUNCHER_ACK], deadline)?;
 
     let mut reply_bytes = [0; REPLY_BYTES];
     read_within(stream, &mut reply_bytes, deadline)?;
