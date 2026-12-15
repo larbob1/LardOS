@@ -94,3 +94,35 @@ fn persisted_status_requires_authenticated_socket_session() {
     assert!(!String::from_utf8_lossy(&result.stderr).contains("StorageUnavailable"));
     assert_eq!(run(&["--serve-private-status-root"]).status.code(), Some(2));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cgroup_probe_is_read_only_and_never_claims_enforcement() {
+    let result = run(&["--probe-cgroup-limits"]);
+    if result.status.success() {
+        let report = String::from_utf8(result.stdout).unwrap();
+        for field in [
+            "cpu_quota_us=",
+            "memory_max_bytes=",
+            "tasks_max=",
+            "cpu_usage_us=",
+            "memory_current_bytes=",
+            "tasks_current=",
+            "ownership=unverified",
+            "enforcement=unverified",
+            "execution=disabled",
+        ] {
+            assert!(report.contains(field));
+        }
+    } else {
+        // Restricted or unsupported hierarchies must fail closed, not claim
+        // a successful capability observation.
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("Cgroup limit probe blocked"));
+    }
+    assert_eq!(
+        run(&["--probe-cgroup-limits", "extra"]).status.code(),
+        Some(2)
+    );
+}
