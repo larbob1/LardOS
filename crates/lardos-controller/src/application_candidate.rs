@@ -5,7 +5,7 @@ mod application_controller;
 mod application_store;
 mod task_proposal;
 
-pub use application_controller::{ApplicationController, ControllerError, Result};
+pub use application_controller::{ApplicationController, ControllerError, DraftReview, FixtureStatus, Result, ReviewStage};
 pub use application_store::{
     Assignment, AttemptState, HistoryEntry, MemoryKind, MemoryRecord, Outcome, Project, StoreError,
     Task, Worker,
