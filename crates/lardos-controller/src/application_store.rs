@@ -3,12 +3,14 @@
 #![forbid(unsafe_code)]
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use crate::task_proposal::{PendingProposal, ProposalHistoryEntry, TaskProposal};
 
 const SCHEMA_1: &str = include_str!("../migrations/0001_application.sql");
 const SCHEMA_2: &str = include_str!("../migrations/0002_scheduler.sql");
 const SCHEMA_3: &str = include_str!("../migrations/0003_scheduler_integrity.sql");
 const SCHEMA_4: &str = include_str!("../migrations/0004_fixture_controller.sql");
 const SCHEMA_5: &str = include_str!("../migrations/0005_fixture_review.sql");
+const SCHEMA_6: &str = include_str!("../migrations/0006_fixture_proposals.sql");
 const MAX_ROWS: i64 = 100;
 
 #[derive(Debug)]
@@ -150,7 +152,7 @@ impl ApplicationStore {
     pub fn new_fixture() -> Result<Self> {
         let db = Connection::open_in_memory()?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA max_page_count=4096;")?;
-        for (version, migration) in [(0_i64, SCHEMA_1), (1, SCHEMA_2), (2, SCHEMA_3), (3, SCHEMA_4), (4, SCHEMA_5)] {
+        for (version, migration) in [(0_i64, SCHEMA_1), (1, SCHEMA_2), (2, SCHEMA_3), (3, SCHEMA_4), (4, SCHEMA_5), (5, SCHEMA_6)] {
             let actual: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
             if actual != version {
                 return Err(StoreError::InvalidSchema);
@@ -159,7 +161,7 @@ impl ApplicationStore {
         }
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         let foreign_keys: i64 = db.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
-        if version != 5 || foreign_keys != 1 {
+        if version != 6 || foreign_keys != 1 {
             return Err(StoreError::InvalidSchema);
         }
         Ok(Self { db })
@@ -264,6 +266,93 @@ impl ApplicationStore {
         )?;
         let rows = statement.query_map(params![project, phrase], |r| {
             Ok(MemoryRecord { id: r.get(0)?, title: r.get(1)?, body: r.get(2)?, kind: r.get(3)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub(crate) fn save_proposal(&mut self, p: &PendingProposal) -> Result<()> {
+        let id = i64::try_from(p.id).map_err(|_| StoreError::InvalidInput)?;
+        let expiry = i64::try_from(p.expires_at).map_err(|_| StoreError::InvalidInput)?;
+        let changed = self.db.execute(
+            "INSERT INTO fixture_proposals(id,project_id,session_id,generation,title,acceptance,priority,expires_at)
+             SELECT ?,?,?,generation,?,?,?,? FROM scheduler_control WHERE singleton=1",
+            params![id, p.project, p.session_id, p.proposal.title, p.proposal.acceptance,
+                p.proposal.priority, expiry],
+        )?;
+        if changed != 1 {
+            return Err(StoreError::InvalidSchema);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn expire_proposals(&mut self, now: u64) -> Result<()> {
+        let now = i64::try_from(now).map_err(|_| StoreError::InvalidInput)?;
+        self.db.execute(
+            "UPDATE fixture_proposals SET state='expired' WHERE state='pending' AND expires_at<=?",
+            [now],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn reject_proposal(&mut self, p: &PendingProposal) -> Result<()> {
+        let id = i64::try_from(p.id).map_err(|_| StoreError::InvalidInput)?;
+        let changed = self.db.execute(
+            "UPDATE fixture_proposals SET state='rejected' WHERE id=? AND project_id=?
+             AND session_id=? AND state='pending'",
+            params![id, p.project, p.session_id],
+        )?;
+        if changed != 1 {
+            return Err(StoreError::InvalidSchema);
+        }
+        Ok(())
+    }
+
+    /// The exact proposal and newly inserted task are committed together.
+    pub(crate) fn approve_proposal(&mut self, p: &PendingProposal, now: u64) -> Result<i64> {
+        let id = i64::try_from(p.id).map_err(|_| StoreError::InvalidInput)?;
+        let now = i64::try_from(now).map_err(|_| StoreError::InvalidInput)?;
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task: i64 = tx.query_row(
+            "SELECT coalesce(max(id),0)+1 FROM tasks WHERE project_id=?",
+            [p.project], |row| row.get(0),
+        )?;
+        let inserted = tx.execute(
+            "INSERT INTO tasks(project_id,id,title,acceptance,priority)
+             SELECT project_id,?,title,acceptance,priority FROM fixture_proposals
+             WHERE id=? AND project_id=? AND session_id=? AND state='pending'
+             AND expires_at>? AND title=? AND acceptance=? AND priority=?",
+            params![task, id, p.project, p.session_id, now, p.proposal.title,
+                p.proposal.acceptance, p.proposal.priority],
+        )?;
+        if inserted != 1 {
+            return Err(StoreError::InvalidSchema);
+        }
+        let changed = tx.execute(
+            "UPDATE fixture_proposals SET state='approved',task_id=? WHERE id=? AND state='pending'",
+            params![task, id],
+        )?;
+        if changed != 1 {
+            return Err(StoreError::InvalidSchema);
+        }
+        tx.commit()?;
+        Ok(task)
+    }
+
+    pub(crate) fn proposal_history(&self, project: i64, after: i64) -> Result<Vec<ProposalHistoryEntry>> {
+        validate_id(project)?;
+        if after < 0 {
+            return Err(StoreError::InvalidInput);
+        }
+        let mut statement = self.db.prepare(
+            "SELECT id,project_id,title,acceptance,priority,state,task_id
+             FROM fixture_proposals WHERE project_id=? AND id>? ORDER BY id LIMIT ?",
+        )?;
+        let rows = statement.query_map(params![project, after, MAX_ROWS], |r| {
+            Ok(ProposalHistoryEntry {
+                id: r.get(0)?, project: r.get(1)?,
+                proposal: TaskProposal { title: r.get(2)?, acceptance: r.get(3)?, priority: r.get(4)? },
+                state: r.get(5)?, task_id: r.get(6)?,
+            })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
