@@ -12,7 +12,7 @@ use lardos_core::{
     platform::{Evidence, Filesystem, MockBudget, PlatformFixture, STORAGE_RESERVE_BYTES},
     stop_gate::{RestartChecks, StopRecord},
 };
-use crate::task_proposal::{PendingProposal, TaskProposal};
+use crate::task_proposal::{PendingProposal, ProposalHistoryEntry, TaskProposal};
 use std::time::Instant;
 
 #[derive(Debug)]
@@ -300,9 +300,7 @@ impl ApplicationController {
             return Err(ControllerError::InvalidInput);
         }
         let now = self.clock.elapsed().as_secs();
-        if self.pending_proposal.as_ref().is_some_and(|p| now >= p.expires_at) {
-            self.pending_proposal = None;
-        }
+        self.expire_proposals(now)?;
         if self.pending_proposal.is_some() || self.pending.is_some() {
             return Err(ControllerError::Busy);
         }
@@ -316,16 +314,39 @@ impl ApplicationController {
             }
         };
         let pending = PendingProposal { id, project, proposal, expires_at, session_id };
+        if let Err(error) = self.store.save_proposal(&pending) {
+            self.lock_down();
+            return Err(error.into());
+        }
         self.next_proposal = id;
         self.pending_proposal = Some(pending.clone());
         Ok(pending)
     }
 
-    pub fn pending_proposal(&self, actor: MockRole) -> Result<Option<PendingProposal>> {
+    fn expire_proposals(&mut self, now: u64) -> Result<()> {
+        if let Err(error) = self.store.expire_proposals(now) {
+            self.lock_down();
+            return Err(error.into());
+        }
+        if self.pending_proposal.as_ref().is_some_and(|p| now >= p.expires_at) {
+            self.pending_proposal = None;
+        }
+        Ok(())
+    }
+
+    pub fn pending_proposal(&mut self, actor: MockRole) -> Result<Option<PendingProposal>> {
         Self::owner(actor)?;
-        Ok(self.pending_proposal.as_ref()
-            .filter(|p| self.clock.elapsed().as_secs() < p.expires_at)
-            .cloned())
+        self.expire_proposals(self.clock.elapsed().as_secs())?;
+        Ok(self.pending_proposal.clone())
+    }
+
+    /// Bounded owner-only decision history. The database remains in-memory.
+    pub fn proposal_history(
+        &mut self, actor: MockRole, project: i64, after: i64,
+    ) -> Result<Vec<ProposalHistoryEntry>> {
+        Self::owner(actor)?;
+        self.expire_proposals(self.clock.elapsed().as_secs())?;
+        Ok(self.store.proposal_history(project, after)?)
     }
 
     fn check_proposal(&mut self, proposal: &PendingProposal) -> Result<()> {
@@ -333,10 +354,10 @@ impl ApplicationController {
         if self.pending_proposal.as_ref() != Some(proposal) {
             return Err(ControllerError::StaleProposal);
         }
-        if self.active_project() != Some(proposal.project)
-            || self.clock.elapsed().as_secs() >= proposal.expires_at
+        self.expire_proposals(self.clock.elapsed().as_secs())?;
+        if self.pending_proposal.as_ref() != Some(proposal)
+            || self.active_project() != Some(proposal.project)
         {
-            self.pending_proposal = None;
             return Err(ControllerError::StaleProposal);
         }
         Ok(())
@@ -352,10 +373,7 @@ impl ApplicationController {
         if self.pending.is_some() {
             return Err(ControllerError::Busy);
         }
-        let task = match self.store.create_task(
-            proposal.project, &proposal.proposal.title,
-            &proposal.proposal.acceptance, proposal.proposal.priority,
-        ) {
+        let task = match self.store.approve_proposal(proposal, self.clock.elapsed().as_secs()) {
             Ok(task) => task,
             Err(error) => {
                 self.lock_down();
@@ -371,6 +389,10 @@ impl ApplicationController {
     ) -> Result<()> {
         Self::owner(actor)?;
         self.check_proposal(proposal)?;
+        if let Err(error) = self.store.reject_proposal(proposal) {
+            self.lock_down();
+            return Err(error.into());
+        }
         self.pending_proposal = None;
         Ok(())
     }
