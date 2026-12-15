@@ -35,6 +35,8 @@ fn main() -> ExitCode {
         (Some(arg), None) if arg == "--probe-private-status" => probe_private_status(),
         #[cfg(target_os = "linux")]
         (Some(arg), None) if arg == "--probe-process-resources" => probe_process_resources(),
+        #[cfg(target_os = "linux")]
+        (Some(arg), None) if arg == "--probe-cgroup-limits" => probe_cgroup_limits(),
         (Some(arg), None) if arg == "--version" => {
             println!("lardos-controller {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -54,6 +56,8 @@ fn main() -> ExitCode {
             println!("Run --probe-storage-root ABSOLUTE_DIRECTORY to observe its Linux mount and available space.");
             #[cfg(target_os = "linux")]
             println!("Run --probe-process-resources for read-only CPU and memory observations.");
+            #[cfg(target_os = "linux")]
+            println!("Run --probe-cgroup-limits to observe the current Linux cgroup ceilings.");
             ExitCode::SUCCESS
         }
         _ => {
@@ -95,6 +99,36 @@ fn probe_process_resources() -> ExitCode {
         }
         Err(error) => {
             eprintln!("Process resource probe blocked ({:?}).", error.kind());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn probe_cgroup_limits() -> ExitCode {
+    use lardos_controller::cgroup_probe::{self, Ceiling};
+
+    fn display(limit: Ceiling) -> String {
+        match limit {
+            Ceiling::Unlimited => String::from("max"),
+            Ceiling::Finite(value) => value.to_string(),
+        }
+    }
+
+    match cgroup_probe::observe_self() {
+        Ok(limits) => {
+            println!(
+                "cgroup_probe=ok cpu_quota_us={} cpu_period_us={} memory_max_bytes={} tasks_max={} populated={} ownership=unverified enforcement=unverified execution=disabled",
+                display(limits.cpu_quota_us),
+                limits.cpu_period_us,
+                display(limits.memory_bytes),
+                display(limits.tasks),
+                limits.populated
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Cgroup limit probe blocked ({:?}).", error.kind());
             ExitCode::FAILURE
         }
     }
