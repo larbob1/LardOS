@@ -50,3 +50,9 @@ cargo run --offline --locked -p lardos-controller -- --probe-private-status
 ```
 
 One new integration test invokes the actual CLI and requires two validated responses and successful child exit. Expected Linux test inventory 78; previously reported 55/60 on 4873cf9. No Rust compiler/Cargo/rustfmt found in current cloud container, so new build and probe are unverified. The existing permission failures remain unresolved and may affect the new probe; record exact errors without changing restrictions. No new dependencies or UI changes. No later phases, production operation, unattended execution or self-development authorized. Next checkpoint: validate current candidate before additional live-runtime integration.
+
+## DEV-02F — Launch credential for private status
+
+The probe generates a fresh 32-byte token from the OS random device and starts the fixed child with separate connected unnamed Unix sockets. Child stdin carries status traffic. Child stdout supplies the expected token from the launcher and must receive exactly 32 bytes followed by EOF. The status peer gets one attempt to present the same token before any status request reaches the controller. The child rejects duplicate descriptors and refuses invalid, missing or mismatched credentials. Provisioning and verification share a two-second budget. Authenticated status requests retain the existing fixed frame sizes, replay checks, transaction deadline and 256-request limit.
+
+This authenticates possession of the launch credential for one read-only subprocess. Production OS identity and role binding, executable provenance, supervision and multi-client lifecycle require separate engineering and evidence. The probe passes the token only through inherited sockets. [Linux validation](validation/phase-1-private-status.md).
