@@ -40,6 +40,8 @@ pub enum StoreError {
     AlreadyInitialized,
     WriterActive,
     UnsafeEntry,
+    UnsafeRoot,
+    Root(crate::storage_probe::StorageError),
     Io(io::Error),
 }
 
@@ -54,14 +56,25 @@ impl From<io::Error> for StoreError {
 #[derive(Debug)]
 pub struct StopStore {
     root: Flock<File>,
+    verified: Option<crate::storage_probe::VerifiedStorageRoot>,
 }
 
 impl StopStore {
     pub fn open(root: crate::storage_probe::VerifiedStorageRoot) -> Result<Self, StoreError> {
-        Self::from_directory(root.into_directory())
+        root.revalidate().map_err(StoreError::Root)?;
+        let directory = root.duplicate_directory()?;
+        let mut store = Self::lock_directory(directory)?;
+        store.verified = Some(root);
+        store.revalidate_root()?;
+        Ok(store)
     }
 
+    #[cfg(test)]
     fn from_directory(directory: File) -> Result<Self, StoreError> {
+        Self::lock_directory(directory)
+    }
+
+    fn lock_directory(directory: File) -> Result<Self, StoreError> {
         let root =
             Flock::lock(directory, FlockArg::LockExclusiveNonblock).map_err(|(_, error)| {
                 if error == Errno::EWOULDBLOCK {
@@ -70,12 +83,40 @@ impl StopStore {
                     Self::io_error(error)
                 }
             })?;
-        Ok(Self { root })
+        Ok(Self { root, verified: None })
+    }
+
+    pub(crate) fn has_verified_root(&self) -> bool {
+        self.verified.is_some()
+    }
+
+    /// Recheck the original directory and mount, not just the pinned handle.
+    /// The owner/mode check is defense in depth, not workload confinement.
+    pub(crate) fn revalidate_root(&self) -> Result<(), StoreError> {
+        if let Some(root) = &self.verified {
+            root.revalidate().map_err(StoreError::Root)?;
+            let metadata = self.root.metadata()?;
+            if metadata.uid() != geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
+                return Err(StoreError::UnsafeRoot);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn observe_capacity(
+        &self,
+    ) -> Result<Option<crate::storage_probe::StorageCapacity>, StoreError> {
+        self.revalidate_root()?;
+        self.verified
+            .as_ref()
+            .map(|root| root.observe_capacity().map_err(StoreError::Root))
+            .transpose()
     }
 
     /// Read one exact, bounded record. A leftover staged write is an
     /// interrupted transaction and always requires recovery review.
     pub fn load(&self) -> Result<StopRecord, StoreError> {
+        self.revalidate_root()?;
         if self.exists(PENDING_NAME)? {
             return Err(StoreError::InterruptedWrite);
         }
@@ -99,12 +140,15 @@ impl StopStore {
             }
             Err(error) => return Err(error),
         };
-        StopRecord::decode(&bytes).map_err(|_| StoreError::InvalidRecord)
+        let record = StopRecord::decode(&bytes).map_err(|_| StoreError::InvalidRecord)?;
+        self.revalidate_root()?;
+        Ok(record)
     }
 
     /// Explicitly create the initial stopped record. This never runs on open
     /// or startup, and refuses to replace any existing record or pending file.
     pub fn initialize_stopped(&mut self) -> Result<StopRecord, StoreError> {
+        self.revalidate_root()?;
         if self.exists(RECORD_NAME)? || self.exists(PENDING_NAME)? {
             return Err(StoreError::AlreadyInitialized);
         }
@@ -122,6 +166,7 @@ impl StopStore {
         file.write_all(&record.encode())?;
         file.sync_all()?;
         self.sync_root()?;
+        self.revalidate_root()?;
         Ok(record)
     }
 
@@ -138,9 +183,11 @@ impl StopStore {
         staged.write_all(&record.encode())?;
         staged.sync_all()?;
         drop(staged);
+        self.revalidate_root()?;
 
         renameat(&*self.root, PENDING_NAME, &*self.root, RECORD_NAME).map_err(Self::io_error)?;
         self.sync_root()?;
+        self.revalidate_root()?;
         Ok(())
     }
 
