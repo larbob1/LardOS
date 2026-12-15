@@ -4,7 +4,7 @@
 
 use lardos_sqlite_candidate::{
     ApplicationController, AttemptState, ControllerError, MemoryKind, MockRole, Mode,
-    Outcome, Result, Worker,
+    Outcome, Result, TaskProposal, Worker,
 };
 
 fn require(condition: bool) -> Result<()> {
@@ -80,6 +80,47 @@ fn run() -> Result<()> {
     require(memory.len() == 1 && memory[0].title == "Lesson")?;
     println!("Controller admitted scoped synthetic tasks in dependency order");
 
+    let proposal = TaskProposal {
+        title: "Document fixture results".to_owned(),
+        acceptance: "Record a short synthetic summary".to_owned(),
+        priority: 10,
+    };
+    require(matches!(
+        app.propose_task(worker, project, proposal.clone()),
+        Err(ControllerError::WrongRole)
+    ))?;
+    require(matches!(
+        app.propose_task(lead, other, proposal.clone()),
+        Err(ControllerError::WrongProject)
+    ))?;
+    let count = app.tasks(owner, project)?.len();
+    let pending = app.propose_task(lead, project, proposal.clone())?;
+    require(app.tasks(owner, project)?.len() == count)?;
+    require(app.pending_proposal(owner)?.as_ref() == Some(&pending))?;
+    require(matches!(
+        app.approve_proposal(lead, &pending),
+        Err(ControllerError::WrongRole)
+    ))?;
+    app.reject_proposal(owner, &pending)?;
+    require(matches!(
+        app.approve_proposal(owner, &pending),
+        Err(ControllerError::StaleProposal)
+    ))?;
+    let approved = app.propose_task(lead, project, proposal.clone())?;
+    app.approve_proposal(owner, &approved)?;
+    require(app.tasks(owner, project)?.len() == count + 1)?;
+    require(matches!(
+        app.approve_proposal(owner, &approved),
+        Err(ControllerError::StaleProposal)
+    ))?;
+    let switched = app.propose_task(lead, project, proposal.clone())?;
+    app.select_project(owner, other)?;
+    require(matches!(
+        app.approve_proposal(owner, &switched),
+        Err(ControllerError::StaleProposal)
+    ))?;
+    println!("Proposal approval created one inert task; rejection and switching invalidated snapshots");
+
     app.select_project(owner, other)?;
     require(matches!(app.tasks(lead, project), Err(ControllerError::WrongProject)))?;
     let interrupted = app.claim(lead, Worker::FixtureB)?.ok_or(ControllerError::InconsistentState)?;
@@ -105,7 +146,13 @@ fn run() -> Result<()> {
         app.record_result(lead, &interrupted, Outcome::Success, "Late result after restart"),
         Err(ControllerError::StaleAssignment)
     ))?;
+    let stopped_proposal = app.propose_task(lead, other, proposal)?;
     app.stop(owner, false)?;
+    require(app.pending_proposal(owner)?.is_none())?;
+    require(matches!(
+        app.approve_proposal(owner, &stopped_proposal),
+        Err(ControllerError::Inactive)
+    ))?;
     require(app.mode() == Mode::EmergencyStopped && app.active_project().is_none())?;
     println!("Incident recovery required explicit review; stop revoked scheduling and results");
     println!("Native synthetic fixture complete; execution=disabled; live_providers=disabled");
