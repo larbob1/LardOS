@@ -1,7 +1,8 @@
 //! Experimental one-shot and bounded-session exchanges over private Unix endpoints.
 //! The subprocess session requires a launch credential on the status stream.
-use crate::{Controller, SubmitError};
+use crate::{stop_store::StopStore, storage_probe, Controller, PersistedController, SubmitError};
 use lardos_core::{
+    protocol::StatusReply,
     reply_wire::{encode_reply, ReplyError},
     wire::REQUEST_BYTES,
 };
@@ -28,6 +29,7 @@ pub enum SessionError {
     WrongLength,
     Rejected(SubmitError),
     MissingReply,
+    StorageUnavailable,
     Encode(ReplyError),
 }
 
@@ -170,6 +172,55 @@ pub fn serve_private_status_session(
     status: OwnedFd,
     bootstrap: OwnedFd,
 ) -> Result<(), SessionError> {
+    serve_session(status, bootstrap, || {
+        Ok(StatusBackend::Bootstrap(Controller::default()))
+    })
+}
+
+/// Read-only persisted status session. The explicitly selected storage root
+/// is opened only after the inherited endpoints and launch token are verified.
+/// This exposes no stop, restart, or workload operation over IPC.
+pub fn serve_private_status_session_with_root(
+    status: OwnedFd,
+    bootstrap: OwnedFd,
+    root: &std::path::Path,
+) -> Result<(), SessionError> {
+    serve_session(status, bootstrap, || {
+        let root = storage_probe::open_verified(root)
+            .map_err(|_| SessionError::StorageUnavailable)?;
+        let store = StopStore::open(root).map_err(|_| SessionError::StorageUnavailable)?;
+        let controller =
+            PersistedController::restore(store).map_err(|_| SessionError::StorageUnavailable)?;
+        Ok(StatusBackend::Persisted(Box::new(controller)))
+    })
+}
+
+enum StatusBackend {
+    Bootstrap(Controller),
+    Persisted(Box<PersistedController>),
+}
+
+impl StatusBackend {
+    fn submit(&mut self, frame: &[u8]) -> Result<(), SubmitError> {
+        match self {
+            Self::Bootstrap(controller) => controller.submit_status_frame(frame),
+            Self::Persisted(controller) => controller.submit_status_frame(frame),
+        }
+    }
+
+    fn next_status(&mut self) -> Option<StatusReply> {
+        match self {
+            Self::Bootstrap(controller) => controller.next_status(),
+            Self::Persisted(controller) => controller.next_status(),
+        }
+    }
+}
+
+fn serve_session(
+    status: OwnedFd,
+    bootstrap: OwnedFd,
+    initialize: impl FnOnce() -> Result<StatusBackend, SessionError>,
+) -> Result<(), SessionError> {
     let session_start = Instant::now();
     let status = File::from(status);
     let bootstrap = File::from(bootstrap);
@@ -211,7 +262,7 @@ pub fn serve_private_status_session(
         return Err(SessionError::Unauthorized);
     }
 
-    let mut controller = Controller::default();
+    let mut controller = initialize()?;
     for _ in 0..MAX_SESSION_REQUESTS {
         let start = Instant::now();
         let budget = BUDGET.min(remaining(session_start, SESSION_BUDGET)?);
@@ -221,11 +272,7 @@ pub fn serve_private_status_session(
             REQUEST_BYTES => {}
             _ => return Err(SessionError::WrongLength),
         }
-        controller
-            .submit_status_frame(&frame)
-            .map_err(SessionError::Rejected)?;
-        let reply = controller.next_status().ok_or(SessionError::MissingReply)?;
-        let encoded = encode_reply(reply).map_err(SessionError::Encode)?;
+        controller.submit(&frame).map_err(SessionError::Rejected)?;
         write_within(&mut bootstrap, &[LAUNCHER_RECEIPT], start, budget)?;
         let mut acknowledgement = [0];
         if read_until_full_or_eof(&mut stream, &mut acknowledgement, start, budget)? != 1
@@ -233,6 +280,9 @@ pub fn serve_private_status_session(
         {
             return Err(SessionError::Unauthorized);
         }
+        // Observe the latest state only after the launcher acknowledges the request.
+        let reply = controller.next_status().ok_or(SessionError::MissingReply)?;
+        let encoded = encode_reply(reply).map_err(SessionError::Encode)?;
         write_within(&mut stream, &encoded, start, budget)?;
     }
     Ok(())
