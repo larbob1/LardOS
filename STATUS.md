@@ -6,7 +6,7 @@ Phase 1 authorized: DEV-01–05 on dev. [Authorization and plan](docs/developmen
 | --- | --- |
 | DEV-01 Rust foundation | PASS on 5ebb17d. [Corrected validation](docs/development/validation/dev-01-corrected.md) |
 | DEV-02 controller lifecycle | In progress: DEV-02A–C batch PARTIAL on dfca520; 26/31 tests passed, five Unix stream tests blocked by PermissionDenied (socket creation succeeded); exact three-hunk rustfmt patch applied, retest pending. [Diagnostics](docs/development/validation/dev-02a-c-diagnostics.md). Authenticated identity and persistent service outstanding. [Validation](docs/development/validation/dev-02a-c-batch.md) · [Checkpoint](docs/development/dev-02-controller.md) |
-| DEV-03 independent authorization | In progress: independent pure mock lease/approval model authored; not integrated or validated; DEV-02 acceptance remains prerequisite. [Checkpoint](docs/development/dev-03-authorization.md) |
+| DEV-03 independent authorization | In progress: DEV-03A/B pure mock lease/approval and lifecycle composition with single pending action, expiry and invalidation authored; production integration and validation pending; DEV-02 acceptance remains prerequisite. [Checkpoint](docs/development/dev-03-authorization.md) |
 | DEV-04 platform supervision | Not started |
 | DEV-05 emergency stop | Not started |
 

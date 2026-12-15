@@ -95,10 +95,15 @@ impl MockPolicy {
     /// Synthetic revocation only; real project switching must first quiesce work.
     pub fn revoke(&mut self, actor: MockRole) -> Result<(), Denial> {
         Self::owner_only(actor)?;
+        self.invalidate();
+        Ok(())
+    }
+
+    /// Trusted synthetic lifecycle invalidation, independent of owner approval.
+    pub(crate) fn invalidate(&mut self) {
         self.active = None;
         self.approval = None;
         self.last_id = 0;
-        Ok(())
     }
 
     pub fn discard_approval(&mut self, actor: MockRole) -> Result<(), Denial> {

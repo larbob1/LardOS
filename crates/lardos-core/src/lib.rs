@@ -3,6 +3,7 @@
 
 pub mod authorization;
 pub mod lifecycle;
+pub mod mock_workflow;
 pub mod protocol;
 pub mod reply_wire;
 pub mod wire;
