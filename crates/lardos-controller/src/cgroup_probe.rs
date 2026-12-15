@@ -30,6 +30,20 @@ pub struct CgroupLimits {
     pub populated: bool,
 }
 
+/// Aggregate accounting for the current cgroup, which may be shared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CgroupUsage {
+    pub cpu_usage_us: u64,
+    pub memory_current_bytes: u64,
+    pub tasks_current: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CgroupObservation {
+    pub limits: CgroupLimits,
+    pub usage: CgroupUsage,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResourceBudget {
     pub cpu_millicores: u32,
@@ -112,6 +126,17 @@ fn parse_cpu(value: &str) -> io::Result<(Ceiling, u64)> {
         return Err(invalid());
     }
     Ok((quota, period))
+}
+
+fn cpu_usage(stat: &str) -> io::Result<u64> {
+    let mut values = stat
+        .lines()
+        .filter_map(|line| line.strip_prefix("usage_usec "));
+    let usage = number(values.next().ok_or_else(invalid)?)?;
+    if values.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(usage)
 }
 
 fn populated(events: &str) -> io::Result<bool> {
@@ -213,7 +238,7 @@ fn contains_pid(value: &str, pid: u32) -> io::Result<bool> {
 
 /// Observe the current process's own unified cgroup through pinned
 /// descriptors. No cgroup is created, modified, joined or signaled.
-pub fn observe_self() -> io::Result<CgroupLimits> {
+pub fn observe_self() -> io::Result<CgroupObservation> {
     let before = read_proc("/proc/self/cgroup", CONTROL_LIMIT)?;
     let path = membership(&before)?;
     let mut directory = File::open(CGROUP_ROOT)?;
@@ -238,18 +263,27 @@ pub fn observe_self() -> io::Result<CgroupLimits> {
     let memory_bytes = ceiling(read_control(&directory, "memory.max", id)?.trim())?;
     let tasks = ceiling(read_control(&directory, "pids.max", id)?.trim())?;
     let populated = populated(&read_control(&directory, "cgroup.events", id)?)?;
+    let usage = CgroupUsage {
+        cpu_usage_us: cpu_usage(&read_control(&directory, "cpu.stat", id)?)?,
+        memory_current_bytes: number(read_control(&directory, "memory.current", id)?.trim())?,
+        tasks_current: number(read_control(&directory, "pids.current", id)?.trim())?,
+    };
     if !populated
+        || usage.tasks_current == 0
         || !contains_pid(&read_control(&directory, "cgroup.procs", id)?, pid)?
         || read_proc("/proc/self/cgroup", CONTROL_LIMIT)? != before
     {
         return Err(invalid());
     }
-    Ok(CgroupLimits {
-        cpu_quota_us,
-        cpu_period_us,
-        memory_bytes,
-        tasks,
-        populated,
+    Ok(CgroupObservation {
+        limits: CgroupLimits {
+            cpu_quota_us,
+            cpu_period_us,
+            memory_bytes,
+            tasks,
+            populated,
+        },
+        usage,
     })
 }
 
@@ -259,8 +293,14 @@ mod tests {
 
     #[test]
     fn parses_finite_and_unlimited_cpu_and_other_limits() {
-        assert_eq!(parse_cpu("max 100000\n").unwrap(), (Ceiling::Unlimited, 100000));
-        assert_eq!(parse_cpu("25000 100000\n").unwrap(), (Ceiling::Finite(25000), 100000));
+        assert_eq!(
+            parse_cpu("max 100000\n").unwrap(),
+            (Ceiling::Unlimited, 100000)
+        );
+        assert_eq!(
+            parse_cpu("25000 100000\n").unwrap(),
+            (Ceiling::Finite(25000), 100000)
+        );
         assert_eq!(ceiling("max").unwrap(), Ceiling::Unlimited);
         assert_eq!(ceiling("1024").unwrap(), Ceiling::Finite(1024));
         for bad in ["0 100000", "1 0", "max", "1 2 3", "-1 2"] {
@@ -290,24 +330,60 @@ mod tests {
         };
         assert_eq!(limits.check_budget(budget), Ok(()));
         assert_eq!(
-            CgroupLimits { memory_bytes: Ceiling::Unlimited, ..limits }.check_budget(budget),
+            CgroupLimits {
+                memory_bytes: Ceiling::Unlimited,
+                ..limits
+            }
+            .check_budget(budget),
             Err(LimitBlocker::Memory)
         );
         assert_eq!(
-            CgroupLimits { tasks: Ceiling::Finite(9), ..limits }.check_budget(budget),
+            CgroupLimits {
+                tasks: Ceiling::Finite(9),
+                ..limits
+            }
+            .check_budget(budget),
             Err(LimitBlocker::Tasks)
         );
         assert_eq!(
-            limits.check_budget(ResourceBudget { tasks: 0, ..budget }),
+            limits.check_budget(ResourceBudget {
+                tasks: 0,
+                ..budget
+            }),
             Err(LimitBlocker::InvalidBudget)
         );
     }
 
     #[test]
+    fn reads_aggregate_cpu_usage_and_rejects_ambiguous_counters() {
+        assert_eq!(
+            cpu_usage("usage_usec 42\nuser_usec 20\nsystem_usec 22\n").unwrap(),
+            42
+        );
+        for bad in [
+            "user_usec 20\n",
+            "usage_usec 1\nusage_usec 2\n",
+            "usage_usec -1\n",
+            "usage_usec 18446744073709551616\n",
+        ] {
+            assert!(cpu_usage(bad).is_err());
+        }
+    }
+
+    #[test]
     fn rejects_ambiguous_or_traversing_membership() {
         assert_eq!(membership("0::/\n").unwrap(), "/");
-        assert_eq!(membership("0::/user.slice/task.scope\n").unwrap(), "/user.slice/task.scope");
-        for bad in ["0::relative\n", "0::/../x\n", "0::/a//b\n", "0::/a/.\n", "0::/a\n1:cpu:/a\n"] {
+        assert_eq!(
+            membership("0::/user.slice/task.scope\n").unwrap(),
+            "/user.slice/task.scope"
+        );
+        for bad in [
+            "0::relative\n",
+            "0::/../x\n",
+            "0::/a//b\n",
+            "0::/a/.\n",
+            "0::/a\n1:cpu:/a\n",
+        ] {
             assert!(membership(bad).is_err());
         }
     }
