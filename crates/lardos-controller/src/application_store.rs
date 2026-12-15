@@ -570,10 +570,14 @@ impl ApplicationStore {
             "UPDATE task_attempts SET state=?,result=? WHERE state='running'",
             params![state, note],
         )?;
-        tx.execute(
-            "UPDATE scheduler_control SET mode='stopped',generation=generation+1,session_id=randomblob(16)",
+        let changed = tx.execute(
+            "UPDATE scheduler_control SET project_id=NULL,mode='stopped',
+             generation=generation+1,session_id=randomblob(16) WHERE singleton=1",
             [],
         )?;
+        if changed != 1 {
+            return Err(StoreError::InvalidSchema);
+        }
         tx.commit()?;
         Ok(())
     }
