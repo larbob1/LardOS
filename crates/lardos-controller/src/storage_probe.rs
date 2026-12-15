@@ -44,16 +44,9 @@ impl VerifiedStorageRoot {
     /// This is not a reservation, write-access test or confinement proof.
     pub fn observe_capacity(&self) -> Result<StorageCapacity, StorageError> {
         self.revalidate()?;
-        let stats = fstatvfs(&self.directory).map_err(|error| {
-            StorageError::CapacityUnavailable(io::Error::from_raw_os_error(error as i32).kind())
-        })?;
-        if stats.flags().contains(FsFlags::ST_RDONLY) {
-            return Err(StorageError::ReadOnlyMount);
-        }
-        let available_bytes =
-            capacity_bytes(stats.blocks_available().into(), stats.fragment_size().into())?;
+        let capacity = read_capacity(&self.directory)?;
         self.revalidate()?;
-        Ok(StorageCapacity { available_bytes })
+        Ok(capacity)
     }
 
     /// Recheck the originally selected path and the live mount state.
@@ -92,6 +85,21 @@ impl StorageCapacity {
         }
         Ok(())
     }
+}
+
+fn read_capacity(directory: &File) -> Result<StorageCapacity, StorageError> {
+    let stats = fstatvfs(directory).map_err(|error| {
+        StorageError::CapacityUnavailable(io::Error::from_raw_os_error(error as i32).kind())
+    })?;
+    if stats.flags().contains(FsFlags::ST_RDONLY) {
+        return Err(StorageError::ReadOnlyMount);
+    }
+    let available = stats.blocks_available();
+    if available > stats.blocks() {
+        return Err(StorageError::InvalidCapacity);
+    }
+    let available_bytes = capacity_bytes(available.into(), stats.fragment_size().into())?;
+    Ok(StorageCapacity { available_bytes })
 }
 
 fn capacity_bytes(available_blocks: u128, fragment_bytes: u128) -> Result<u64, StorageError> {
@@ -238,6 +246,18 @@ mod tests {
             capacity_bytes(u128::MAX, 2),
             Err(StorageError::CapacityOverflow)
         );
+    }
+
+    #[test]
+    fn reads_capacity_from_a_real_directory_descriptor() {
+        // This exercises the syscall on the existing test output filesystem.
+        // It does not claim native ext4 acceptance or write to that directory.
+        let binary = env::current_exe().unwrap();
+        let directory = File::open(binary.parent().unwrap()).unwrap();
+        let capacity = read_capacity(&directory).unwrap();
+        let stats = fstatvfs(&directory).unwrap();
+        let total = capacity_bytes(stats.blocks().into(), stats.fragment_size().into()).unwrap();
+        assert!(capacity.available_bytes <= total);
     }
 
     #[test]
