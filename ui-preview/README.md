@@ -1,5 +1,5 @@
-# LardOS Dev0.0.01 — UI-only preview, revision 2
+# LardOS Dev0.0.01 — UI-only preview, revision 3
 
-Open `LardOS-Dev0.0.01.html` from this folder in an existing Firefox or Chromium browser. No installation or server needed. Press F11 for full screen. This is a disposable HTML design preview, not the planned native Rust/Iced application.
+Download or open `LardOS-Dev0.0.01.html` in an existing Firefox or Chromium browser. No installation or server required. Press F11 for full screen. This is a disposable offline design preview, not the planned native Rust/Iced application.
 
-Owner feedback implemented: horizontal navigation instead of a sidebar; entire project tile opens its workspace; chat integrated directly into the project; no Open Chat button or separate window; project progress, tasks/activity (including assigned AI and test results), combined approvals/blockers, and GitHub are independently collapsible and may all be hidden together. Higher contrast, refined buttons and more consistent sizing. No actual AI, GitHub, file access, account connections, operational actions or fake progress. Operational controls are disabled. Research remains unchanged pending visual review and confirmation of revised UI specification.
+Revision 3: dashboard-centered navigation, no persistent navigation bar or sidebar; project tiles open their workspace directly; integrated chat with one-click expansion and restoration; independently collapsible progress, tasks/activity, approvals/blockers and GitHub panels; restored settings layout and stronger contrast with differentiated button styles. Navigation and presentation only. No AI, GitHub connections, file access, backend operations or real metrics. Research remains unchanged pending owner review.
