@@ -65,3 +65,32 @@ fn storage_probe_requires_a_single_absolute_directory() {
     assert!(file.stdout.is_empty());
     assert!(String::from_utf8_lossy(&file.stderr).contains("NotADirectory"));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn resource_probe_reports_observation_not_enforcement() {
+    let result = run(&["--probe-process-resources"]);
+    assert!(result.status.success());
+    let report = String::from_utf8(result.stdout).unwrap();
+    for field in [
+        "user_cpu_ticks=",
+        "system_cpu_ticks=",
+        "resident_bytes=",
+        "threads=",
+        "enforcement=unverified",
+        "execution=disabled",
+    ] {
+        assert!(report.contains(field));
+    }
+    assert_eq!(run(&["--probe-process-resources", "extra"]).status.code(), Some(2));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn persisted_status_requires_authenticated_socket_session() {
+    let result = run(&["--serve-private-status-root", "/proc/self"]);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&result.stderr).contains("StorageUnavailable"));
+    assert_eq!(run(&["--serve-private-status-root"]).status.code(), Some(2));
+}
