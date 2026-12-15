@@ -1,20 +1,19 @@
 //! Inert development entry point. No agents, subprocesses or network calls.
 #![forbid(unsafe_code)]
 
-use lardos_core::BootstrapStatus;
+use lardos_controller::Controller;
+use lardos_core::{
+    lifecycle::Mode,
+    protocol::{Operation, Request, VERSION},
+    wire, BootstrapStatus,
+};
 use std::{env, process::ExitCode};
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     match (args.next(), args.next()) {
-        (None, None) => {
-            println!("{}", BootstrapStatus.report());
-            ExitCode::SUCCESS
-        }
-        (Some(arg), None) if arg == "--status" => {
-            println!("{}", BootstrapStatus.report());
-            ExitCode::SUCCESS
-        }
+        (None, None) => print_status(),
+        (Some(arg), None) if arg == "--status" => print_status(),
         (Some(arg), None) if arg == "--version" => {
             println!("lardos-controller {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -29,4 +28,28 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn print_status() -> ExitCode {
+    let mut controller = Controller::default();
+    let frame = wire::encode(Request {
+        version: VERSION,
+        id: 1,
+        operation: Operation::Status,
+    });
+    if controller.submit_status_frame(&frame).is_ok() {
+        if let Some(reply) = controller.next_status() {
+            if reply.version == VERSION
+                && reply.id == 1
+                && reply.mode == Mode::Initializing
+                && !reply.execution_enabled
+                && !reply.live_providers_enabled
+            {
+                println!("{}", BootstrapStatus.report());
+                return ExitCode::SUCCESS;
+            }
+        }
+    }
+    eprintln!("Controller status unavailable. No operation performed.");
+    ExitCode::FAILURE
 }

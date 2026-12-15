@@ -3,6 +3,7 @@
 
 pub mod lifecycle;
 pub mod protocol;
+pub mod wire;
 
 /// Describes the intentionally inert first development checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
