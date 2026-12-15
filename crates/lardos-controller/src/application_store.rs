@@ -6,6 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 const SCHEMA_1: &str = include_str!("../migrations/0001_application.sql");
 const SCHEMA_2: &str = include_str!("../migrations/0002_scheduler.sql");
+const SCHEMA_3: &str = include_str!("../migrations/0003_scheduler_integrity.sql");
 const MAX_ROWS: i64 = 100;
 
 #[derive(Debug)]
@@ -89,6 +90,8 @@ pub struct Assignment {
     pub attempt: i64,
     pub worker: Worker,
     pub title: String,
+    // Correlation only; not an authenticated identity or authorization token.
+    session_id: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,7 +148,7 @@ impl ApplicationStore {
     pub fn new_fixture() -> Result<Self> {
         let db = Connection::open_in_memory()?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA max_page_count=4096;")?;
-        for (version, migration) in [(0_i64, SCHEMA_1), (1, SCHEMA_2)] {
+        for (version, migration) in [(0_i64, SCHEMA_1), (1, SCHEMA_2), (2, SCHEMA_3)] {
             let actual: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
             if actual != version {
                 return Err(StoreError::InvalidSchema);
@@ -154,7 +157,7 @@ impl ApplicationStore {
         }
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         let foreign_keys: i64 = db.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
-        if version != 2 || foreign_keys != 1 {
+        if version != 3 || foreign_keys != 1 {
             return Err(StoreError::InvalidSchema);
         }
         Ok(Self { db })
@@ -219,7 +222,7 @@ impl ApplicationStore {
     pub fn tasks(&self, project: i64) -> Result<Vec<Task>> {
         validate_id(project)?;
         let mut statement = self.db.prepare(
-            "SELECT id,title,priority,state FROM tasks WHERE project_id=? ORDER BY id LIMIT ?",
+            "SELECT id,title,priority,state FROM task_status WHERE project_id=? ORDER BY id LIMIT ?",
         )?;
         let rows = statement.query_map(params![project, MAX_ROWS], |r| {
             Ok(Task { id: r.get(0)?, title: r.get(1)?, priority: r.get(2)?, state: r.get(3)? })
@@ -292,7 +295,13 @@ impl ApplicationStore {
         let Some((project, task, title)) = row else {
             return Ok(None);
         };
-        let generation: i64 = tx.query_row("SELECT generation FROM scheduler_control", [], |r| r.get(0))?;
+        let (generation, session_id): (i64, Vec<u8>) = tx.query_row(
+            "SELECT generation,session_id FROM scheduler_control", [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if session_id.len() != 16 {
+            return Err(StoreError::InvalidSchema);
+        }
         let attempt: i64 = tx.query_row(
             "SELECT count(*)+1 FROM task_attempts WHERE project_id=? AND task_id=?",
             params![project, task], |r| r.get(0),
@@ -304,7 +313,7 @@ impl ApplicationStore {
         )?;
         let id = tx.last_insert_rowid();
         tx.commit()?;
-        Ok(Some(Assignment { id, project, task, generation, attempt, worker, title }))
+        Ok(Some(Assignment { id, project, task, generation, attempt, worker, title, session_id }))
     }
 
     pub fn record_result(
@@ -323,11 +332,11 @@ impl ApplicationStore {
              JOIN tasks t ON t.project_id=a.project_id AND t.id=a.task_id
              JOIN projects p ON p.id=a.project_id
              WHERE a.id=? AND a.project_id=? AND a.task_id=? AND a.generation=?
-             AND a.attempt_no=? AND a.worker=? AND t.title=?
+             AND a.attempt_no=? AND a.worker=? AND t.title=? AND c.session_id=?
              AND a.state='running' AND c.mode='ready' AND c.generation=a.generation
              AND t.state='queued' AND p.archived=0)",
             params![assignment.id, assignment.project, assignment.task, assignment.generation,
-                assignment.attempt, assignment.worker.as_str(), assignment.title],
+                assignment.attempt, assignment.worker.as_str(), assignment.title, assignment.session_id],
             |r| r.get(0),
         )?;
         if !valid {
@@ -370,7 +379,10 @@ impl ApplicationStore {
             "UPDATE task_attempts SET state=?,result=? WHERE state='running'",
             params![state, note],
         )?;
-        tx.execute("UPDATE scheduler_control SET mode='stopped',generation=generation+1", [])?;
+        tx.execute(
+            "UPDATE scheduler_control SET mode='stopped',generation=generation+1,session_id=randomblob(16)",
+            [],
+        )?;
         tx.commit()?;
         Ok(())
     }
