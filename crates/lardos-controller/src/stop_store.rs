@@ -214,9 +214,14 @@ pub struct PersistedMockStopGate {
 impl PersistedMockStopGate {
     /// Never provisions a missing record or arms the gate on startup.
     pub fn restore(store: StopStore) -> Result<Self, StoreError> {
+        Self::restore_with_record(store).map(|(gate, _)| gate)
+    }
+
+    /// Return the same record used to restore the gate, without a second read.
+    pub(crate) fn restore_with_record(store: StopStore) -> Result<(Self, StopRecord), StoreError> {
         let record = store.load()?;
         let gate = MockStopGate::restore(Some(&record.encode()));
-        Ok(Self { gate, store })
+        Ok((Self { gate, store }, record))
     }
 
     pub fn mock_ready(&self) -> bool {
