@@ -44,6 +44,25 @@ fn remaining(start: Instant, budget: Duration) -> Result<Duration, SessionError>
         .ok_or(SessionError::Io(io::ErrorKind::TimedOut))
 }
 
+fn write_within(
+    stream: &mut UnixStream,
+    bytes: &[u8],
+    start: Instant,
+    budget: Duration,
+) -> Result<(), SessionError> {
+    let mut written = 0;
+    while written < bytes.len() {
+        stream.set_write_timeout(Some(remaining(start, budget)?))?;
+        match stream.write(&bytes[written..]) {
+            Ok(0) => return Err(SessionError::Io(io::ErrorKind::WriteZero)),
+            Ok(count) => written += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
 /// Experimental only: consume one already-connected endpoint and handle exactly
 /// one read-only status request. Caller must supply an isolated test endpoint.
 /// The request sender must half-close its write side after sending the frame.
@@ -80,23 +99,14 @@ fn serve_with_budget(mut stream: UnixStream, budget: Duration) -> Result<(), Ses
         .map_err(SessionError::Rejected)?;
     let reply = controller.next_status().ok_or(SessionError::MissingReply)?;
     let encoded = encode_reply(reply).map_err(SessionError::Encode)?;
-    let mut written = 0;
-    while written < encoded.len() {
-        stream.set_write_timeout(Some(remaining(start, budget)?))?;
-        match stream.write(&encoded[written..]) {
-            Ok(0) => return Err(SessionError::Io(io::ErrorKind::WriteZero)),
-            Ok(count) => written += count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(())
+    write_within(&mut stream, &encoded, start, budget)
 }
 
 /// Maximum requests and wall-clock budget of the read-only development session.
 /// Each frame also has its own two-second read/write budget.
 pub const MAX_SESSION_REQUESTS: usize = 256;
 pub const LAUNCH_TOKEN_BYTES: usize = 32;
+pub const LAUNCHER_RECEIPT: u8 = 1;
 const SESSION_BUDGET: Duration = Duration::from_secs(60);
 
 fn configure_endpoint(stream: &UnixStream) -> Result<(), SessionError> {
@@ -128,8 +138,9 @@ fn read_until_full_or_eof(
 
 /// Serve a read-only session on two distinct connected unnamed Unix sockets
 /// inherited from a trusted launcher. Bootstrap carries exactly one fresh
-/// token followed by EOF. The status peer gets one attempt to present it.
-/// This binds the peer to this launch's credential, not to an OS user or role.
+/// token followed by a write half-close. The status peer gets one attempt to
+/// present it. The launcher keeps its read half open to receive one receipt
+/// before each status reply, so a disconnected launcher invalidates the session.
 pub fn serve_private_status_session(
     status: OwnedFd,
     bootstrap: OwnedFd,
@@ -154,7 +165,6 @@ pub fn serve_private_status_session(
     {
         return Err(SessionError::Unauthorized);
     }
-    drop(bootstrap);
     let mut supplied = [0; LAUNCH_TOKEN_BYTES];
     if read_until_full_or_eof(&mut stream, &mut supplied, session_start, BUDGET)?
         != LAUNCH_TOKEN_BYTES
@@ -178,16 +188,8 @@ pub fn serve_private_status_session(
             .map_err(SessionError::Rejected)?;
         let reply = controller.next_status().ok_or(SessionError::MissingReply)?;
         let encoded = encode_reply(reply).map_err(SessionError::Encode)?;
-        let mut written = 0;
-        while written < encoded.len() {
-            stream.set_write_timeout(Some(remaining(start, budget)?))?;
-            match stream.write(&encoded[written..]) {
-                Ok(0) => return Err(SessionError::Io(io::ErrorKind::WriteZero)),
-                Ok(count) => written += count,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error.into()),
-            }
-        }
+        write_within(&mut bootstrap, &[LAUNCHER_RECEIPT], start, budget)?;
+        write_within(&mut stream, &encoded, start, budget)?;
     }
     Ok(())
 }

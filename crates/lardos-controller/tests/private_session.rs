@@ -3,7 +3,9 @@
 #![cfg(target_os = "linux")]
 #![forbid(unsafe_code)]
 
-use lardos_controller::private_channel::{LAUNCH_TOKEN_BYTES, MAX_SESSION_REQUESTS};
+use lardos_controller::private_channel::{
+    LAUNCHER_RECEIPT, LAUNCH_TOKEN_BYTES, MAX_SESSION_REQUESTS,
+};
 use lardos_core::{
     lifecycle::Mode,
     protocol::{Operation, Request, VERSION},
@@ -47,11 +49,12 @@ impl Drop for SessionChild {
     }
 }
 
-fn launch_with_bootstrap(credential: &[u8]) -> (UnixStream, SessionChild) {
+fn launch_with_bootstrap(credential: &[u8]) -> (UnixStream, UnixStream, SessionChild) {
     let (client, server) = UnixStream::pair().expect("private Unix socket pair");
     let (mut provision, bootstrap) = UnixStream::pair().expect("bootstrap Unix socket pair");
     client.set_read_timeout(Some(TIMEOUT)).unwrap();
     client.set_write_timeout(Some(TIMEOUT)).unwrap();
+    provision.set_read_timeout(Some(TIMEOUT)).unwrap();
     provision.set_write_timeout(Some(TIMEOUT)).unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_lardos-controller"))
         .arg("--serve-private-status")
@@ -60,13 +63,14 @@ fn launch_with_bootstrap(credential: &[u8]) -> (UnixStream, SessionChild) {
         .spawn()
         .expect("launch isolated read-only controller subprocess");
     provision.write_all(credential).unwrap();
-    (client, SessionChild(child))
+    provision.shutdown(Shutdown::Write).unwrap();
+    (client, provision, SessionChild(child))
 }
 
-fn launch() -> (UnixStream, SessionChild) {
-    let (mut client, child) = launch_with_bootstrap(&TEST_TOKEN);
+fn launch() -> (UnixStream, UnixStream, SessionChild) {
+    let (mut client, provision, child) = launch_with_bootstrap(&TEST_TOKEN);
     client.write_all(&TEST_TOKEN).unwrap();
-    (client, child)
+    (client, provision, child)
 }
 
 fn request(id: u64) -> [u8; REQUEST_BYTES] {
@@ -77,8 +81,11 @@ fn request(id: u64) -> [u8; REQUEST_BYTES] {
     })
 }
 
-fn exchange(stream: &mut UnixStream, id: u64) {
+fn exchange(stream: &mut UnixStream, launcher: &mut UnixStream, id: u64) {
     stream.write_all(&request(id)).unwrap();
+    let mut receipt = [0];
+    launcher.read_exact(&mut receipt).unwrap();
+    assert_eq!(receipt, [LAUNCHER_RECEIPT]);
     let mut bytes = [0; REPLY_BYTES];
     stream.read_exact(&mut bytes).unwrap();
     let reply = decode_reply(&bytes).unwrap();
@@ -90,33 +97,45 @@ fn exchange(stream: &mut UnixStream, id: u64) {
 
 #[test]
 fn subprocess_serves_multiple_requests_then_clean_eof() {
-    let (mut client, mut child) = launch();
-    exchange(&mut client, 1);
-    exchange(&mut client, 2);
+    let (mut client, mut launcher, mut child) = launch();
+    exchange(&mut client, &mut launcher, 1);
+    exchange(&mut client, &mut launcher, 2);
     client.shutdown(Shutdown::Write).unwrap();
     let mut byte = [0; 1];
     assert_eq!(client.read(&mut byte).unwrap(), 0);
+    assert_eq!(launcher.read(&mut byte).unwrap(), 0);
     assert!(child.finish().success());
 }
 
 #[test]
 fn subprocess_retains_replay_history_between_requests() {
-    let (mut client, mut child) = launch();
-    exchange(&mut client, 7);
+    let (mut client, mut launcher, mut child) = launch();
+    exchange(&mut client, &mut launcher, 7);
     client.write_all(&request(7)).unwrap();
     let mut byte = [0; 1];
     assert_eq!(client.read(&mut byte).unwrap(), 0);
+    assert_eq!(launcher.read(&mut byte).unwrap(), 0);
     assert_eq!(child.finish().code(), Some(1));
 }
 
 #[test]
 fn subprocess_closes_at_request_limit() {
-    let (mut client, mut child) = launch();
+    let (mut client, mut launcher, mut child) = launch();
     for id in 1..=MAX_SESSION_REQUESTS as u64 {
-        exchange(&mut client, id);
+        exchange(&mut client, &mut launcher, id);
     }
     assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
     assert!(child.finish().success());
+}
+
+#[test]
+fn launcher_disconnect_closes_status_even_if_client_stays_connected() {
+    let (mut client, mut launcher, mut child) = launch();
+    exchange(&mut client, &mut launcher, 1);
+    drop(launcher);
+    client.write_all(&request(2)).unwrap();
+    assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
+    assert_eq!(child.finish().code(), Some(1));
 }
 
 #[test]
@@ -126,7 +145,7 @@ fn refuses_wrong_or_truncated_launch_token() {
         wrong_token.as_slice(),
         &TEST_TOKEN[..LAUNCH_TOKEN_BYTES - 1],
     ] {
-        let (mut client, mut child) = launch_with_bootstrap(&TEST_TOKEN);
+        let (mut client, _launcher, mut child) = launch_with_bootstrap(&TEST_TOKEN);
         client.write_all(token).unwrap();
         if token.len() < LAUNCH_TOKEN_BYTES {
             client.shutdown(Shutdown::Write).unwrap();
@@ -139,7 +158,7 @@ fn refuses_wrong_or_truncated_launch_token() {
 #[test]
 fn refuses_absent_or_oversized_bootstrap_record() {
     for credential in [&[][..], &[1; LAUNCH_TOKEN_BYTES + 1][..]] {
-        let (mut client, mut child) = launch_with_bootstrap(credential);
+        let (mut client, _launcher, mut child) = launch_with_bootstrap(credential);
         assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
         assert_eq!(child.finish().code(), Some(1));
     }

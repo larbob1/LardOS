@@ -1,6 +1,6 @@
 //! Manually invoked read-only probe of the controller subprocess.
 //! No arbitrary executable, shell, network connection or workload is accepted.
-use lardos_controller::private_channel::LAUNCH_TOKEN_BYTES;
+use lardos_controller::private_channel::{LAUNCHER_RECEIPT, LAUNCH_TOKEN_BYTES};
 use lardos_core::{
     lifecycle::Mode,
     protocol::{Operation, Request, VERSION},
@@ -69,24 +69,43 @@ fn write_within(stream: &mut UnixStream, bytes: &[u8], start: Instant) -> io::Re
     Ok(())
 }
 
-fn exchange(stream: &mut UnixStream, id: u64, start: Instant) -> io::Result<()> {
-    let frame = wire::encode(Request {
-        version: VERSION,
-        id,
-        operation: Operation::Status,
-    });
-    write_within(stream, &frame, start)?;
-    let mut reply_bytes = [0; REPLY_BYTES];
+fn read_within(stream: &mut UnixStream, bytes: &mut [u8], start: Instant) -> io::Result<()> {
     let mut used = 0;
-    while used < reply_bytes.len() {
+    while used < bytes.len() {
         stream.set_read_timeout(Some(remaining(start)?))?;
-        match stream.read(&mut reply_bytes[used..]) {
+        match stream.read(&mut bytes[used..]) {
             Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
             Ok(count) => used += count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         }
     }
+    Ok(())
+}
+
+fn exchange(
+    stream: &mut UnixStream,
+    launcher: &mut UnixStream,
+    id: u64,
+    start: Instant,
+) -> io::Result<()> {
+    let frame = wire::encode(Request {
+        version: VERSION,
+        id,
+        operation: Operation::Status,
+    });
+    write_within(stream, &frame, start)?;
+    let mut receipt = [0];
+    read_within(launcher, &mut receipt, start)?;
+    if receipt != [LAUNCHER_RECEIPT] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid private status launcher receipt",
+        ));
+    }
+
+    let mut reply_bytes = [0; REPLY_BYTES];
+    read_within(stream, &mut reply_bytes, start)?;
     let reply = decode_reply(&reply_bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{error:?}")))?;
     if reply.id != id
@@ -124,11 +143,11 @@ pub fn run() -> io::Result<()> {
     );
 
     write_within(&mut provision, &token, start)?;
-    drop(provision);
+    provision.shutdown(Shutdown::Write)?;
     write_within(&mut client, &token, start)?;
 
-    exchange(&mut client, 1, start)?;
-    exchange(&mut client, 2, start)?;
+    exchange(&mut client, &mut provision, 1, start)?;
+    exchange(&mut client, &mut provision, 2, start)?;
     client.shutdown(Shutdown::Write)?;
     let mut extra = [0; 1];
     loop {

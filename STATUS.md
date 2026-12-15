@@ -5,11 +5,11 @@ Phase 1 authorized: DEV-01–05 on dev. [Authorization and plan](docs/developmen
 | Task | State |
 | --- | --- |
 | DEV-01 Rust foundation | PASS on 5ebb17d. [Corrected validation](docs/development/validation/dev-01-corrected.md) |
-| DEV-02 controller lifecycle | Partial. Linux tests and the read-only subprocess probe passed. The subprocess verifies a one-use launch credential and enforces bounded sessions. Production caller identity and role binding remain open. [Checkpoint](docs/development/dev-02-controller.md) |
+| DEV-02 controller lifecycle | Partial. The read-only subprocess verifies a one-use launch credential and closes on launcher disconnect before sending another status reply. Production caller identity and role binding remain open. [Checkpoint](docs/development/dev-02-controller.md) |
 | DEV-03 independent authorization | Partial. Synthetic authorization and leases passed. Freshly restored controller instances reject leases from the previous session. Production integration remains open. [Checkpoint](docs/development/dev-03-authorization.md) |
 | DEV-04 platform supervision | Partial. Synthetic preflight passed. Actual storage confinement, resource enforcement and owned-process cleanup remain open. Native ext4 validation requires an authorized compatible target. [Checkpoint](docs/development/dev-04-platform.md) |
 | DEV-05 emergency stop | Partial. Synthetic latch/restart and Linux file-fixture tests passed. Actual durable storage, rollback detection and cancellation remain open. [Checkpoint](docs/development/dev-05-stop.md) |
 
-Latest [Phase 1 validation](docs/development/validation/phase-1-private-status.md) on `17563f7`: 83/83 Linux tests, formatting, offline locked check and builds, strict Clippy and debug/release subprocess probes passed. The five historical Unix permission failures did not recur in this environment.
+The [launcher-disconnect validation](docs/development/validation/dev-02-launcher-disconnect.md) passed 84/84 Linux tests, formatting, offline locked check and builds, strict Clippy, and the debug and release subprocess probes. The [previous Phase 1 batch](docs/development/validation/phase-1-private-status.md) passed 83/83 tests.
 
 No production security acceptance, live providers, autonomous execution or stable release. The frozen UI is [corrected Revision 7](ui-preview/LardOS-Dev0.0.01.html), blob 994767a979f15888c5eaa1e187d5d9230eaf6c76. The local research/ directory is historical D01–D48. Canonical planning D01–D56 is pinned in the Phase 1 record; its pre-authorization status is superseded only by this explicitly authorized scope. No further work beyond DEV-01–05 without approval.
