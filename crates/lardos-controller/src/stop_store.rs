@@ -919,6 +919,30 @@ mod tests {
     }
 
     #[test]
+    fn controller_refuses_changed_record_even_with_same_generation() {
+        use lardos_core::lifecycle::Mode;
+
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        store.initialize_stopped().unwrap();
+        let mut controller = crate::PersistedController::restore(store).unwrap();
+        let changed = record(1, Latch::Incident);
+        fs::write(fixture.0.join(RECORD_NAME), changed.encode()).unwrap();
+        assert!(matches!(
+            controller.stop(false),
+            Err(crate::PersistedControllerError::Store(
+                StoreError::GenerationMismatch
+            ))
+        ));
+        assert_eq!(
+            controller_status(&mut controller, 1).mode,
+            Mode::SecurityLockdown
+        );
+        drop(controller);
+        assert_eq!(fixture.store().load().unwrap(), changed);
+    }
+
+    #[test]
     fn synced_store_acknowledges_only_the_current_stop_gate_write() {
         let fixture = Fixture::new();
         let mut store = fixture.store();
