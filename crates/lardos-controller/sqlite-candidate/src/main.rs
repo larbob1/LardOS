@@ -1,69 +1,94 @@
-//! Manually invoked native synthetic application demonstration.
+//! Manually invoked unified native synthetic application demonstration.
 //! No actual provider calls, file-backed workspace or task execution.
 #![forbid(unsafe_code)]
 
 use lardos_sqlite_candidate::{
-    ApplicationStore, AttemptState, MemoryKind, Outcome, Result, StoreError, Worker,
+    ApplicationController, AttemptState, ControllerError, MemoryKind, MockRole, Mode,
+    Outcome, Result, Worker,
 };
 
 fn require(condition: bool) -> Result<()> {
     if condition {
         Ok(())
     } else {
-        Err(StoreError::InvalidSchema)
+        Err(ControllerError::InconsistentState)
     }
 }
 
 fn run() -> Result<()> {
-    let mut app = ApplicationStore::new_fixture()?;
-    let project = app.create_project("Example application", "Synthetic fixture only")?;
-    let other = app.create_project("Other project", "Separate synthetic data")?;
-    let plan = app.create_task(project, "Plan", "Record plan", 40)?;
-    let review = app.create_task(project, "Review", "Record review", 90)?;
-    let parked = app.create_task(other, "Draft", "Record draft", 50)?;
-    app.add_dependency(project, review, plan)?;
-    app.remember(project, "Lesson", "Use a bounded interface", MemoryKind::Lesson)?;
-    app.remember(other, "Private fixture", "Use a different interface", MemoryKind::Note)?;
+    let owner = MockRole::Owner;
+    let lead = MockRole::Lead;
+    let worker = MockRole::Worker;
+    let mut app = ApplicationController::new_fixture()?;
+    require(app.mode() == Mode::EmergencyStopped)?;
+    let project = app.create_project(owner, "Example application", "Synthetic fixture only")?;
+    let other = app.create_project(owner, "Other project", "Separate synthetic data")?;
+    let plan = app.create_task(owner, project, "Plan", "Record plan", 40)?;
+    let review = app.create_task(owner, project, "Review", "Record review", 90)?;
+    let parked = app.create_task(owner, other, "Draft", "Record draft", 50)?;
+    app.add_dependency(owner, project, review, plan)?;
+    app.remember(owner, project, "Lesson", "Use a bounded interface", MemoryKind::Lesson)?;
+    app.remember(owner, other, "Private fixture", "Use a different interface", MemoryKind::Note)?;
 
-    require(app.projects()?.len() == 2)?;
-    require(app.claim(Worker::FixtureA)?.is_none())?;
-    app.select_project(project)?;
-    let first = app.claim(Worker::FixtureA)?.ok_or(StoreError::NotAvailable)?;
+    require(app.projects(owner)?.len() == 2)?;
+    require(matches!(app.claim(lead, Worker::FixtureA), Err(ControllerError::Inactive)))?;
+    require(matches!(app.restart_fixture(lead, false), Err(ControllerError::WrongRole)))?;
+    app.restart_fixture(owner, false)?;
+    require(app.mode() == Mode::Operational)?;
+    require(matches!(app.claim(lead, Worker::FixtureA), Err(ControllerError::WrongProject)))?;
+    require(matches!(app.select_project(lead, project), Err(ControllerError::WrongRole)))?;
+    app.select_project(owner, project)?;
+    require(matches!(app.search_memory(lead, other, "interface"), Err(ControllerError::WrongProject)))?;
+    require(matches!(app.claim(worker, Worker::FixtureA), Err(ControllerError::WrongRole)))?;
+    let first = app.claim(lead, Worker::FixtureA)?.ok_or(ControllerError::InconsistentState)?;
     require(first.task == plan)?;
-    require(app.claim(Worker::FixtureB)?.is_none())?;
-    require(matches!(app.select_project(other), Err(StoreError::NotAvailable)))?;
-    require(app.record_result(&first, Outcome::Retryable, "Synthetic transient result")?
+    require(app.claim(lead, Worker::FixtureB)?.is_none())?;
+    require(matches!(app.select_project(owner, other), Err(ControllerError::Busy)))?;
+    require(matches!(
+        app.record_result(worker, &first, Outcome::Success, "Unadmitted result"),
+        Err(ControllerError::WrongRole)
+    ))?;
+    require(app.record_result(lead, &first, Outcome::Retryable, "Synthetic transient result")?
         == AttemptState::Retryable)?;
-    let second = app.claim(Worker::FixtureB)?.ok_or(StoreError::NotAvailable)?;
+    let second = app.claim(lead, Worker::FixtureB)?.ok_or(ControllerError::InconsistentState)?;
     require(second.task == plan && second.attempt == 2)?;
     require(matches!(
-        app.record_result(&first, Outcome::Success, "Stale result"),
-        Err(StoreError::StaleAssignment)
+        app.record_result(lead, &first, Outcome::Success, "Stale result"),
+        Err(ControllerError::StaleAssignment)
     ))?;
-    app.record_result(&second, Outcome::Success, "Synthetic plan")?;
-    let next = app.claim(Worker::FixtureA)?.ok_or(StoreError::NotAvailable)?;
+    app.record_result(lead, &second, Outcome::Success, "Synthetic plan")?;
+    let next = app.claim(lead, Worker::FixtureA)?.ok_or(ControllerError::InconsistentState)?;
     require(next.task == review)?;
-    app.record_result(&next, Outcome::Success, "Synthetic review")?;
-    require(app.tasks(project)?.iter().all(|task| task.state == "completed"))?;
-    require(app.history(project)?.len() == 3)?;
-    let memory = app.search_memory(project, "interface")?;
+    app.record_result(lead, &next, Outcome::Success, "Synthetic review")?;
+    require(app.tasks(lead, project)?.iter().all(|task| task.state == "completed"))?;
+    require(app.history(lead, project)?.len() == 3)?;
+    let memory = app.search_memory(lead, project, "interface")?;
     require(memory.len() == 1 && memory[0].title == "Lesson")?;
-    println!("Project tasks completed in dependency order; memory query scoped to project");
+    println!("Controller admitted scoped synthetic tasks in dependency order");
 
-    app.select_project(other)?;
-    let interrupted = app.claim(Worker::FixtureB)?.ok_or(StoreError::NotAvailable)?;
+    app.select_project(owner, other)?;
+    require(matches!(app.tasks(lead, project), Err(ControllerError::WrongProject)))?;
+    let interrupted = app.claim(lead, Worker::FixtureB)?.ok_or(ControllerError::InconsistentState)?;
     require(interrupted.task == parked)?;
-    app.recover_session()?;
+    app.recover_fixture(owner)?;
+    require(app.mode() == Mode::SecurityLockdown && app.active_project().is_none())?;
     require(matches!(
-        app.record_result(&interrupted, Outcome::Success, "Late result"),
-        Err(StoreError::StaleAssignment)
+        app.record_result(lead, &interrupted, Outcome::Success, "Late result"),
+        Err(ControllerError::Inactive)
     ))?;
-    require(app.claim(Worker::FixtureA)?.is_none())?;
-    app.select_project(other)?;
-    require(app.claim(Worker::FixtureA)?.is_none())?;
-    require(app.history(other)?[0].state == "interrupted")?;
-    app.stop()?;
-    println!("Recovery parked interrupted assignment; stale result rejected");
+    require(matches!(app.claim(lead, Worker::FixtureA), Err(ControllerError::Inactive)))?;
+    require(app.restart_fixture(owner, false).is_err())?;
+    require(app.history(owner, other)?[0].state == "interrupted")?;
+    app.restart_fixture(owner, true)?;
+    app.select_project(owner, other)?;
+    require(app.claim(lead, Worker::FixtureA)?.is_none())?;
+    require(matches!(
+        app.record_result(lead, &interrupted, Outcome::Success, "Late result after restart"),
+        Err(ControllerError::StaleAssignment)
+    ))?;
+    app.stop(owner, false)?;
+    require(app.mode() == Mode::EmergencyStopped && app.active_project().is_none())?;
+    println!("Incident recovery required explicit review; stop revoked scheduling and results");
     println!("Native synthetic fixture complete; execution=disabled; live_providers=disabled");
     Ok(())
 }
