@@ -12,6 +12,7 @@ use lardos_core::{
     platform::{Evidence, Filesystem, MockBudget, PlatformFixture, STORAGE_RESERVE_BYTES},
     stop_gate::{RestartChecks, StopRecord},
 };
+use crate::task_proposal::{PendingProposal, TaskProposal};
 use std::time::Instant;
 
 #[derive(Debug)]
@@ -25,6 +26,7 @@ pub enum ControllerError {
     StaleAssignment,
     ReviewRequired,
     InvalidReview,
+    StaleProposal,
     InvalidInput,
     InconsistentState,
 }
@@ -59,6 +61,8 @@ pub struct ApplicationController {
     active: Option<(i64, ProjectLease)>,
     pending: Option<Pending>,
     next_request: u64,
+    pending_proposal: Option<PendingProposal>,
+    next_proposal: u64,
     clock: Instant,
 }
 
@@ -94,6 +98,8 @@ impl ApplicationController {
             active: None,
             pending: None,
             next_request: 0,
+            pending_proposal: None,
+            next_proposal: 0,
             clock: Instant::now(),
         })
     }
@@ -144,6 +150,7 @@ impl ApplicationController {
         self.core.storage_failed();
         self.active = None;
         self.pending = None;
+        self.pending_proposal = None;
         // The instance remains locked even if the cleanup fails.
         let _ = self.store.recover_session();
     }
@@ -175,6 +182,7 @@ impl ApplicationController {
         })?;
         self.active = None;
         self.pending = None;
+        self.pending_proposal = None;
         self.commit_latch(next)
     }
 
@@ -185,6 +193,7 @@ impl ApplicationController {
         let result = self.core.stop(incident);
         self.active = None;
         self.pending = None;
+        self.pending_proposal = None;
         match result {
             Ok(next) => self.commit_latch(next),
             Err(error) => {
@@ -275,7 +284,94 @@ impl ApplicationController {
             self.lock_down();
             return Err(error.into());
         }
+        self.pending_proposal = None;
         self.active = Some((project, lease));
+        Ok(())
+    }
+
+    /// Accept inert text metadata from the manually driven synthetic lead.
+    /// Nothing is queued until the owner approves the exact proposal.
+    pub fn propose_task(
+        &mut self, actor: MockRole, project: i64, proposal: TaskProposal,
+    ) -> Result<PendingProposal> {
+        Self::lead(actor)?;
+        self.read_scope(actor, project)?;
+        if !proposal.valid() {
+            return Err(ControllerError::InvalidInput);
+        }
+        let now = self.clock.elapsed().as_secs();
+        if self.pending_proposal.as_ref().is_some_and(|p| now >= p.expires_at) {
+            self.pending_proposal = None;
+        }
+        if self.pending_proposal.is_some() || self.pending.is_some() {
+            return Err(ControllerError::Busy);
+        }
+        let id = self.next_proposal.checked_add(1).ok_or(ControllerError::InconsistentState)?;
+        let expires_at = now.checked_add(60).ok_or(ControllerError::InconsistentState)?;
+        let session_id = match self.store.fixture_session_id() {
+            Ok(session) => session,
+            Err(error) => {
+                self.lock_down();
+                return Err(error.into());
+            }
+        };
+        let pending = PendingProposal { id, project, proposal, expires_at, session_id };
+        self.next_proposal = id;
+        self.pending_proposal = Some(pending.clone());
+        Ok(pending)
+    }
+
+    pub fn pending_proposal(&self, actor: MockRole) -> Result<Option<PendingProposal>> {
+        Self::owner(actor)?;
+        Ok(self.pending_proposal.as_ref()
+            .filter(|p| self.clock.elapsed().as_secs() < p.expires_at)
+            .cloned())
+    }
+
+    fn check_proposal(&mut self, proposal: &PendingProposal) -> Result<()> {
+        self.require_ready()?;
+        if self.pending_proposal.as_ref() != Some(proposal) {
+            return Err(ControllerError::StaleProposal);
+        }
+        if self.active_project() != Some(proposal.project)
+            || self.clock.elapsed().as_secs() >= proposal.expires_at
+        {
+            self.pending_proposal = None;
+            return Err(ControllerError::StaleProposal);
+        }
+        Ok(())
+    }
+
+    /// Explicit synthetic owner approval creates one inert task record.
+    /// Approval does not authorize task execution or any external effect.
+    pub fn approve_proposal(
+        &mut self, actor: MockRole, proposal: &PendingProposal,
+    ) -> Result<i64> {
+        Self::owner(actor)?;
+        self.check_proposal(proposal)?;
+        if self.pending.is_some() {
+            return Err(ControllerError::Busy);
+        }
+        let task = match self.store.create_task(
+            proposal.project, &proposal.proposal.title,
+            &proposal.proposal.acceptance, proposal.proposal.priority,
+        ) {
+            Ok(task) => task,
+            Err(error) => {
+                self.lock_down();
+                return Err(error.into());
+            }
+        };
+        self.pending_proposal = None;
+        Ok(task)
+    }
+
+    pub fn reject_proposal(
+        &mut self, actor: MockRole, proposal: &PendingProposal,
+    ) -> Result<()> {
+        Self::owner(actor)?;
+        self.check_proposal(proposal)?;
+        self.pending_proposal = None;
         Ok(())
     }
 
