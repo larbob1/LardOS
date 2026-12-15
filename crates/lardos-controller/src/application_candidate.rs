@@ -3,6 +3,7 @@
 
 mod application_controller;
 mod application_store;
+mod task_proposal;
 
 pub use application_controller::{ApplicationController, ControllerError, Result};
 pub use application_store::{
@@ -10,3 +11,5 @@ pub use application_store::{
     Task, Worker,
 };
 pub use lardos_core::{authorization::MockRole, lifecycle::Mode};
+
+pub use task_proposal::{PendingProposal, TaskProposal};
