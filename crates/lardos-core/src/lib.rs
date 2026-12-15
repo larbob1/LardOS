@@ -7,6 +7,7 @@ pub mod mock_workflow;
 pub mod platform;
 pub mod protocol;
 pub mod reply_wire;
+pub mod stop_gate;
 pub mod wire;
 
 /// Describes the intentionally inert first development checkpoint.
