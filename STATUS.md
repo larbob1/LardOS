@@ -1,6 +1,6 @@
 # Current project status — 2026-12-14
 
-Phase 0 research/planning. Functional development: not authorized; no application code or stable release. D01–D50 documented in [decision log](planning/decision-log.md). See [roadmap](planning/roadmap.md) and [queue](planning/research-queue.md). Planning estimate ~66%, not an objective completion metric.
+Phase 0 planning baseline consolidated; all 12 questionnaire decisions settled (D01–D56 in [decision log](planning/decision-log.md)). [Final specification](architecture/final-planning-specification.md), [development backlog](planning/development-backlog.md), [readiness audit](audits/pre-development-readiness-2026-12-14.md). Planning readiness: pass for requesting isolated development authorization; authorization pending. Functional development: not started/not authorized. No stable release. Earlier progress percentages were subjective; use gate status instead.
 
 ## Evidence and blockers
 
@@ -14,4 +14,4 @@ Phase 0 research/planning. Functional development: not authorized; no applicatio
 - D50 voice input/output is approved future scope, design and implementation deferred. Existing first functional milestone unchanged.
 - UI frozen: [corrected Revision 7](https://github.com/larbob1/LardOS/blob/dev/ui-preview/LardOS-Dev0.0.01.html), blob 994767a979f15888c5eaa1e187d5d9230eaf6c76; live visual/accessibility acceptance pending.
 
-Next: complete controller specification, agent coordination, scheduler, authorized cloud integration and zero-cost enforcement, permissions, storage, portability and recovery design. Follow the revised [research queue](planning/research-queue.md). Hardware-specific tests deferred to prototype/acceptance planning; no mandatory gate waived. Do not repeat settled comparisons without new evidence.
+Next: obtain explicit owner authorization before any functional development. Proposed initial scope DEV-01–05 in the [backlog](planning/development-backlog.md), secure core with synthetic fixtures. Live provider eligibility, native ext4 acceptance, production security and release remain open. No more broad hardware experiments unless relevant to a specific implementation blocker. Do not start unattended operation or modify the UI.

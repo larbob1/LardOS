@@ -11,6 +11,7 @@ Current source of truth: [decisions](planning/decision-log.md), [requirements](p
 | SEC-01A–C | [Combined containment validation](security/sec-01-containment-validation-2026-12-14.md) | Owner-run four-layer synthetic suite passed; production acceptance pending |
 | SEC-02A–C | [Emergency cancellation validation](security/sec-02-emergency-cancellation-2026-12-14.md) | Synthetic cancellation/restart passed; actual workload and production acceptance pending |
 | SEC-03A–F | [GPU supervision feasibility](investigations/resource-management/gpu-supervision-2026-12-14.md) | Six reference-host exploratory checks passed; hard limit unverified, hardware-specific follow-up deferred; production acceptance pending |
+| Final planning | [Specification](architecture/final-planning-specification.md), [backlog](planning/development-backlog.md), [readiness audit](audits/pre-development-readiness-2026-12-14.md) | 12/12 owner decisions settled; isolated development readiness pass, explicit authorization pending; live and release gates open |
 | UI | [Specification](architecture/ui-specification.md), [checkpoint](https://github.com/larbob1/LardOS/blob/dev/ui-preview/CHECKPOINT.md) | Frozen corrected Revision 7; real browser acceptance pending |
 | D50 voice | [Decision log](planning/decision-log.md) | Future approved feature, research not yet complete |
 

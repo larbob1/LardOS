@@ -2,24 +2,9 @@
 
 Canonical operational queue; no new approval. Original queue from the D01–D50 decision log preserved below, with current disposition separately stated. [Original snapshot](https://github.com/larbob1/LardOS/blob/81276d53360b1ca55febf270299c877c37975cd0/research/decision-log.md).
 
-## Current priorities (owner-agreed research direction)
+## Current disposition (owner-approved transition)
 
-Prioritize application specifications rather than additional reference-PC experiments. This reorders research only, not approved product scope, phase gates or implementation authorization.
-
-| Order | Research deliverable | Priority |
-| --- | --- | --- |
-| 1 | Controller architecture and component interfaces; capability and platform boundaries | Critical |
-| 2 | Agent coordination and communication | Critical |
-| 3 | Durable task scheduling and autonomous workflow | Critical |
-| 4 | Authorized cloud provider integration, eligibility, privacy and independently verified zero-cost enforcement | Critical |
-| 5 | Permissions, approvals and authorization | Critical |
-| 6 | Persistent memory and database design | High |
-| 7 | Portable installation and dependency management | High |
-| 8 | Failure recovery and self-development | High |
-| 9 | Cross-platform compatibility design (Linux first; Windows later under D48) | High |
-| 10 | Final architecture audit and development plan for explicit owner approval | Critical |
-
-SEC-01 and SEC-02 synthetic feasibility passed. SEC-03 monitoring and reclamation evidence preserved; unprivileged hard VRAM enforcement unresolved. Further device-specific experiments, actual model performance, native ext4 validation (D49; authorized existing target required), native GUI/browser/accessibility, Gaming Mode under load and full production security/resource validation remain outstanding; schedule them at the appropriate prototype/acceptance stage. Do not waive any mandatory gate or assume universal compatibility from one host. Resolve any pre-development feasibility blocker before authorizing affected work. No host changes, downloads or functional implementation authorized. Keep approved visual baseline unchanged; D50 voice research deferred.
+Questionnaire complete (12/12), D01–D56 recorded. [Final specification](../architecture/final-planning-specification.md), [development backlog](development-backlog.md), [readiness audit](../audits/pre-development-readiness-2026-12-14.md). No functional implementation authorized. Await separate owner approval for DEV-01–05; follow backlog dependencies and gates. Previous ten-part application planning direction consolidated into specification and backlog, not erased from history. Specific open library/model/provider/portability/GUI/security validation belongs to the associated development stage, not another indefinite pre-development research cycle. No mandatory gate waived; no unverified provider activation or unattended operation; no UI redesign.
 
 ## Original research queue (preserved)
 
