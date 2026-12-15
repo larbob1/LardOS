@@ -29,3 +29,8 @@ All checks use isolated disposable fixtures, synthetic credentials and mock exte
 | Change control | Security-relevant updates require revalidation; failed, skipped or inconclusive mandatory tests block unattended execution. |
 
 Retain the tested revision, environment, test evidence and unresolved risks. Passing tests demonstrates only the tested behavior, not proof that all vulnerabilities are absent. Assume individual layers can fail; prioritize independent safeguards over model capability, speed or autonomy. If secure isolation is unavailable on the existing host, stop rather than changing the OS or reducing protection.
+
+## D46–D47 additional release gates
+- Verify installation, launch, updates, shutdown and removal on a supported host with virtualization disabled or unavailable, without requesting firmware, privilege, driver, package or OS changes. Missing required isolation fails closed.
+- Verify all application-managed data and temporary files remain within one relocatable directory across normal use, crashes, updates and recovery; no external managed configuration, caches, services or autostart. Verify supervised process shutdown before removal; use disposable fixtures only. Distinguish host-generated records and remote records from managed files.
+- Verify protected controller/policy/credential/backup areas inside the root are inaccessible to untrusted development processes. A drive or directory alone is not a security boundary. Validate optional virtualization separately, never as a mandatory requirement.
