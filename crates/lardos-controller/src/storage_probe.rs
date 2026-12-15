@@ -1,4 +1,6 @@
 //! Read-only Linux evidence for an operator-selected storage directory.
+use lardos_core::platform::STORAGE_RESERVE_BYTES;
+use nix::sys::statvfs::{fstatvfs, FsFlags};
 use std::{
     fs::File,
     io::{self, Read},
@@ -18,6 +20,10 @@ pub enum StorageError {
     UnsupportedFilesystem,
     ReadOnlyMount,
     RootChanged,
+    CapacityUnavailable(io::ErrorKind),
+    InvalidCapacity,
+    CapacityOverflow,
+    InsufficientCapacity,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -29,12 +35,73 @@ struct RootIdentity {
 
 pub struct VerifiedStorageRoot {
     directory: File,
+    identity: RootIdentity,
+    path: std::path::PathBuf,
 }
 
 impl VerifiedStorageRoot {
+    /// Point-in-time capacity evidence from the exact pinned directory.
+    /// This is not a reservation, write-access test or confinement proof.
+    pub fn observe_capacity(&self) -> Result<StorageCapacity, StorageError> {
+        self.revalidate()?;
+        let stats = fstatvfs(&self.directory).map_err(|error| {
+            StorageError::CapacityUnavailable(io::Error::from_raw_os_error(error as i32).kind())
+        })?;
+        if stats.flags().contains(FsFlags::ST_RDONLY) {
+            return Err(StorageError::ReadOnlyMount);
+        }
+        let available_bytes =
+            capacity_bytes(stats.blocks_available().into(), stats.fragment_size().into())?;
+        self.revalidate()?;
+        Ok(StorageCapacity { available_bytes })
+    }
+
+    /// Recheck the originally selected path and the live mount state.
+    pub fn revalidate(&self) -> Result<(), StorageError> {
+        if identity_of(&self.directory)? != self.identity {
+            return Err(StorageError::RootChanged);
+        }
+        let mounts = read_proc("/proc/self/mountinfo", MOUNTINFO_LIMIT)?;
+        require_writable_ext4(&mounts, self.identity.mount)?;
+        require_same_root(&self.path, &self.identity)
+    }
+
     pub(crate) fn into_directory(self) -> File {
         self.directory
     }
+}
+
+/// Observed bytes available to unprivileged callers on the selected mount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorageCapacity {
+    pub available_bytes: u64,
+}
+
+impl StorageCapacity {
+    /// Check the required reserve plus a nonzero requested workload headroom.
+    /// Passing this check does not reserve space or grant admission.
+    pub fn require_headroom(self, headroom_bytes: u64) -> Result<(), StorageError> {
+        if headroom_bytes == 0 {
+            return Err(StorageError::InvalidCapacity);
+        }
+        let required = STORAGE_RESERVE_BYTES
+            .checked_add(headroom_bytes)
+            .ok_or(StorageError::CapacityOverflow)?;
+        if self.available_bytes < required {
+            return Err(StorageError::InsufficientCapacity);
+        }
+        Ok(())
+    }
+}
+
+fn capacity_bytes(available_blocks: u128, fragment_bytes: u128) -> Result<u64, StorageError> {
+    if fragment_bytes == 0 {
+        return Err(StorageError::InvalidCapacity);
+    }
+    let bytes = available_blocks
+        .checked_mul(fragment_bytes)
+        .ok_or(StorageError::CapacityOverflow)?;
+    u64::try_from(bytes).map_err(|_| StorageError::CapacityOverflow)
 }
 
 pub fn check(root: &Path) -> Result<(), StorageError> {
@@ -50,7 +117,11 @@ pub fn open_verified(root: &Path) -> Result<VerifiedStorageRoot, StorageError> {
     let mounts = read_proc("/proc/self/mountinfo", MOUNTINFO_LIMIT)?;
     require_writable_ext4(&mounts, identity.mount)?;
     require_same_root(root, &identity)?;
-    Ok(VerifiedStorageRoot { directory })
+    Ok(VerifiedStorageRoot {
+        directory,
+        identity,
+        path: root.to_path_buf(),
+    })
 }
 
 fn open_directory(root: &Path) -> Result<File, StorageError> {
@@ -153,6 +224,41 @@ fn require_writable_ext4(mounts: &[u8], mount_id: u64) -> Result<(), StorageErro
 mod tests {
     use super::*;
     use std::{env, fs, path::PathBuf, process};
+
+    #[test]
+    fn capacity_uses_available_blocks_and_fragment_size() {
+        assert_eq!(capacity_bytes(3, 4096), Ok(12288));
+        assert_eq!(capacity_bytes(0, 4096), Ok(0));
+        assert_eq!(capacity_bytes(1, 0), Err(StorageError::InvalidCapacity));
+        assert_eq!(
+            capacity_bytes(u128::from(u64::MAX), 2),
+            Err(StorageError::CapacityOverflow)
+        );
+        assert_eq!(
+            capacity_bytes(u128::MAX, 2),
+            Err(StorageError::CapacityOverflow)
+        );
+    }
+
+    #[test]
+    fn capacity_checks_reserve_and_nonzero_headroom() {
+        let capacity = StorageCapacity {
+            available_bytes: STORAGE_RESERVE_BYTES + 1024,
+        };
+        assert_eq!(capacity.require_headroom(1024), Ok(()));
+        assert_eq!(
+            capacity.require_headroom(1025),
+            Err(StorageError::InsufficientCapacity)
+        );
+        assert_eq!(
+            capacity.require_headroom(0),
+            Err(StorageError::InvalidCapacity)
+        );
+        assert_eq!(
+            capacity.require_headroom(u64::MAX),
+            Err(StorageError::CapacityOverflow)
+        );
+    }
 
     #[test]
     fn requires_one_positive_mount_id() {
