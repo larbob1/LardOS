@@ -64,6 +64,7 @@ pub enum PersistedControllerError {
 pub struct PersistedController {
     core: MockController,
     store: stop_store::StopStore,
+    expected_record: StopRecord,
     status_queue: StatusQueue,
 }
 
@@ -118,6 +119,7 @@ impl PersistedController {
         Ok(Self {
             core: MockController::restore(Some(&record.encode()), platform, budget),
             store,
+            expected_record: record,
             status_queue: StatusQueue::default(),
         })
     }
@@ -212,7 +214,9 @@ impl PersistedController {
                     storage_probe::StorageError::InsufficientCapacity,
                 ));
             }
-            self.store.load()?;
+            if self.store.load()? != self.expected_record {
+                return Err(stop_store::StoreError::GenerationMismatch);
+            }
         }
         Ok(())
     }
@@ -222,6 +226,7 @@ impl PersistedController {
             self.core.storage_failed();
             return Err(PersistedControllerError::Store(error));
         }
+        self.expected_record = record;
         if let Err(error) = self.core.confirm_write(record) {
             self.core.storage_failed();
             return Err(PersistedControllerError::Gate(error));
