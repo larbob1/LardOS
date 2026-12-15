@@ -24,7 +24,13 @@ fn main() -> ExitCode {
             probe_storage_root(std::path::Path::new(&root))
         }
         #[cfg(target_os = "linux")]
-        (Some(arg), None) if arg == "--serve-private-status" => serve_private_status(),
+        (Some(arg), None) if arg == "--serve-private-status" => serve_private_status(None),
+        #[cfg(target_os = "linux")]
+        (Some(arg), Some(root))
+            if arg == "--serve-private-status-root" && args.next().is_none() =>
+        {
+            serve_private_status(Some(std::path::Path::new(&root)))
+        }
         #[cfg(target_os = "linux")]
         (Some(arg), None) if arg == "--probe-private-status" => probe_private_status(),
         (Some(arg), None) if arg == "--version" => {
@@ -38,6 +44,8 @@ fn main() -> ExitCode {
             println!(
                 "Experimental --serve-private-status requires separate inherited Unix sockets for status and bootstrap."
             );
+            #[cfg(target_os = "linux")]
+            println!("--serve-private-status-root ABSOLUTE_DIRECTORY adds read-only persisted status to an authenticated session.");
             #[cfg(target_os = "linux")]
             println!("Run --probe-private-status for a read-only subprocess communication check.");
             #[cfg(target_os = "linux")]
@@ -96,17 +104,22 @@ fn print_status() -> ExitCode {
 }
 
 /// Explicit development-only subprocess entry. Never opens a listener or
-/// accepts a pathname. Stdin carries status and stdout supplies the launch token.
+/// accepts arbitrary operations. The optional root is selected by the launcher.
+/// Stdin carries status and stdout supplies the launch token.
 #[cfg(target_os = "linux")]
-fn serve_private_status() -> ExitCode {
-    use lardos_controller::private_channel::serve_private_status_session;
+fn serve_private_status(root: Option<&std::path::Path>) -> ExitCode {
+    use lardos_controller::private_channel::{
+        serve_private_status_session, serve_private_status_session_with_root,
+    };
     use std::{io, os::fd::AsFd};
 
     let result = (|| {
-        serve_private_status_session(
-            io::stdin().as_fd().try_clone_to_owned()?,
-            io::stdout().as_fd().try_clone_to_owned()?,
-        )
+        let status = io::stdin().as_fd().try_clone_to_owned()?;
+        let bootstrap = io::stdout().as_fd().try_clone_to_owned()?;
+        match root {
+            Some(root) => serve_private_status_session_with_root(status, bootstrap, root),
+            None => serve_private_status_session(status, bootstrap),
+        }
     })();
     match result {
         Ok(()) => ExitCode::SUCCESS,
