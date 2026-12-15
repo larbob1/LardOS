@@ -56,10 +56,24 @@ fn run() -> Result<()> {
         app.record_result(lead, &first, Outcome::Success, "Stale result"),
         Err(ControllerError::StaleAssignment)
     ))?;
-    app.record_result(lead, &second, Outcome::Success, "Synthetic plan")?;
+    require(matches!(
+        app.record_result(lead, &second, Outcome::Success, "Unreviewed plan"),
+        Err(ControllerError::ReviewRequired)
+    ))?;
+    require(matches!(app.approve_draft(owner, &second), Err(ControllerError::ReviewRequired)))?;
+    app.submit_draft(lead, &second, "Synthetic plan")?;
+    require(matches!(
+        app.review_draft(lead, &second, Worker::FixtureB, "Self review"),
+        Err(ControllerError::InvalidReview)
+    ))?;
+    app.review_draft(lead, &second, Worker::FixtureA, "Separate fixture review")?;
+    require(matches!(app.approve_draft(lead, &second), Err(ControllerError::WrongRole)))?;
+    require(app.approve_draft(owner, &second)? == AttemptState::Succeeded)?;
     let next = app.claim(lead, Worker::FixtureA)?.ok_or(ControllerError::InconsistentState)?;
     require(next.task == review)?;
-    app.record_result(lead, &next, Outcome::Success, "Synthetic review")?;
+    app.submit_draft(lead, &next, "Synthetic review task result")?;
+    app.review_draft(lead, &next, Worker::FixtureB, "Separate fixture review")?;
+    require(app.approve_draft(owner, &next)? == AttemptState::Succeeded)?;
     require(app.tasks(lead, project)?.iter().all(|task| task.state == "completed"))?;
     require(app.history(lead, project)?.len() == 3)?;
     let memory = app.search_memory(lead, project, "interface")?;
@@ -70,7 +84,12 @@ fn run() -> Result<()> {
     require(matches!(app.tasks(lead, project), Err(ControllerError::WrongProject)))?;
     let interrupted = app.claim(lead, Worker::FixtureB)?.ok_or(ControllerError::InconsistentState)?;
     require(interrupted.task == parked)?;
+    app.submit_draft(lead, &interrupted, "Pending synthetic draft")?;
+    app.review_draft(lead, &interrupted, Worker::FixtureA, "Pending separate review")?;
     app.recover_fixture(owner)?;
+    require(matches!(
+        app.approve_draft(owner, &interrupted), Err(ControllerError::Inactive)
+    ))?;
     require(app.mode() == Mode::SecurityLockdown && app.active_project().is_none())?;
     require(matches!(
         app.record_result(lead, &interrupted, Outcome::Success, "Late result"),
