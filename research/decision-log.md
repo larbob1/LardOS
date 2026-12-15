@@ -12,10 +12,10 @@
 | D06 | Development | Agreed | GitHub-first, local PC mainly testing/coordination. |
 | D07 | GitHub | Agreed | Automatic dev work; explicit approval before main merge and separately before release; automatic discovery of all accessible repositories; inactive repositories read-only; only active repository writable. |
 | D08 | Testing | Agreed | Auto-generate tests, optional owner criteria; pass required tests before requesting main merge; headless/virtual display, real desktop with permission. |
-| D09 | Autonomy | Agreed | Continue useful in-scope small tasks, deep bug hunting and tests; standby if exhausted. Persistent recovery. |
+| D09 | Autonomy | Agreed | Continue useful in-scope small tasks, deep bug hunting and tests; if approved development is completely blocked, research potential proposals within permitted resources; standby if exhausted. Persistent recovery. |
 | D10 | Security | Agreed | No purchases; scoped repos/tools, personal files protected; trusted free dependencies only inside workspace; no host OS modifications or privilege elevation; dedicated configurable drive, minimum 2 GB free plus job headroom; no spillover. |
 | D11 | Resources | Agreed principle | Hardware-aware scaling and defer demanding tests while PC busy; automatic gaming pause/resume with model unloaded; exact thresholds pending benchmarking. |
-| D12 | UI | Agreed | Fullscreen minimal grayscale, status colors only; dashboard active-project progress and approvals/blockers; square repository grid; expandable project workspace including agents; separate clean chat; Settings; global red Stop All. |
+| D12 | UI | Agreed | Frozen corrected Revision 7: deep black/charcoal, off-white controls and meaningful status colors; dashboard active-project progress and approvals/blockers; square repository grid; permanent three-column workspace with integrated chat and Expand Chat, no collapsible or separate GitHub panel; nine-category Settings; logo returns to Dashboard; global red Stop All. |
 | D13 | Concurrency | Agreed | Exactly one active project at a time, many workers within it; checkpoint before switching. |
 | D14 | Self-development | Agreed | Dedicated LardOS project only, owner initiates; no automatic changes to live app; approval for merge/release/install; automatic rollback on failed installation. |
 | D15 | Cloud access | Agreed goal / feasibility open | Maximum free cloud access, dedicated browser, one local interface; eligible authorized unattended integrations only, manual where required; provider failover, no extra spending. |
@@ -27,7 +27,7 @@
 
 | D20 | Pending approvals | Agreed | Continue unblocked development while waiting; refresh rationale and evidence; changed candidate requires fresh approval. |
 | D21 | Scope and presence | Agreed | Work on explicitly activated project while owner is away; implement approved features and in-scope fixes/optimizations; ask before new features or changed intent. |
-| D22 | Notifications | Agreed | Dashboard-only approvals, blockers and milestones; no desktop notifications. |
+| D22 | Notifications | Agreed | Dashboard and workspace approvals/blockers; no desktop notifications. |
 | D23 | Cloud context | Agreed | Automatically share relevant authorized active-project code when necessary with permitted providers, protecting secrets, personal and unrelated data. |
 | D24 | Recovery | Agreed | Automatic backups and recovery of memory, settings, work and agent state on dedicated drive; same-drive backup cannot protect against disk failure. |
 | D25 | Branch cleanup | Agreed | Automatically delete obsolete temporary branches only after successful verified integration; protect permanent branches and preserve untested or unique work. |
@@ -60,12 +60,17 @@
 | D40 | Self-development-first roadmap | Agreed | First functional milestone is a secure minimum usable app capable of developing its own repository after explicit owner activation and instruction. Build containment, local coordination/memory, cloud assistance, development/review/testing and minimal UI first; preserve all security and approval gates. Defer nonessential features. |
 | D41 | Cloud-first reasoning and maintenance mode | Agreed | Cloud agents perform substantive reasoning, coding, debugging and review whenever eligible and available. With no eligible cloud, local lead inspects the project, runs existing tests, collects evidence, prepares tasks/prompts and checkpoints; defer substantive changes and complex reasoning. Resume only when authorized capacity and normal gates permit. No paid fallback or restriction evasion. |
 
+| D42 | Phase 0 authority | Agreed | Research/planning/UI mockups only; explicit owner approval for any present repository, documentation, UI, architecture or functional change. Future autonomy does not apply to the current planning assistant. |
+| D43 | Branch organization | Agreed | main stable, dev current approved development, version historical snapshots, research approved scope planning, proposals potential scope expansions. Legacy cleanup and branch protection remain separate. |
+| D44 | Proposal governance | Agreed | Owner and AI may originate ideas; research when approved development is completely blocked within authorized capacity; surface mature proposals in Approvals & blockers. Owner approves, defers or denies; retain dispositions; no automatic scope or permission expansion. |
+| D45 | Visual baseline | Agreed | Preserve corrected Revision 7 HTML, seven original revisions and the exact correction archive. No visual edits without explicit owner approval; only Projects grid and chat conversation may scroll. |
+
 ## Research queue
 1. Benchmark local coordinator candidates on a representative Linux PC (16 GB RAM, 8 GB VRAM). Measure planning quality, structured tool reliability, unnecessary refusals on legitimate development tasks, correct handling of restricted operations, latency, RAM/VRAM and contention. Compare candidates without assuming benchmark results or choosing a final model before validation. Compare each single-model baseline with dynamic routing on the same workload and quantization settings; record task success, tool errors, cold/warm load and switch times on the dedicated HDD, end-to-end time, memory peaks, contention, state continuity and gaming pause/resume. Validate model artifacts, licenses and runtime support before installation. Test existing NVIDIA driver compatibility, portable deployment, controller-only communication, filesystem/network restrictions, malicious or malformed artifact rejection, shutdown/resource release and security update/rollback behavior without modifying the host.
 2. Verify current provider eligibility, authorized integration methods, quotas, hard zero-cost controls and privacy from primary documentation. Desired providers include ChatGPT/Codex, Claude, DeepSeek and others; none validated here. No unauthorized automation or bypass.
 3. Select native UI/runtime, scheduler/tool schema, persistent storage and sandbox. Confirm licenses, exact resource thresholds and test isolation.
 4. Prototype end-to-end task, provider failure/recovery, exclusive project lease, stop/restart, approval gate and zero-cost enforcement.
-5. Validate dashboard progress against evidence; test layouts full-screen and smaller sizes. Final UI mockups are conceptual and may contain extra navigation or illustrative numbers; written specification takes precedence.
+5. Validate dashboard progress against evidence; test layouts full-screen and smaller sizes. Use the owner-approved corrected Revision 7 HTML as the visual baseline; neutral placeholders only. Earlier concepts are historical.
 6. Choose license and exact package format; validate portable deployment, staged updates, migration/rollback and drive-disconnection recovery under D39.
 
 Research only. No application implementation, actual live metrics or verified cloud integration claimed.

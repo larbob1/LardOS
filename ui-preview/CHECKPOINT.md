@@ -1,8 +1,8 @@
 # LardOS — UI design checkpoint
 
 Date: 2026-12-14
-Branch: `Dev0.0.01`
-Status: Revision 7 retained as the current UI baseline; acceptable for now, not a final implementation specification.
+Branch: `dev` (original checkpoint branch: `Dev0.0.01`)
+Status: corrected Revision 7 retained as the owner-approved frozen visual baseline; not a functional application.
 
 ## Saved baseline
 
@@ -11,6 +11,11 @@ Status: Revision 7 retained as the current UI baseline; acceptable for now, not 
 - Revision 7 documented baseline commit: `adae35d62b8bab58e71612fe57ec1493f84f0eda`
 - HTML blob: `40b34ae445e4e3a95f78e31f1debb329533c6289`
 - [Immutable baseline](https://github.com/larbob1/LardOS/tree/adae35d62b8bab58e71612fe57ec1493f84f0eda)
+
+- Current corrected source commit: `0684404a47d960fff2a3b18a6a3c30484759f930`
+- Current HTML blob: `994767a979f15888c5eaa1e187d5d9230eaf6c76`
+- Exact corrected archive: `version/ui/Dev0.0.01/Revision-7-logo-correction.html`
+- The hashes above for original Revision 7 remain historical identifiers. The correction removed only the redundant workspace project-header logo.
 
 ## Owner direction
 
@@ -29,7 +34,7 @@ Status: Revision 7 retained as the current UI baseline; acceptable for now, not 
 
 Static inspection and JavaScript execution against a simulated document environment returned 17/17 passing checks (startup, routes, nine Settings categories, focus-mode state and Escape behavior, Dashboard navigation, invalid-route fallbacks). Exactly two explicit vertical auto-overflow regions were identified in CSS. Primary and secondary text contrast against the panel is approximately 15.45:1 and 6.85:1; primary action text 13.52:1; Stop All text 5.32:1. No external scripts were found.
 
-These checks do not constitute live browser, visual, hardware, accessibility or production functionality validation. No real AI, GitHub connection, operational controls or live data are implemented. Potential clipping and information capacity in non-scrolling panels remain unresolved. The written research UI specification describes older design decisions; it has not been rewritten or superseded in this checkpoint.
+These checks do not constitute live browser, visual, hardware, accessibility or production functionality validation. No real AI, GitHub connection, operational controls or live data are implemented. Potential clipping and information capacity in non-scrolling panels remain unresolved. The written research UI specification has now been synchronized with the owner-approved visual baseline. Prior audit results remain historical, not a new browser test.
 
 ## Unapproved proposals (review only)
 
@@ -42,11 +47,11 @@ These checks do not constitute live browser, visual, hardware, accessibility or 
 | UI-05 | Design chat messages and attachments. | Medium |
 | UI-06 | Establish minimum supported window dimensions and avoid clipping. | Medium |
 | UI-07 | Validate keyboard navigation and accessibility in a real browser. | Medium |
-| UI-08 | Propose synchronization of written UI specification with current owner direction. | Medium |
+| UI-08 | Synchronize written UI specification with current owner direction. Completed as documentation only. | Complete |
 | UI-09 | Propose removing obsolete CSS without visual changes. | Low |
 
-No proposal in this table is approved for implementation by this checkpoint. Suggested display validation: 1920×1080 primary; 2560×1440, 3840×2160, 1600×900, 1366×768 and 1280×720 as additional cases.
+Except the completed documentation-only UI-08 synchronization, no proposal in this table is approved for implementation by this checkpoint. Suggested display validation: 1920×1080 primary; 2560×1440, 3840×2160, 1600×900, 1366×768 and 1280×720 as additional cases.
 
 ## Resume instruction
 
-Read this checkpoint, the saved preview, and research documents before continuing. Treat unresolved proposals as questions for the owner, not a task execution queue. Do not change the UI or begin functionality without explicit approval. The checkpoint records the current state; it does not alter the preview or existing research documents.
+Read this checkpoint, the saved preview, and research documents before continuing. Treat unresolved proposals as questions for the owner, not a task execution queue. Do not change the UI or begin functionality without explicit approval. The checkpoint records the current state; the HTML preview remains byte-identical.
