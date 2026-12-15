@@ -12,4 +12,4 @@ pub use application_store::{
 };
 pub use lardos_core::{authorization::MockRole, lifecycle::Mode};
 
-pub use task_proposal::{PendingProposal, TaskProposal};
+pub use task_proposal::{PendingProposal, ProposalHistoryEntry, TaskProposal};
