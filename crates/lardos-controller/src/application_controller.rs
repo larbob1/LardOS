@@ -1,0 +1,353 @@
+//! Unified controller for manually invoked synthetic application operations.
+//! The core is authoritative; SQLite records scheduler and application state.
+//! No authenticated external transport, actual workers, or production effects.
+use crate::application_store::{
+    valid_text, ApplicationStore, Assignment, AttemptState, HistoryEntry, MemoryKind,
+    MemoryRecord, Outcome, Project, StoreError, Task, Worker,
+};
+use lardos_core::{
+    authorization::{MockOperation, MockRequest, MockRole, ProjectLease},
+    lifecycle::Mode,
+    mock_controller::{GateError, MockController},
+    platform::{Evidence, Filesystem, MockBudget, PlatformFixture, STORAGE_RESERVE_BYTES},
+    stop_gate::{RestartChecks, StopRecord},
+};
+use std::time::Instant;
+
+#[derive(Debug)]
+pub enum ControllerError {
+    Store(StoreError),
+    Gate(GateError),
+    WrongRole,
+    Inactive,
+    WrongProject,
+    Busy,
+    StaleAssignment,
+    InvalidInput,
+    InconsistentState,
+}
+
+impl From<StoreError> for ControllerError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl From<GateError> for ControllerError {
+    fn from(error: GateError) -> Self {
+        Self::Gate(error)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, ControllerError>;
+
+struct Pending {
+    assignment: Assignment,
+    request: MockRequest,
+}
+
+/// The sole public mutation boundary of the candidate library.
+/// Roles and platform evidence are synthetic fixtures, not real authority.
+pub struct ApplicationController {
+    core: MockController,
+    store: ApplicationStore,
+    acknowledged: StopRecord,
+    active: Option<(i64, ProjectLease)>,
+    pending: Option<Pending>,
+    next_request: u64,
+    clock: Instant,
+}
+
+impl ApplicationController {
+    pub fn new_fixture() -> Result<Self> {
+        let store = ApplicationStore::new_fixture()?;
+        let acknowledged = store.fixture_latch()?;
+        // These constants are exclusively synthetic; they never describe the host.
+        let platform = PlatformFixture {
+            filesystem: Filesystem::NativeExt4,
+            root_identity_verified: true,
+            root_available: true,
+            free_bytes: Some(STORAGE_RESERVE_BYTES + 1024),
+            root_confinement: Evidence::Enforced,
+            owned_process_cleanup: Evidence::Enforced,
+            controller_loss_cleanup: Evidence::Enforced,
+            cpu_limit: Evidence::Enforced,
+            memory_limit: Evidence::Enforced,
+            process_limit: Evidence::Enforced,
+            gpu_memory_limit: Evidence::Unknown,
+        };
+        let budget = MockBudget {
+            cpu_millicores: 500,
+            memory_bytes: 128 * 1024 * 1024,
+            processes: 8,
+            gpu_memory_bytes: None,
+            storage_headroom_bytes: 1024,
+        };
+        Ok(Self {
+            core: MockController::restore(Some(&acknowledged.encode()), platform, budget),
+            store,
+            acknowledged,
+            active: None,
+            pending: None,
+            next_request: 0,
+            clock: Instant::now(),
+        })
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.core.status_mode()
+    }
+
+    pub fn active_project(&self) -> Option<i64> {
+        self.active.map(|(project, _)| project)
+    }
+
+    fn owner(actor: MockRole) -> Result<()> {
+        if actor != MockRole::Owner {
+            return Err(ControllerError::WrongRole);
+        }
+        Ok(())
+    }
+
+    fn lead(actor: MockRole) -> Result<()> {
+        if actor != MockRole::Lead {
+            return Err(ControllerError::WrongRole);
+        }
+        Ok(())
+    }
+
+    fn require_ready(&self) -> Result<()> {
+        if !self.core.mock_ready() {
+            return Err(ControllerError::Inactive);
+        }
+        Ok(())
+    }
+
+    fn read_scope(&self, actor: MockRole, project: i64) -> Result<()> {
+        if actor == MockRole::Owner {
+            return Ok(());
+        }
+        Self::lead(actor)?;
+        self.require_ready()?;
+        if self.active_project() != Some(project) {
+            return Err(ControllerError::WrongProject);
+        }
+        Ok(())
+    }
+
+    fn lock_down(&mut self) {
+        // Close authority before attempting fallible database cleanup.
+        self.core.storage_failed();
+        self.active = None;
+        self.pending = None;
+        // The instance remains locked even if the cleanup fails.
+        let _ = self.store.recover_session();
+    }
+
+    fn commit_latch(&mut self, next: StopRecord) -> Result<()> {
+        if let Err(error) = self.store.commit_fixture_latch(self.acknowledged, next) {
+            self.lock_down();
+            return Err(error.into());
+        }
+        if let Err(error) = self.core.confirm_write(next) {
+            self.lock_down();
+            return Err(error.into());
+        }
+        self.acknowledged = next;
+        Ok(())
+    }
+
+    /// Owner-only synthetic restart. Review is explicit; the other checks
+    /// describe this disposable fixture, not real platform capabilities.
+    pub fn restart_fixture(&mut self, actor: MockRole, incident_reviewed: bool) -> Result<()> {
+        Self::owner(actor)?;
+        let next = self.core.request_restart(actor, RestartChecks {
+            root_and_storage_verified: true,
+            prior_work_quiesced: true,
+            outstanding_effects_reconciled: true,
+            authorization_revalidated: true,
+            platform_revalidated: true,
+            incident_reviewed,
+        })?;
+        self.active = None;
+        self.pending = None;
+        self.commit_latch(next)
+    }
+
+    /// Stop authority immediately, then commit the latch and park/cancel work.
+    /// No process or external operation is performed by this fixture.
+    pub fn stop(&mut self, actor: MockRole, incident: bool) -> Result<()> {
+        Self::owner(actor)?;
+        let result = self.core.stop(incident);
+        self.active = None;
+        self.pending = None;
+        match result {
+            Ok(next) => self.commit_latch(next),
+            Err(error) => {
+                self.lock_down();
+                Err(error.into())
+            }
+        }
+    }
+
+    pub fn recover_fixture(&mut self, actor: MockRole) -> Result<()> {
+        self.stop(actor, true)
+    }
+
+    // Explicit owner maintenance of synthetic metadata is allowed while stopped.
+    pub fn create_project(&mut self, actor: MockRole, name: &str, description: &str) -> Result<i64> {
+        Self::owner(actor)?;
+        Ok(self.store.create_project(name, description)?)
+    }
+
+    pub fn projects(&self, actor: MockRole) -> Result<Vec<Project>> {
+        Self::owner(actor)?;
+        Ok(self.store.projects()?)
+    }
+
+    pub fn create_task(
+        &mut self, actor: MockRole, project: i64, title: &str, acceptance: &str, priority: i64,
+    ) -> Result<i64> {
+        Self::owner(actor)?;
+        Ok(self.store.create_task(project, title, acceptance, priority)?)
+    }
+
+    pub fn add_dependency(
+        &mut self, actor: MockRole, project: i64, task: i64, prerequisite: i64,
+    ) -> Result<()> {
+        Self::owner(actor)?;
+        Ok(self.store.add_dependency(project, task, prerequisite)?)
+    }
+
+    pub fn tasks(&self, actor: MockRole, project: i64) -> Result<Vec<Task>> {
+        self.read_scope(actor, project)?;
+        Ok(self.store.tasks(project)?)
+    }
+
+    pub fn remember(
+        &mut self, actor: MockRole, project: i64, title: &str, body: &str, kind: MemoryKind,
+    ) -> Result<i64> {
+        Self::owner(actor)?;
+        Ok(self.store.remember(project, title, body, kind)?)
+    }
+
+    pub fn search_memory(
+        &self, actor: MockRole, project: i64, term: &str,
+    ) -> Result<Vec<MemoryRecord>> {
+        self.read_scope(actor, project)?;
+        Ok(self.store.search_memory(project, term)?)
+    }
+
+    pub fn history(&self, actor: MockRole, project: i64) -> Result<Vec<HistoryEntry>> {
+        self.read_scope(actor, project)?;
+        Ok(self.store.history(project)?)
+    }
+
+    pub fn select_project(&mut self, actor: MockRole, project: i64) -> Result<()> {
+        Self::owner(actor)?;
+        self.require_ready()?;
+        if self.pending.is_some() {
+            return Err(ControllerError::Busy);
+        }
+        if !self.store.project_available(project)? {
+            return Err(ControllerError::WrongProject);
+        }
+        let project_id = u64::try_from(project).map_err(|_| ControllerError::InvalidInput)?;
+        if self.active.is_some() {
+            if let Err(error) = self.core.revoke(actor) {
+                self.lock_down();
+                return Err(error.into());
+            }
+            self.active = None;
+        }
+        let lease = match self.core.activate(actor, project_id) {
+            Ok(lease) => lease,
+            Err(error) => {
+                self.lock_down();
+                return Err(error.into());
+            }
+        };
+        if let Err(error) = self.store.select_project(project) {
+            self.lock_down();
+            return Err(error.into());
+        }
+        self.active = Some((project, lease));
+        Ok(())
+    }
+
+    /// Authorize a single synthetic Draft operation before claiming its task.
+    /// The returned assignment contains metadata only, never effect authority.
+    pub fn claim(&mut self, actor: MockRole, worker: Worker) -> Result<Option<Assignment>> {
+        Self::lead(actor)?;
+        self.require_ready()?;
+        let (project, lease) = self.active.ok_or(ControllerError::WrongProject)?;
+        if self.pending.is_some() {
+            return Ok(None);
+        }
+        let (ready_project, ready_task) = match self.store.next_ready_task() {
+            Ok(Some(task)) => task,
+            Ok(None) => return Ok(None),
+            Err(error) => {
+                self.lock_down();
+                return Err(error.into());
+            }
+        };
+        if ready_project != project {
+            self.lock_down();
+            return Err(ControllerError::InconsistentState);
+        }
+        let id = self.next_request.checked_add(1).ok_or(ControllerError::InconsistentState)?;
+        let now = self.clock.elapsed().as_secs();
+        let expires_at = now.checked_add(60).ok_or(ControllerError::InconsistentState)?;
+        let request = MockRequest {
+            id, lease, operation: MockOperation::Draft, candidate: None, expires_at,
+        };
+        self.core.begin(actor, request, now)?;
+        self.next_request = id;
+        let assignment = match self.store.claim(worker) {
+            Ok(Some(assignment)) if assignment.project == project && assignment.task == ready_task => assignment,
+            Ok(_) => {
+                self.lock_down();
+                return Err(ControllerError::InconsistentState);
+            }
+            Err(error) => {
+                self.lock_down();
+                return Err(error.into());
+            }
+        };
+        self.pending = Some(Pending { assignment: assignment.clone(), request });
+        Ok(Some(assignment))
+    }
+
+    /// Only the synthetic lead can submit a correlated result for admission.
+    /// There is no provider dispatch and success is fixture data, not test proof.
+    pub fn record_result(
+        &mut self, actor: MockRole, assignment: &Assignment, outcome: Outcome, note: &str,
+    ) -> Result<AttemptState> {
+        Self::lead(actor)?;
+        self.require_ready()?;
+        if !valid_text(note, 4000) {
+            return Err(ControllerError::InvalidInput);
+        }
+        let request = match &self.pending {
+            Some(pending) if &pending.assignment == assignment
+                && self.active_project() == Some(assignment.project) => pending.request,
+            _ => return Err(ControllerError::StaleAssignment),
+        };
+        // Completion rechecks the core gate and expiry before SQLite mutation.
+        if let Err(error) = self.core.complete(actor, request, self.clock.elapsed().as_secs()) {
+            self.lock_down();
+            return Err(error.into());
+        }
+        match self.store.record_result(assignment, outcome, note) {
+            Ok(state) => {
+                self.pending = None;
+                Ok(state)
+            }
+            Err(error) => {
+                self.lock_down();
+                Err(error.into())
+            }
+        }
+    }
+}
