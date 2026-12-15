@@ -6,17 +6,23 @@ use std::{
 };
 
 /// Supervises one direct subprocess through its owned process handle.
-pub(super) struct OwnedChild(Child);
+pub(super) struct OwnedChild {
+    child: Child,
+    cancellation_requested: bool,
+}
 
 impl OwnedChild {
     pub(super) fn new(child: Child) -> Self {
-        Self(child)
+        Self {
+            child,
+            cancellation_requested: false,
+        }
     }
 
     /// Confirm exit by reaping the child within the caller's deadline.
     pub(super) fn reap_until(&mut self, deadline: Instant) -> io::Result<ExitStatus> {
         loop {
-            match self.0.try_wait() {
+            match self.child.try_wait() {
                 Ok(Some(status)) => return Ok(status),
                 Ok(None) => {}
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -34,12 +40,17 @@ impl OwnedChild {
     }
 
     pub(super) fn cancel_and_reap(&mut self, deadline: Instant) -> io::Result<ExitStatus> {
-        if let Some(status) = self.0.try_wait()? {
+        if let Some(status) = self.child.try_wait()? {
             return Ok(status);
         }
-        if let Err(error) = self.0.kill() {
-            // The child can exit between the status check and the kill.
-            return self.0.try_wait().ok().flatten().ok_or(error);
+        if !self.cancellation_requested {
+            if let Err(error) = self.child.kill() {
+                // The child can exit between the status check and the kill.
+                return self.child.try_wait().ok().flatten().ok_or(error);
+            }
+            // A successful kill request is not proof of exit. Retain ownership
+            // and require reaping; subsequent calls continue waiting.
+            self.cancellation_requested = true;
         }
         self.reap_until(deadline)
     }
@@ -108,6 +119,8 @@ mod tests {
 
         let stopped = child.reap_until(Instant::now()).unwrap();
         assert!(!stopped.success());
+        assert!(child.cancellation_requested);
+        assert!(!witness.cancellation_requested);
         assert_eq!(child.cancel_and_reap(Instant::now()).unwrap(), stopped);
 
         let witness_error = witness.reap_until(Instant::now()).unwrap_err();
