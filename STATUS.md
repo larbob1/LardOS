@@ -4,7 +4,7 @@ Phase 1 authorized: DEV-01–05 on dev. [Authorization and plan](docs/developmen
 
 | Task | State |
 | --- | --- |
-| DEV-01 Rust foundation | In progress: initial workspace, inert CLI and tests authored; Cargo build/test and generated lockfile pending |
+| DEV-01 Rust foundation | In progress: first debug/release builds and 5/5 tests passed on 727db2c; formatting correction and generated lockfile committed; corrected revision retest pending. [Validation evidence](docs/development/validation/dev-01-first-build.md) |
 | DEV-02 controller lifecycle | Not started |
 | DEV-03 independent authorization | Not started |
 | DEV-04 platform supervision | Not started |

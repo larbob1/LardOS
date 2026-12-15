@@ -35,6 +35,8 @@ mod tests {
 
     #[test]
     fn report_does_not_claim_security_acceptance() {
-        assert!(BootstrapStatus.report().contains("security_acceptance=not_tested"));
+        assert!(BootstrapStatus
+            .report()
+            .contains("security_acceptance=not_tested"));
     }
 }
