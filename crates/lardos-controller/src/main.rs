@@ -4,7 +4,9 @@
 #[cfg(target_os = "linux")]
 mod private_probe;
 
-use lardos_controller::{storage_probe, Controller};
+#[cfg(target_os = "linux")]
+use lardos_controller::storage_probe;
+use lardos_controller::Controller;
 use lardos_core::{
     lifecycle::Mode,
     protocol::{Operation, Request, VERSION},
@@ -39,7 +41,7 @@ fn main() -> ExitCode {
             #[cfg(target_os = "linux")]
             println!("Run --probe-private-status for a read-only subprocess communication check.");
             #[cfg(target_os = "linux")]
-            println!("Run --probe-storage-root ABSOLUTE_DIRECTORY to check its Linux mount.");
+            println!("Run --probe-storage-root ABSOLUTE_DIRECTORY to observe its Linux mount and available space.");
             ExitCode::SUCCESS
         }
         _ => {
@@ -51,9 +53,15 @@ fn main() -> ExitCode {
 
 #[cfg(target_os = "linux")]
 fn probe_storage_root(root: &std::path::Path) -> ExitCode {
-    match storage_probe::check(root) {
-        Ok(()) => {
-            println!("storage_probe=ok filesystem=ext4 mount=writable identity=stable");
+    match storage_probe::open_verified(root).and_then(|root| root.observe_capacity()) {
+        Ok(capacity) => {
+            let reserve = lardos_core::platform::STORAGE_RESERVE_BYTES;
+            println!(
+                "storage_probe=ok filesystem=ext4 mount=writable identity=stable available_bytes={} reserve_bytes={} reserve_satisfied={} execution=disabled",
+                capacity.available_bytes,
+                reserve,
+                capacity.available_bytes >= reserve
+            );
             ExitCode::SUCCESS
         }
         Err(error) => {
