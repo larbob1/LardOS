@@ -1,6 +1,9 @@
 //! In-process controller composition for the inert development build.
-//! No external transport, process supervision or production authorization.
+//! No production service, process supervision or authorization.
 #![forbid(unsafe_code)]
+
+#[cfg(unix)]
+pub mod private_channel;
 
 use lardos_core::{
     lifecycle::Lifecycle,
