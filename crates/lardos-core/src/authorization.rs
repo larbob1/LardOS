@@ -12,6 +12,7 @@ pub enum MockRole {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProjectLease {
     project: u64,
+    session_generation: u64,
     generation: u64,
 }
 
@@ -63,6 +64,7 @@ pub enum Denial {
 #[derive(Debug, Default)]
 pub struct MockPolicy {
     active: Option<ProjectLease>,
+    session_generation: u64,
     generation: u64,
     last_id: u64,
     approval: Option<MockRequest>,
@@ -83,6 +85,7 @@ impl MockPolicy {
             .ok_or(Denial::GenerationExhausted)?;
         let lease = ProjectLease {
             project,
+            session_generation: self.session_generation,
             generation,
         };
         self.generation = generation;
@@ -104,6 +107,12 @@ impl MockPolicy {
         self.active = None;
         self.approval = None;
         self.last_id = 0;
+    }
+
+    /// Bind subsequent leases to the acknowledged synthetic restart generation.
+    pub(crate) fn bind_session(&mut self, generation: u64) {
+        self.invalidate();
+        self.session_generation = generation;
     }
 
     pub fn discard_approval(&mut self, actor: MockRole) -> Result<(), Denial> {

@@ -58,7 +58,11 @@ impl MockController {
             self.stop_gate.storage_failed();
             return Err(GateError::Stop(error));
         }
-        if self.stop_gate.mock_ready() && self.workflow.mode() == Mode::Initializing {
+        if !self.stop_gate.mock_ready() {
+            return Ok(());
+        }
+        self.workflow.bind_session(record.generation);
+        if self.workflow.mode() == Mode::Initializing {
             if let Err(error) = self
                 .workflow
                 .apply_internal_event(Event::InitializationComplete)
@@ -270,6 +274,42 @@ mod tests {
                 Denial::StaleLease
             )))
         );
+    }
+
+    #[test]
+    fn restoring_after_an_unclean_stop_rejects_prior_session_leases() {
+        let mut prior = stopped(platform());
+        let armed = prior.request_restart(MockRole::Owner, checks()).unwrap();
+        prior.confirm_write(armed).unwrap();
+        let old_lease = prior.activate(MockRole::Owner, 1).unwrap();
+        let old = request(old_lease, 1);
+        prior.begin(MockRole::Lead, old, 1).unwrap();
+
+        let mut restored = MockController::restore(Some(&armed.encode()), platform(), budget());
+        assert_eq!(
+            restored.request_restart(MockRole::Owner, checks()),
+            Err(GateError::Stop(StopError::ReviewRequired))
+        );
+        let reviewed = RestartChecks {
+            incident_reviewed: true,
+            ..checks()
+        };
+        let next = restored.request_restart(MockRole::Owner, reviewed).unwrap();
+        restored.confirm_write(next).unwrap();
+        let new_lease = restored.activate(MockRole::Owner, 1).unwrap();
+        let new = request(new_lease, 1);
+        assert_eq!(
+            restored.begin(MockRole::Lead, old, 2),
+            Err(GateError::Workflow(WorkflowError::Policy(
+                Denial::StaleLease
+            )))
+        );
+        restored.begin(MockRole::Lead, new, 2).unwrap();
+        assert_eq!(
+            restored.complete(MockRole::Lead, old, 3),
+            Err(GateError::Workflow(WorkflowError::MismatchedRequest))
+        );
+        restored.complete(MockRole::Lead, new, 3).unwrap();
     }
 
     #[test]

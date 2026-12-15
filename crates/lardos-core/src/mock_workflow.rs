@@ -41,6 +41,11 @@ impl MockWorkflow {
         self.pending = None;
     }
 
+    pub(crate) fn bind_session(&mut self, generation: u64) {
+        self.policy.bind_session(generation);
+        self.pending = None;
+    }
+
     pub fn activate(
         &mut self,
         actor: MockRole,
