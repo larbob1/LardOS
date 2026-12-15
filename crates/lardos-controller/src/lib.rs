@@ -72,7 +72,7 @@ impl PersistedController {
     /// Restore with no asserted platform enforcement. Mock restart is denied
     /// unless an explicit synthetic fixture supplies the required observations.
     pub fn restore(store: stop_store::StopStore) -> Result<Self, PersistedControllerError> {
-        Self::restore_mock_fixture(
+        Self::restore_inner(
             store,
             PlatformFixture {
                 filesystem: Filesystem::Unknown,
@@ -103,6 +103,17 @@ impl PersistedController {
         platform: PlatformFixture,
         budget: MockBudget,
     ) -> Result<Self, PersistedControllerError> {
+        if store.has_verified_root() {
+            return Err(PersistedControllerError::Gate(GateError::NotReady));
+        }
+        Self::restore_inner(store, platform, budget)
+    }
+
+    fn restore_inner(
+        store: stop_store::StopStore,
+        platform: PlatformFixture,
+        budget: MockBudget,
+    ) -> Result<Self, PersistedControllerError> {
         let record = store.load().map_err(PersistedControllerError::Store)?;
         Ok(Self {
             core: MockController::restore(Some(&record.encode()), platform, budget),
@@ -117,6 +128,9 @@ impl PersistedController {
     }
 
     pub fn next_status(&mut self) -> Option<StatusReply> {
+        if self.store.has_verified_root() && self.check_live_storage().is_err() {
+            self.core.storage_failed();
+        }
         self.status_queue.next_reply(self.core.status_mode())
     }
 
@@ -137,6 +151,9 @@ impl PersistedController {
         actor: MockRole,
         checks: RestartChecks,
     ) -> Result<StopRecord, PersistedControllerError> {
+        if self.store.has_verified_root() {
+            return Err(PersistedControllerError::Gate(GateError::NotReady));
+        }
         let record = self
             .core
             .request_restart(actor, checks)
@@ -180,7 +197,24 @@ impl PersistedController {
     }
 
     pub fn update_mock_platform(&mut self, platform: PlatformFixture) -> Result<(), GateError> {
+        if self.store.has_verified_root() {
+            return Err(GateError::NotReady);
+        }
         self.core.update_platform_fixture(platform)
+    }
+
+    /// A live observation is never an enforced platform capability.
+    /// Capacity shortage or storage loss closes the controller on status polling.
+    fn check_live_storage(&self) -> Result<(), stop_store::StoreError> {
+        if let Some(capacity) = self.store.observe_capacity()? {
+            if capacity.available_bytes < lardos_core::platform::STORAGE_RESERVE_BYTES {
+                return Err(stop_store::StoreError::Root(
+                    storage_probe::StorageError::InsufficientCapacity,
+                ));
+            }
+            self.store.load()?;
+        }
+        Ok(())
     }
 
     fn persist(&mut self, record: StopRecord) -> Result<StopRecord, PersistedControllerError> {
