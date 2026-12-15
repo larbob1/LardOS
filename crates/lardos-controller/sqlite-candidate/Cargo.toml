@@ -1,0 +1,19 @@
+# Isolated candidate manifest. Not part of the active workspace.
+# Do not acquire or build dependencies until the dependency review is accepted.
+[workspace]
+
+[package]
+name = "lardos-sqlite-candidate"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[lib]
+path = "../src/application_store.rs"
+
+[dependencies]
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
+
+[lints.rust]
+unsafe_code = "forbid"
