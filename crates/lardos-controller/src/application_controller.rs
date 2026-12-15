@@ -23,6 +23,8 @@ pub enum ControllerError {
     WrongProject,
     Busy,
     StaleAssignment,
+    ReviewRequired,
+    InvalidReview,
     InvalidInput,
     InconsistentState,
 }
@@ -44,6 +46,8 @@ pub type Result<T> = std::result::Result<T, ControllerError>;
 struct Pending {
     assignment: Assignment,
     request: MockRequest,
+    draft: Option<String>,
+    review: Option<(Worker, String)>,
 }
 
 /// The sole public mutation boundary of the candidate library.
@@ -315,31 +319,102 @@ impl ApplicationController {
                 return Err(error.into());
             }
         };
-        self.pending = Some(Pending { assignment: assignment.clone(), request });
+        self.pending = Some(Pending {
+            assignment: assignment.clone(), request, draft: None, review: None,
+        });
         Ok(Some(assignment))
     }
 
-    /// Only the synthetic lead can submit a correlated result for admission.
-    /// There is no provider dispatch and success is fixture data, not test proof.
-    pub fn record_result(
-        &mut self, actor: MockRole, assignment: &Assignment, outcome: Outcome, note: &str,
-    ) -> Result<AttemptState> {
-        Self::lead(actor)?;
+    fn check_pending(&mut self, assignment: &Assignment) -> Result<MockRequest> {
         self.require_ready()?;
-        if !valid_text(note, 4000) {
-            return Err(ControllerError::InvalidInput);
-        }
         let request = match &self.pending {
             Some(pending) if &pending.assignment == assignment
                 && self.active_project() == Some(assignment.project) => pending.request,
             _ => return Err(ControllerError::StaleAssignment),
         };
-        // Completion rechecks the core gate and expiry before SQLite mutation.
-        if let Err(error) = self.core.complete(actor, request, self.clock.elapsed().as_secs()) {
+        if self.clock.elapsed().as_secs() >= request.expires_at {
+            self.lock_down();
+            return Err(ControllerError::StaleAssignment);
+        }
+        Ok(request)
+    }
+
+    /// A manually supplied synthetic draft. Submission is not completion.
+    pub fn submit_draft(
+        &mut self, actor: MockRole, assignment: &Assignment, note: &str,
+    ) -> Result<()> {
+        Self::lead(actor)?;
+        self.check_pending(assignment)?;
+        if !valid_text(note, 4000) {
+            return Err(ControllerError::InvalidInput);
+        }
+        let pending = self.pending.as_mut().ok_or(ControllerError::InconsistentState)?;
+        if pending.draft.is_some() {
+            return Err(ControllerError::Busy);
+        }
+        pending.draft = Some(note.to_owned());
+        Ok(())
+    }
+
+    /// A separate fixture worker must review the immutable submitted draft.
+    /// Worker labels are synthetic, not authenticated independent reviewers.
+    pub fn review_draft(
+        &mut self, actor: MockRole, assignment: &Assignment, reviewer: Worker, note: &str,
+    ) -> Result<()> {
+        Self::lead(actor)?;
+        self.check_pending(assignment)?;
+        if reviewer == assignment.worker || !valid_text(note, 4000) {
+            return Err(ControllerError::InvalidReview);
+        }
+        let pending = self.pending.as_mut().ok_or(ControllerError::InconsistentState)?;
+        if pending.draft.is_none() || pending.review.is_some() {
+            return Err(ControllerError::InvalidReview);
+        }
+        pending.review = Some((reviewer, note.to_owned()));
+        Ok(())
+    }
+
+    /// Explicit owner approval of this exact synthetic draft/review.
+    /// No external integration, execution, or real approval is performed.
+    pub fn approve_draft(
+        &mut self, actor: MockRole, assignment: &Assignment,
+    ) -> Result<AttemptState> {
+        Self::owner(actor)?;
+        let request = self.check_pending(assignment)?;
+        let (draft, reviewer, review_note) = {
+            let pending = self.pending.as_ref().ok_or(ControllerError::InconsistentState)?;
+            let draft = pending.draft.as_ref().ok_or(ControllerError::ReviewRequired)?;
+            let (reviewer, review_note) = pending.review.as_ref().ok_or(ControllerError::ReviewRequired)?;
+            (draft.clone(), *reviewer, review_note.clone())
+        };
+        self.finish(assignment, request, Outcome::Success, &draft, Some((reviewer, &review_note)))
+    }
+
+    /// Failure or retry only; success must pass the draft/review/owner sequence.
+    pub fn record_result(
+        &mut self, actor: MockRole, assignment: &Assignment, outcome: Outcome, note: &str,
+    ) -> Result<AttemptState> {
+        Self::lead(actor)?;
+        let request = self.check_pending(assignment)?;
+        if outcome == Outcome::Success {
+            return Err(ControllerError::ReviewRequired);
+        }
+        if !valid_text(note, 4000) {
+            return Err(ControllerError::InvalidInput);
+        }
+        self.finish(assignment, request, outcome, note, None)
+    }
+
+    fn finish(
+        &mut self, assignment: &Assignment, request: MockRequest, outcome: Outcome,
+        note: &str, review: Option<(Worker, &str)>,
+    ) -> Result<AttemptState> {
+        // Core admission, lease, readiness and expiry remain authoritative.
+        if let Err(error) = self.core.complete(MockRole::Lead, request, self.clock.elapsed().as_secs()) {
             self.lock_down();
             return Err(error.into());
         }
-        match self.store.record_result(assignment, outcome, note) {
+        match self.store.record_result(assignment, outcome, note, review) {
             Ok(state) => {
                 self.pending = None;
                 Ok(state)
