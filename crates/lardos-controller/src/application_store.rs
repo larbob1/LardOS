@@ -428,6 +428,17 @@ impl ApplicationStore {
         )?)
     }
 
+    /// Read the frozen acceptance criteria for owner inspection.
+    pub(crate) fn assignment_acceptance(&self, assignment: &Assignment) -> Result<String> {
+        Ok(self.db.query_row(
+            "SELECT t.acceptance FROM tasks t JOIN task_attempts a
+             ON a.project_id=t.project_id AND a.task_id=t.id
+             WHERE a.id=? AND a.project_id=? AND a.task_id=? AND a.state='running'",
+            params![assignment.id, assignment.project, assignment.task],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn next_ready_task(&self) -> Result<Option<(i64, i64)>> {
         Ok(self.db.query_row(
             "SELECT project_id,id FROM scheduler_ready ORDER BY priority DESC,id LIMIT 1",
