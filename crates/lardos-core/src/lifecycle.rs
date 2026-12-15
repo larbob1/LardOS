@@ -108,7 +108,10 @@ mod tests {
             state.transition(Event::CloudUnavailable),
             Ok(Mode::LimitedMaintenance)
         );
-        assert_eq!(state.transition(Event::CloudRestored), Ok(Mode::Operational));
+        assert_eq!(
+            state.transition(Event::CloudRestored),
+            Ok(Mode::Operational)
+        );
     }
 
     #[test]

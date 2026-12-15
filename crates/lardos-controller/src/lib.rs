@@ -26,7 +26,9 @@ pub struct Controller {
 impl Controller {
     pub fn submit_status_frame(&mut self, frame: &[u8]) -> Result<(), SubmitError> {
         let request = wire::decode(frame).map_err(SubmitError::Decode)?;
-        self.status_queue.submit(request).map_err(SubmitError::Queue)
+        self.status_queue
+            .submit(request)
+            .map_err(SubmitError::Queue)
     }
 
     pub fn next_status(&mut self) -> Option<StatusReply> {

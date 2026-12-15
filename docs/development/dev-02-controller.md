@@ -27,3 +27,7 @@ Nine new tests (four reply codec, five Unix adapter); expected Linux inventory 3
 ## Batch validation result
 
 See [DEV-02A–C batch evidence](validation/dev-02a-c-batch.md): both builds and strict Clippy passed, 26 tests passed, five failed with PermissionDenied before stream behavior could be verified, rustfmt failed. Exact patch and failure excerpts pending. No production IPC or security acceptance; do not skip blocked tests or bypass restrictions. Continue read-only design work as appropriate; transport acceptance remains open.
+
+## Diagnostic clarification
+
+[Follow-up evidence](validation/dev-02a-c-diagnostics.md) confirms all socket pairs were created. Three tests failed on client timeout setup, one on client write, and one returned an adapter permission error with underlying operation unknown. Sandbox cause unconfirmed. Exact three-hunk whitespace-only patch applied; no transport logic changes. Formatting retest and real transport validation remain outstanding. Preserve all five tests and existing security controls.

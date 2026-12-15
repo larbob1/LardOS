@@ -22,8 +22,7 @@ pub fn encode(request: Request) -> [u8; REQUEST_BYTES] {
 }
 
 pub fn decode(frame: &[u8]) -> Result<Request, DecodeError> {
-    let bytes: &[u8; REQUEST_BYTES] =
-        frame.try_into().map_err(|_| DecodeError::WrongLength)?;
+    let bytes: &[u8; REQUEST_BYTES] = frame.try_into().map_err(|_| DecodeError::WrongLength)?;
     let version = u16::from_be_bytes([bytes[0], bytes[1]]);
     let operation = match bytes[2] {
         STATUS_OPCODE => Operation::Status,
