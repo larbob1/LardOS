@@ -8,7 +8,7 @@ Current source of truth: [decisions](planning/decision-log.md), [requirements](p
 | RES-01 | [Resource enforcement](investigations/resource-management/resource-enforcement.md) | Bounded transient-service tests passed; complete acceptance pending |
 | FS-01–03 | [Filesystem and SQLite](investigations/storage/filesystem-validation-2026-12-14.md) | Comparison complete; D49 native ext4 direct validation pending |
 | PORT-01 / SEC-01 / RES-02 / DB-01 / AI-01 / GUI-01 / GAME-01 / recovery | [Original Codex report](validation/local-tests/local-validation-2026-12-14.md) | Exact historical report; newer owner tests supersede some storage/containment blockers; see STATUS |
-| SEC-01A/B/C | [Current status](STATUS.md) | A/B owner-reported passed; C pending; evidence report not yet approved |
+| SEC-01A–C | [Combined containment validation](security/sec-01-containment-validation-2026-12-14.md) | Owner-run four-layer synthetic suite passed; explicit cancellation, GPU and production acceptance pending |
 | UI | [Specification](architecture/ui-specification.md), [checkpoint](https://github.com/larbob1/LardOS/blob/dev/ui-preview/CHECKPOINT.md) | Frozen corrected Revision 7; real browser acceptance pending |
 | D50 voice | [Decision log](planning/decision-log.md) | Future approved feature, research not yet complete |
 
