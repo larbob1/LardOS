@@ -2,9 +2,11 @@
 #![forbid(unsafe_code)]
 
 mod application_controller;
+mod fixture_disk;
 mod application_store;
 mod task_proposal;
 
+pub use fixture_disk::DisposableFixture;
 pub use application_controller::{ApplicationController, ControllerError, DraftReview, FixtureStatus, Result, ReviewStage};
 pub use application_store::{
     Assignment, AttemptState, HistoryEntry, MemoryKind, MemoryRecord, Outcome, Project, StoreError,

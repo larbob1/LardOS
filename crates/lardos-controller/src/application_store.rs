@@ -16,10 +16,17 @@ const MAX_ROWS: i64 = 100;
 #[derive(Debug)]
 pub enum StoreError {
     Database(rusqlite::Error),
+    Io(std::io::Error),
     InvalidInput,
     InvalidSchema,
     NotAvailable,
     StaleAssignment,
+}
+
+impl From<std::io::Error> for StoreError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
 }
 
 impl From<rusqlite::Error> for StoreError {
@@ -132,7 +139,7 @@ pub struct HistoryEntry {
 }
 
 /// Owns the only connection. All mutation requires exclusive Rust access.
-/// In-memory only until production storage and dependency gates are satisfied.
+/// Storage is limited to in-memory or private disposable fixtures.
 pub(crate) struct ApplicationStore {
     db: Connection,
 }
@@ -151,13 +158,60 @@ fn validate_id(id: i64) -> Result<()> {
 impl ApplicationStore {
     pub fn new_fixture() -> Result<Self> {
         let db = Connection::open_in_memory()?;
-        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA max_page_count=4096;")?;
-        for (version, migration) in [(0_i64, SCHEMA_1), (1, SCHEMA_2), (2, SCHEMA_3), (3, SCHEMA_4), (4, SCHEMA_5), (5, SCHEMA_6)] {
-            let actual: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-            if actual != version {
-                return Err(StoreError::InvalidSchema);
+        Self::initialize(db, true)
+    }
+
+    /// Opens only a controller-created disposable fixture path.
+    pub(crate) fn open_disposable(path: &std::path::Path) -> Result<Self> {
+        use rusqlite::OpenFlags;
+        use std::fs::OpenOptions;
+        #[cfg(unix)]
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let fresh = match options.open(path) {
+            Ok(file) => {
+                file.sync_all()?;
+                true
             }
-            db.execute_batch(migration)?;
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !std::fs::symlink_metadata(path)?.file_type().is_file() {
+                    return Err(StoreError::InvalidSchema);
+                }
+                false
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")?;
+        Self::initialize(db, fresh)
+    }
+
+    fn initialize(db: Connection, fresh: bool) -> Result<Self> {
+        db.execute_batch(
+            "PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA max_page_count=4096;",
+        )?;
+        if fresh {
+            for (version, migration) in [
+                (0_i64, SCHEMA_1),
+                (1, SCHEMA_2),
+                (2, SCHEMA_3),
+                (3, SCHEMA_4),
+                (4, SCHEMA_5),
+                (5, SCHEMA_6),
+            ] {
+                let actual: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+                if actual != version {
+                    return Err(StoreError::InvalidSchema);
+                }
+                db.execute_batch(migration)?;
+            }
+        }
+        let integrity: String = db.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        if integrity != "ok" {
+            return Err(StoreError::InvalidSchema);
         }
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         let foreign_keys: i64 = db.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
@@ -380,7 +434,7 @@ impl ApplicationStore {
     }
 
     /// Acknowledge the controller's exact next record and clear scheduler
-    /// admission in the same in-memory transaction. Not disk durability.
+    /// admission in the same fixture transaction.
     pub(crate) fn commit_fixture_latch(
         &mut self,
         expected: lardos_core::stop_gate::StopRecord,

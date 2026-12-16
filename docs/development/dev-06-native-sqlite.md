@@ -1,5 +1,8 @@
 # DEV-06/07/08 — Native Rust SQLite storage candidate
 
+Historical candidate record. The later [supervised fixture](supervised-fixture.md)
+records current compilation, private disk-fixture and model-test results.
+
 Parallel synthetic application development; no production storage, provider, execution, or security acceptance.
 
 The candidate module at `crates/lardos-controller/src/application_store.rs` implements project creation/listing, project-scoped tasks and dependency insertion, informational memory and literal FTS5 search, priority/dependency scheduling, one selected project and one running assignment, fixed synthetic worker IDs, three-attempt limit, correlated results, retained attempt history, and synthetic stop/recovery transitions. It uses the existing version 1 and 2 migrations, prepared statements, exclusive mutable access for writes and immediate transactions for compound scheduler operations. A fresh in-memory connection is the only storage mode; no arbitrary disk path is accepted. No runtime authority is granted by any database record.

@@ -19,3 +19,38 @@ The RustSec advisory review found the historical `nix::unistd::getgrouplist` adv
 Selected for evaluation: exact `rusqlite = 0.44.0`, default features disabled, feature `bundled`; upstream [release documentation](https://docs.rs/crate/rusqlite/0.44.0) and [manifest](https://docs.rs/crate/rusqlite/0.44.0/source/Cargo.toml.orig). MIT binding, bundled SQLite 3.55.0 public-domain engine, native C compilation; expected libsqlite3-sys 0.41 series (MIT). Bundling avoids relying on a possibly older host SQLite installation. [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459.html) identifies affected earlier bundled versions and a fix starting at SQLite 3.54.0 / libsqlite3-sys 0.39.0. This is a targeted advisory review, not a security audit of the resolved dependency graph.
 
 The selected Rusqlite requires Rust 1.89, higher than the provisional workspace 1.85. No workspace MSRV change is made. Candidate code and an isolated manifest are staged under crates/lardos-controller; no dependency resolution, acquisition, build scripts, or installation performed. Main workspace manifests and Cargo.lock remain untouched. Before activation: resolve and record the complete lockfile on an authorized toolchain; verify checksums, licenses, all transitive advisories, bundled FTS5 support and native toolchain availability; resolve project license and MSRV decision; validate in a disposable authorized environment. Never manually invent lockfile checksums or claim the candidate is approved for production.
+
+
+## DEV-06 isolated private-development review
+
+The supervised disposable-patch milestone authorizes evaluation of the
+existing SQLite candidate. Its initial separate Cargo.lock resolved 11 registry
+packages. The crates.io version metadata checksums matched every locked
+checksum and none was yanked. All declared licenses are MIT, Apache-2.0 or
+their dual-license alternatives. These are compatible for this private,
+non-published evaluation. The project license and redistribution decision
+remain open.
+
+The resolved graph is rusqlite 0.44.0, libsqlite3-sys 0.41.0, bitflags
+2.13.2, fallible-iterator 0.3.0, fallible-streaming-iterator 0.1.9,
+smallvec 1.16.6, cc 1.14.0, find-msvc-tools 0.1.18, shlex 2.0.1,
+pkg-config 0.3.34 and vcpkg 0.2.15. Exact checksums are in the candidate
+lockfile. Sources are the crates.io registry and upstream repositories linked
+in its version metadata. OSV's crates.io version queries returned no
+vulnerabilities for these versions during this review. The targeted
+[RustSec SQLite advisory](https://rustsec.org/advisories/RUSTSEC-2026-0459.html)
+identifies libsqlite3-sys 0.39 and later as patched. This review is not a
+security audit.
+
+The isolated candidate requires Rust 1.89 and a native C compiler for bundled
+SQLite. The current development toolchain is Rust 1.100.1 on Linux x86_64.
+The active workspace's Rust version remains unchanged. Only private,
+disposable fixture evaluation is approved here. Production storage,
+distribution and a workspace-wide MSRV change require further review.
+
+
+The supervised fixture subsequently added the existing controller as a local
+path dependency. Its six additional registry packages match the active
+workspace lockfile checksums and its previously reviewed dependency graph.
+The candidate lockfile records the combined graph. The controller remains
+unchanged in its dependency selection.

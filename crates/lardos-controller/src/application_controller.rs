@@ -13,6 +13,7 @@ use lardos_core::{
     stop_gate::{RestartChecks, StopRecord},
 };
 use crate::task_proposal::{PendingProposal, ProposalHistoryEntry, TaskProposal};
+use crate::fixture_disk::{DisposableFixture, FixtureLease};
 use std::time::Instant;
 
 #[derive(Debug)]
@@ -98,11 +99,29 @@ pub struct ApplicationController {
     pending_proposal: Option<PendingProposal>,
     next_proposal: u64,
     clock: Instant,
+    _fixture_lease: Option<FixtureLease>,
 }
 
 impl ApplicationController {
     pub fn new_fixture() -> Result<Self> {
         let store = ApplicationStore::new_fixture()?;
+        Self::from_store(store, None)
+    }
+
+    /// Reopening parks prior work and requires explicit incident review.
+    pub fn open_disposable_fixture(fixture: &DisposableFixture) -> Result<Self> {
+        let lease = fixture.acquire().map_err(StoreError::from)?;
+        let path = lease.database();
+        let reopening = path.exists();
+        let store = ApplicationStore::open_disposable(&path)?;
+        let mut app = Self::from_store(store, Some(lease))?;
+        if reopening {
+            app.stop(MockRole::Owner, true)?;
+        }
+        Ok(app)
+    }
+
+    fn from_store(store: ApplicationStore, lease: Option<FixtureLease>) -> Result<Self> {
         let acknowledged = store.fixture_latch()?;
         // These constants are exclusively synthetic; they never describe the host.
         let platform = PlatformFixture {
@@ -135,6 +154,7 @@ impl ApplicationController {
             pending_proposal: None,
             next_proposal: 0,
             clock: Instant::now(),
+            _fixture_lease: lease,
         })
     }
 
@@ -710,5 +730,102 @@ mod remediation_tests {
         assert_eq!(controller.mode(), Mode::SecurityLockdown);
         assert!(matches!(controller.claim(MockRole::Lead, Worker::FixtureA),
             Err(ControllerError::Inactive)));
+    }
+}
+
+#[cfg(test)]
+mod disk_tests {
+    use super::*;
+
+    // Invoked in a separate process by the crash recovery test below.
+    #[test]
+    fn crash_child() {
+        let Some(path) = std::env::var_os("LARDOS_TEST_CRASH_DATABASE") else {
+            return;
+        };
+        let store = ApplicationStore::open_disposable(std::path::Path::new(&path)).unwrap();
+        let mut app = ApplicationController::from_store(store, None).unwrap();
+        app.restart_fixture(MockRole::Owner, false).unwrap();
+        app.select_project(MockRole::Owner, 1).unwrap();
+        app.claim(MockRole::Lead, Worker::FixtureA)
+            .unwrap()
+            .unwrap();
+        // Skip destructors to exercise an unclean controller exit.
+        std::process::exit(42);
+    }
+
+    #[test]
+    fn unclean_process_exit_requires_reconciliation() {
+        let fixture = DisposableFixture::new().unwrap();
+        let project = {
+            let mut app = ApplicationController::open_disposable_fixture(&fixture).unwrap();
+            let project = app
+                .create_project(MockRole::Owner, "Crash fixture", "Synthetic")
+                .unwrap();
+            app.create_task(MockRole::Owner, project, "Task", "Acceptance", 50)
+                .unwrap();
+            project
+        };
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "application_controller::disk_tests::crash_child"])
+            .env(
+                "LARDOS_TEST_CRASH_DATABASE",
+                fixture.directory().join("fixture.sqlite"),
+            )
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(42), "{output:?}");
+        let mut app = ApplicationController::open_disposable_fixture(&fixture).unwrap();
+        assert_eq!(app.mode(), Mode::SecurityLockdown);
+        assert_eq!(
+            app.history(MockRole::Owner, project).unwrap()[0].state,
+            "interrupted"
+        );
+        assert!(app.restart_fixture(MockRole::Owner, false).is_err());
+    }
+
+    #[test]
+    fn disposable_reopen_preserves_metadata_and_parks_work() {
+        let fixture = DisposableFixture::new().unwrap();
+        let owner = MockRole::Owner;
+        let lead = MockRole::Lead;
+        let (project, assignment) = {
+            let mut app = ApplicationController::open_disposable_fixture(&fixture).unwrap();
+            assert!(ApplicationController::open_disposable_fixture(&fixture).is_err());
+            let project = app
+                .create_project(owner, "Disk fixture", "Synthetic")
+                .unwrap();
+            app.create_task(owner, project, "Task", "Acceptance", 50)
+                .unwrap();
+            app.remember(
+                owner,
+                project,
+                "Note",
+                "Persistent fixture text",
+                MemoryKind::Note,
+            )
+            .unwrap();
+            app.restart_fixture(owner, false).unwrap();
+            app.select_project(owner, project).unwrap();
+            let assignment = app.claim(lead, Worker::FixtureA).unwrap().unwrap();
+            (project, assignment)
+        };
+        let mut app = ApplicationController::open_disposable_fixture(&fixture).unwrap();
+        assert_eq!(app.mode(), Mode::SecurityLockdown);
+        assert_eq!(app.projects(owner).unwrap().len(), 1);
+        assert_eq!(
+            app.search_memory(owner, project, "Persistent")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(app.history(owner, project).unwrap()[0].state, "interrupted");
+        assert!(app.restart_fixture(owner, false).is_err());
+        app.restart_fixture(owner, true).unwrap();
+        app.select_project(owner, project).unwrap();
+        assert!(matches!(
+            app.record_result(lead, &assignment, Outcome::Success, "late"),
+            Err(ControllerError::StaleAssignment)
+        ));
     }
 }

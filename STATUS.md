@@ -32,3 +32,11 @@ The [graphical local model prototype](docs/development/validation/local-ui.md) c
 Development reporting: show five qualitative estimates in each development response (research/planning, Phase 1 implementation, Phase 1 validation, minimum usable application, full application). Baseline 90/45/30/15/8 percent; current estimate 90/56/30/38/18 percent; update only for material evidence, never treat estimates as acceptance results.
 
 The [synthetic development loop](docs/development/development-loop.md) now exercises bounded automatic batches across project scopes, dependency ordering, review and revision checks, resource pause/resume and stop handling. Structured tool proposals are parsed and scoped without execution. Real repository operations, durable scheduling, independent evidence and unattended activation remain unavailable.
+
+
+The [supervised disposable fixture](docs/development/supervised-fixture.md) now
+builds the isolated native SQLite candidate and demonstrates a real local
+model proposal, compilation and two passing fixture tests. Eight candidate
+tests pass, including reopening after an unclean process exit. The desktop
+does not dispatch this workflow. Real repository access, independent review,
+production storage and unattended activation remain unavailable.

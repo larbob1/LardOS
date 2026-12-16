@@ -16,3 +16,5 @@
 *.db
 *.db-wal
 *.db-shm
+
+/crates/lardos-controller/sqlite-candidate/target/

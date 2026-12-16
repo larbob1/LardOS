@@ -1,5 +1,5 @@
 # Isolated candidate manifest. Not part of the active workspace.
-# Do not acquire or build dependencies until the dependency review is accepted.
+# Private fixture evaluation only. See docs/development/dependency-policy.md.
 [workspace]
 
 [package]
@@ -8,11 +8,13 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
 publish = false
+default-run = "lardos-sqlite-candidate"
 
 [lib]
 path = "../src/application_candidate.rs"
 
 [dependencies]
+lardos-controller = { path = "..", version = "=0.1.0" }
 lardos-core = { path = "../../lardos-core", version = "=0.1.0" }
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 
