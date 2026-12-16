@@ -10,6 +10,7 @@ mod repository;
 pub use repository::{fixture_source, source_proposal};
 mod state;
 
+use crate::application::{ApplicationController, MockRole, Mode as AppMode};
 use crate::local_model::{self, LocalModel};
 use journal::Journal;
 use state::{Action, Event, State};
@@ -78,6 +79,8 @@ const ABORTED: &str =
     "Job interrupted. No replay. Check the generated repository and process cleanup.";
 
 struct Controller {
+    // The journal owns replay. This synthetic lifecycle never grants host authority.
+    app: ApplicationController,
     journal: Journal,
     state: State,
     active: Option<Arc<AtomicBool>>,
@@ -109,6 +112,7 @@ impl Controller {
         if let Some(flag) = &self.active {
             flag.store(true, Ordering::Release);
         }
+        let _ = self.app.stop(MockRole::Owner, true);
         self.state.stage = Stage::Incident;
         self.state.reason = reason.into();
     }
@@ -121,9 +125,29 @@ impl Controller {
             action,
         };
         next.apply(event.clone())?;
+        // Validate first. Hold the controller lock until both transitions succeed.
+        // A stale reset must never reach the application controller.
+        let transition = match next.stage {
+            Stage::Incident => self.app.stop(MockRole::Owner, true),
+            Stage::Stopped if self.state.stage != Stage::Stopped => {
+                self.app.stop(MockRole::Owner, false)
+            }
+            Stage::Idle if self.state.stage == Stage::Stopped => {
+                self.app.restart_fixture(MockRole::Owner, false)
+            }
+            _ => Ok(()),
+        };
+        if transition.is_err() && next.stage == Stage::Idle {
+            self.lock_down(LOCKED);
+            return Err(LOCKED);
+        }
         if let Err(reason) = self.journal.append(&event) {
             self.lock_down(reason);
             return Err(reason);
+        }
+        if transition.is_err() {
+            self.lock_down(LOCKED);
+            return Err(LOCKED);
         }
         self.state = next;
         Ok(())
@@ -133,6 +157,14 @@ impl Controller {
         if let Err(e) = self.journal.check() {
             self.lock_down(e);
             return Err(e);
+        }
+        let consistent = match self.state.stage {
+            Stage::Incident => true,
+            Stage::Stopped => self.app.mode() == AppMode::EmergencyStopped,
+            _ => self.app.mode() == AppMode::Operational,
+        };
+        if !consistent {
+            self.lock_down(LOCKED);
         }
         if self.state.stage == Stage::Incident {
             return Err(LOCKED);
@@ -169,7 +201,14 @@ impl Engine {
     /// There is no API to import a repository or select an arbitrary file.
     pub fn open_in(parent: &Path) -> Result<Self, String> {
         let (journal, state) = Journal::open(parent)?;
+        let mut app = ApplicationController::new_fixture().map_err(|_| LOCKED)?;
+        match state.stage {
+            Stage::Stopped => {}
+            Stage::Incident => app.stop(MockRole::Owner, true).map_err(|_| LOCKED)?,
+            _ => app.restart_fixture(MockRole::Owner, false).map_err(|_| LOCKED)?,
+        }
         let mut c = Controller {
+            app,
             journal,
             state,
             active: None,
