@@ -28,6 +28,14 @@ The five checks evaluate the fixed arithmetic grammar against the bytes read fro
 
 **Approve local job** binds the selected installed model name and digest when a model is listed. **Start local job** checks readiness and reports a blocker. The current fixture cannot establish model artifact trust, isolated inference or owned cancellation. Even a host with finite resource limits cannot activate this route in this build. It never substitutes a mock answer. The previous standalone model run and manual chat do not establish these controls.
 
+## Check build isolation for an edit
+
+With a valid change in **Edit src/lib.rs**, choose **Approve preflight** and then **Check isolation**. This spends the one approved attempt. It creates the same disposable Git candidate and runs the same arithmetic cases. A failed arithmetic case stops the job before the host checks. The controller records two observations for a passing candidate. One covers cgroup v2 membership and resource ceilings. The other covers toolchain paths, ownership and private descriptors. “Observed” means those checks passed at that instant.
+
+The build stays **Blocked** even if both observations pass. The desktop does not launch a compiler. Containment, toolchain provenance and process cleanup need independent validation. The report shows the diff and commit hashes for diagnosis. There is no decision button or fallback. Choose **New task** for another attempt. On reopening a blocked job the controller checks the saved repository again. Changes lock the fixture for investigation.
+
+Use a disposable build folder for this version. Older versions cannot decode the new diagnostic events. A stopped or locked journal must never be discarded to resume work.
+
 ## Stop and recovery
 
 **Stop All** cancels pending fixture work and chat requests, revokes approvals and persists a latch. Wait for the worker to exit. **Acknowledge stop** returns a clean stop to idle only. It does not resume work. Losing the GUI connection while approved, running or verifying causes the controller to stop. A crash during an unfinished operation or cancellation leaves an incident on reopening. A stale approval cannot start a job. An incident cannot be cleared through ordinary controls.
