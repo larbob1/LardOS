@@ -26,7 +26,10 @@ jobs:
         run: cargo check --locked --workspace --all-targets
       - name: Workspace tests
         if: always()
-        run: cargo test --locked --workspace --no-fail-fast
+        run: |
+          # Start the test suite without unrelated runner-owned descriptors.
+          # Production isolation checks remain unchanged.
+          python3 -c 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], close_fds=True))' cargo test --locked --workspace --no-fail-fast
       - name: SQLite candidate tests
         if: always()
         run: cargo test --locked --manifest-path crates/lardos-controller/sqlite-candidate/Cargo.toml --no-fail-fast
