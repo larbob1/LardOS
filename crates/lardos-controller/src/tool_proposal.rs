@@ -99,6 +99,25 @@ pub fn parse(input: &str) -> Result<ToolProposal, ProposalError> {
     }
 }
 
+/// Serialize only read-only repository proposals for the controller channel.
+/// Patch and command proposals never become channel read requests.
+pub fn repository_request_json(proposal: &ToolProposal) -> Result<String, ProposalError> {
+    let (tool, path) = match proposal {
+        ToolProposal::ReadFile { path } => ("read_file", path),
+        ToolProposal::ListFiles { path } => ("list_files", path),
+        _ => return Err(ProposalError::InvalidShape),
+    };
+    let encoded = format!(
+        "{{\"tool\":{},\"path\":{}}}",
+        crate::local_model::quote(tool), crate::local_model::quote(path),
+    );
+    // Validate even typed values, which may have originated outside the parser.
+    if parse(&encoded)? != *proposal {
+        return Err(ProposalError::InvalidShape);
+    }
+    Ok(encoded)
+}
+
 /// Generate and parse one inert proposal from an existing local model.
 /// This does not authorize or dispatch any action. The caller is responsible
 /// for model isolation, request authorization and cancellation of owned work.
@@ -223,6 +242,20 @@ mod tests {
         );
         assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(reads, 8);
+    }
+
+    #[test]
+    fn repository_request_serializes_only_valid_reads() {
+        let read = ToolProposal::ReadFile { path: "src/main.rs".into() };
+        assert_eq!(parse(&repository_request_json(&read).unwrap()).unwrap(), read);
+        let list = ToolProposal::ListFiles { path: ".".into() };
+        assert_eq!(parse(&repository_request_json(&list).unwrap()).unwrap(), list);
+        assert!(repository_request_json(&ToolProposal::ReadFile {
+            path: "../private".into(),
+        }).is_err());
+        assert!(repository_request_json(&ToolProposal::RunChecks {
+            suite: CheckSuite::Tests,
+        }).is_err());
     }
 
     #[test]
