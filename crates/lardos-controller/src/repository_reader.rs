@@ -121,9 +121,15 @@ pub fn list_files(root: &File, path: &str) -> io::Result<String> {
 /// The caller must validate the active project and authorization before calling.
 /// All other proposal kinds remain inert.
 pub fn read_proposal(root: &File, response: &str) -> io::Result<String> {
-    match crate::tool_proposal::parse(response).map_err(|_| denied())? {
-        crate::tool_proposal::ToolProposal::ReadFile { path } => read_file(root, &path),
-        crate::tool_proposal::ToolProposal::ListFiles { path } => list_files(root, &path),
+    let proposal = crate::tool_proposal::parse(response).map_err(|_| denied())?;
+    read_structured(root, &proposal)
+}
+
+/// Accept a parsed model proposal. The caller must still check project authority.
+pub fn read_structured(root: &File, proposal: &crate::tool_proposal::ToolProposal) -> io::Result<String> {
+    match proposal {
+        crate::tool_proposal::ToolProposal::ReadFile { path } => read_file(root, path),
+        crate::tool_proposal::ToolProposal::ListFiles { path } => list_files(root, path),
         _ => Err(denied()),
     }
 }
