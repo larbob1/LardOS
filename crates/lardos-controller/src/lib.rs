@@ -32,6 +32,8 @@ pub mod local_model;
 pub mod local_ui;
 #[cfg(target_os = "linux")]
 pub mod supervised;
+#[cfg(target_os = "linux")]
+pub mod repository_reader;
 pub mod tool_proposal;
 
 #[cfg(target_os = "linux")]
