@@ -134,6 +134,21 @@ pub(super) fn normalize(raw: &str) -> Result<String> {
     Ok(proposal(Operation::parse(raw)?))
 }
 
+/// Reduce an already parsed model proposal to the same fixed fixture grammar.
+/// The caller must still revalidate at the write boundary.
+pub(super) fn normalize_structured(value: ToolProposal) -> Result<String> {
+    let ToolProposal::ProposePatch { path, patch } = value else {
+        return Err("Proposal outside the approved one-expression fixture");
+    };
+    let operation = match (path.as_str(), patch.as_str()) {
+        ("src/lib.rs", "left + right") => Operation::Add,
+        ("src/lib.rs", "left * right") => Operation::Multiply,
+        ("src/lib.rs", "left - right") => return Err("Proposal would leave the fixture unchanged"),
+        _ => return Err("Proposal outside the approved one-expression fixture"),
+    };
+    Ok(proposal(operation))
+}
+
 pub(super) fn prompt() -> String {
     format!(
         "Return only a JSON object in this exact format: \
@@ -751,6 +766,13 @@ mod tests {
     #[test]
     fn invalid_or_cancelled_requests_do_not_initialize_git() {
         let fixture = Fixture::new();
+        assert_eq!(
+            normalize_structured(tool_proposal::parse(GOOD).unwrap()).unwrap(),
+            GOOD
+        );
+        assert!(normalize_structured(ToolProposal::ReadFile {
+            path: "src/lib.rs".into()
+        }).is_err());
         assert_eq!(normalize(&format!(" \n{GOOD}\t ")).unwrap(), GOOD);
         assert_eq!(normalize(&GOOD.replace('+', r"\u002B")).unwrap(), GOOD);
         assert!(propose(&fixture.0, GOOD, &AtomicBool::new(true)).is_err());
