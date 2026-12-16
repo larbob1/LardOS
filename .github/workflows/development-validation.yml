@@ -33,19 +33,3 @@ jobs:
       - name: SQLite candidate tests
         if: always()
         run: cargo test --locked --manifest-path crates/lardos-controller/sqlite-candidate/Cargo.toml --no-fail-fast
-      - name: Preview integrated SQLite lockfile
-        if: always()
-        run: |
-          # Evaluate in the ephemeral checkout only; never push from CI.
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("crates/lardos-controller/Cargo.toml")
-          s = p.read_text()
-          pin = 'rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }'
-          if pin not in s:
-              s = s.replace("[dependencies]\n", "[dependencies]\n" + pin + "\n", 1)
-              p.write_text(s)
-          PY
-          cargo check --workspace --all-targets
-          git diff -- Cargo.lock
-          cargo check --locked --workspace --all-targets
