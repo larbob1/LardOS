@@ -398,9 +398,7 @@ impl Engine {
         self.finish(&job, result).map_err(str::to_owned)
     }
 
-    fn read_model_request(
-        &self, job: &Job, request: &crate::tool_proposal::ToolProposal,
-    ) -> std::io::Result<String> {
+    fn model_read_authority(&self, job: &Job) -> std::io::Result<std::fs::File> {
         let mut c = self.controller();
         c.check_approval(job.id, Stage::Running, state::APPROVAL_SECONDS)
             .map_err(std::io::Error::other)?;
@@ -409,8 +407,28 @@ impl Engine {
         {
             return Err(std::io::Error::other(STALE));
         }
-        c.app.read_fixture_model_request(MockRole::Lead, job.project, request)
+        c.app.fixture_repository_handle(MockRole::Lead, job.project)
             .map_err(|_| std::io::Error::other("Repository request denied"))
+    }
+
+    fn read_model_request_with<F>(&self, job: &Job, read: F) -> std::io::Result<String>
+    where F: FnOnce(&std::fs::File) -> std::io::Result<String> {
+        use std::os::unix::fs::MetadataExt;
+        let root = self.model_read_authority(job)?;
+        let identity = root.metadata()?;
+        // The controller lock is not held over filesystem I/O.
+        let text = read(&root)?;
+        let current = self.model_read_authority(job)?.metadata()?;
+        if (identity.dev(), identity.ino()) != (current.dev(), current.ino()) {
+            return Err(std::io::Error::other(STALE));
+        }
+        Ok(text)
+    }
+
+    fn read_model_request(
+        &self, job: &Job, request: &crate::tool_proposal::ToolProposal,
+    ) -> std::io::Result<String> {
+        self.read_model_request_with(job, |root| crate::repository_reader::read_structured(root, request))
     }
 
     fn finish(&self, job: &Job, result: Result<Outcome, &'static str>) -> Result<(), &'static str> {
