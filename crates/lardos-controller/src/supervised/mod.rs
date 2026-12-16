@@ -365,6 +365,21 @@ impl Engine {
         self.finish(&job, result).map_err(str::to_owned)
     }
 
+    fn read_model_request(
+        &self, job: &Job, request: &crate::tool_proposal::ToolProposal,
+    ) -> std::io::Result<String> {
+        let mut c = self.controller();
+        c.check_approval(job.id, Stage::Running, state::APPROVAL_SECONDS)
+            .map_err(std::io::Error::other)?;
+        if job.cancel.load(Ordering::Acquire)
+            || !c.active.as_ref().is_some_and(|flag| Arc::ptr_eq(flag, &job.cancel))
+        {
+            return Err(std::io::Error::other(STALE));
+        }
+        c.app.read_fixture_model_request(MockRole::Lead, job.project, request)
+            .map_err(|_| std::io::Error::other("Repository request denied"))
+    }
+
     fn finish(&self, job: &Job, result: Result<Outcome, &'static str>) -> Result<(), &'static str> {
         let mut c = self.controller();
         c.retire(job.id, &job.cancel)?;
@@ -539,16 +554,7 @@ impl Job {
                     &prompt,
                     cancel,
                     |next| crate::tool_proposal::generate_proposal(model, next, cancel),
-                    |request| {
-                        let mut c = engine.controller();
-                        c.check_approval(self.id, Stage::Running, state::APPROVAL_SECONDS)
-                            .map_err(std::io::Error::other)?;
-                        if !c.active.as_ref().is_some_and(|flag| Arc::ptr_eq(flag, &self.cancel)) {
-                            return Err(std::io::Error::other(STALE));
-                        }
-                        c.app.read_fixture_model_request(MockRole::Lead, self.project, request)
-                            .map_err(|_| std::io::Error::other("Repository request denied"))
-                    },
+                    |request| engine.read_model_request(self, request),
                 ).map_err(|_| "Local model or repository request failed or was stopped.")?;
                 repository::normalize_structured(parsed)?
             }
