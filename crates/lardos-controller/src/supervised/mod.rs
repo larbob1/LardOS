@@ -343,9 +343,11 @@ impl Engine {
         // The task text is data. The fixture output grammar remains authoritative.
         let task_context = format!("Task ID: {task}\nTitle: {title:?}\nAcceptance: {acceptance:?}");
         let mode = c.state.mode.clone().ok_or(STALE)?;
+        let (_, project, _) = c.admission.ok_or(LOCKED)?;
         let job = Job {
             id,
             mode,
+            project,
             task_context,
             root: c.journal.job(id),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -498,6 +500,7 @@ struct Verification {
 struct Job {
     id: u64,
     mode: Mode,
+    project: i64,
     task_context: String,
     root: PathBuf,
     cancel: Arc<AtomicBool>,
@@ -532,8 +535,21 @@ impl Job {
                 if prompt.len() > local_model::MAX_PROMPT {
                     return Err("Scheduled task context exceeds the model prompt limit.");
                 }
-                let parsed = crate::tool_proposal::generate_proposal(model, &prompt, cancel)
-                    .map_err(|_| "Local inference failed, stopped or returned an invalid proposal.")?;
+                let parsed = crate::tool_proposal::repository_dialog(
+                    &prompt,
+                    cancel,
+                    |next| crate::tool_proposal::generate_proposal(model, next, cancel),
+                    |request| {
+                        let mut c = engine.controller();
+                        c.check_approval(self.id, Stage::Running, state::APPROVAL_SECONDS)
+                            .map_err(std::io::Error::other)?;
+                        if !c.active.as_ref().is_some_and(|flag| Arc::ptr_eq(flag, &self.cancel)) {
+                            return Err(std::io::Error::other(STALE));
+                        }
+                        c.app.read_fixture_model_request(MockRole::Lead, self.project, request)
+                            .map_err(|_| std::io::Error::other("Repository request denied"))
+                    },
+                ).map_err(|_| "Local model or repository request failed or was stopped.")?;
                 repository::normalize_structured(parsed)?
             }
         };
