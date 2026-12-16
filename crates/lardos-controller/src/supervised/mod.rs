@@ -329,10 +329,24 @@ impl Engine {
             c.incident();
             return Err(LOCKED);
         }
+        let (task, title, acceptance) = match c.app.peek_ready_context(MockRole::Lead) {
+            Ok(Some(context)) => context,
+            _ => {
+                c.incident();
+                return Err(LOCKED);
+            }
+        };
+        if !matches!(c.admission, Some((_, _, approved_task)) if approved_task == task) {
+            c.incident();
+            return Err(LOCKED);
+        }
+        // The task text is data. The fixture output grammar remains authoritative.
+        let task_context = format!("Task ID: {task}\nTitle: {title:?}\nAcceptance: {acceptance:?}");
         let mode = c.state.mode.clone().ok_or(STALE)?;
         let job = Job {
             id,
             mode,
+            task_context,
             root: c.journal.job(id),
             cancel: Arc::new(AtomicBool::new(false)),
         };
@@ -484,6 +498,7 @@ struct Verification {
 struct Job {
     id: u64,
     mode: Mode,
+    task_context: String,
     root: PathBuf,
     cancel: Arc<AtomicBool>,
 }
@@ -513,7 +528,11 @@ impl Job {
                 check()?;
                 require_isolated_inference(model)?;
                 isolation::preflight(cancel)?;
-                local_model::generate_cancellable(model, &repository::prompt(), cancel)
+                let prompt = format!("{}\n\nScheduled task data:\n{}", repository::prompt(), self.task_context);
+                if prompt.len() > local_model::MAX_PROMPT {
+                    return Err("Scheduled task context exceeds the model prompt limit.");
+                }
+                local_model::generate_cancellable(model, &prompt, cancel)
                     .map_err(|_| "Local inference failed, stopped or model identity changed.")?
             }
         };
