@@ -6,8 +6,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: development-validation-${{ github.ref }}
-  cancel-in-progress: true
+  group: development-validation-${{ github.sha }}
+  cancel-in-progress: false
 jobs:
   linux:
     if: github.ref == 'refs/heads/dev' && github.event.repository.private == false
