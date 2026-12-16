@@ -432,6 +432,17 @@ impl ApplicationController {
             .map_err(ControllerError::from)
     }
 
+    /// Duplicate the active fixture's directory handle after authorization.
+    /// Callers must revalidate the job after any unlocked filesystem operation.
+    pub(crate) fn fixture_repository_handle(&self, actor: MockRole, project: i64) -> Result<File> {
+        Self::lead(actor)?;
+        self.read_scope(actor, project)?;
+        let (_, root) = self.repository.as_ref()
+            .filter(|(selected, _)| *selected == project)
+            .ok_or(ControllerError::WrongProject)?;
+        root.try_clone().map_err(StoreError::from).map_err(ControllerError::from)
+    }
+
     /// Dispatch an already parsed model request using the same fixture authority.
     pub fn read_fixture_model_request(
         &self, actor: MockRole, project: i64, proposal: &crate::repository_reader::ToolProposal,
