@@ -249,7 +249,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn quote(value: &str) -> String {
+pub(crate) fn quote(value: &str) -> String {
     let mut result = String::from("\"");
     for ch in value.chars() {
         match ch {
@@ -331,13 +331,30 @@ fn response_body(response: &[u8]) -> io::Result<Vec<u8>> {
     Ok(body.to_vec())
 }
 
-fn request(address: SocketAddr, path: &str, body: Option<&str>) -> io::Result<Json> {
+fn request_cancellable(
+    address: SocketAddr,
+    path: &str,
+    body: Option<&str>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> io::Result<Json> {
+    if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "local inference stopped",
+        ));
+    }
     if address.ip() != Ipv4Addr::LOCALHOST {
         return Err(invalid("only the IPv4 loopback server is permitted"));
     }
     let deadline = Instant::now() + TIMEOUT;
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3))?;
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+    if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "local inference stopped",
+        ));
+    }
     let payload = body.unwrap_or("");
     let method = if body.is_some() { "POST" } else { "GET" };
     write!(stream, "{method} {path} HTTP/1.0\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", payload.len())?;
@@ -350,8 +367,29 @@ fn request(address: SocketAddr, path: &str, body: Option<&str>) -> io::Result<Js
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::TimedOut, "local inference deadline exceeded")
             })?;
-        stream.set_read_timeout(Some(remaining))?;
-        let count = stream.read(&mut buffer)?;
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "local inference stopped",
+            ));
+        }
+        stream.set_read_timeout(Some(if cancel.is_some() {
+            remaining.min(Duration::from_millis(200))
+        } else {
+            remaining
+        }))?;
+        let count = match stream.read(&mut buffer) {
+            Err(error)
+                if cancel.is_some()
+                    && matches!(
+                        error.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) =>
+            {
+                continue
+            }
+            result => result?,
+        };
         if count == 0 {
             break;
         }
@@ -385,8 +423,11 @@ fn valid_digest(digest: &str) -> bool {
     digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn models_at(address: SocketAddr) -> io::Result<Vec<LocalModel>> {
-    let data = request(address, "/api/tags", None)?;
+fn models_at(
+    address: SocketAddr,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> io::Result<Vec<LocalModel>> {
+    let data = request_cancellable(address, "/api/tags", None, cancel)?;
     let Some(Json::Array(models)) = data.field("models") else {
         return Err(invalid("invalid model list"));
     };
@@ -417,22 +458,30 @@ fn models_at(address: SocketAddr) -> io::Result<Vec<LocalModel>> {
 }
 
 pub fn list() -> io::Result<Vec<LocalModel>> {
-    models_at(ADDRESS)
+    models_at(ADDRESS, None)
 }
 
-fn verify(address: SocketAddr, selected: &LocalModel) -> io::Result<()> {
+fn verify(
+    address: SocketAddr,
+    selected: &LocalModel,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> io::Result<()> {
     if !valid_name(&selected.name) || !valid_digest(&selected.digest) {
         return Err(invalid("invalid model name or digest"));
     }
-    if !models_at(address)?.iter().any(|model| model == selected) {
+    if !models_at(address, cancel)?
+        .iter()
+        .any(|model| model == selected)
+    {
         return Err(invalid(
             "installed local model does not match the selected digest",
         ));
     }
-    let show = request(
+    let show = request_cancellable(
         address,
         "/api/show",
         Some(&format!("{{\"model\":{}}}", quote(&selected.name))),
+        cancel,
     )?;
     let format = show
         .field("details")
@@ -452,16 +501,46 @@ pub fn generate(selected: &LocalModel, prompt: &str) -> io::Result<String> {
     generate_at(ADDRESS, selected, prompt)
 }
 
+/// Cancellation closes the client connection. Server-side cleanup remains unverified.
+pub fn generate_cancellable(
+    selected: &LocalModel,
+    prompt: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> io::Result<String> {
+    generate_inner(ADDRESS, selected, prompt, Some(cancel))
+}
+
 fn generate_at(address: SocketAddr, selected: &LocalModel, prompt: &str) -> io::Result<String> {
+    generate_inner(address, selected, prompt, None)
+}
+
+fn generate_inner(
+    address: SocketAddr,
+    selected: &LocalModel,
+    prompt: &str,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> io::Result<String> {
+    if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "local inference stopped",
+        ));
+    }
     if prompt.trim().is_empty() || prompt.len() > MAX_PROMPT || prompt.contains('\0') {
         return Err(invalid("prompt is empty or exceeds the limit"));
     }
-    verify(address, selected)?;
+    verify(address, selected, cancel)?;
     let body = format!(
         "{{\"model\":{},\"prompt\":{},\"stream\":false,\"think\":false,\"keep_alive\":0,\"options\":{{\"num_ctx\":2048,\"num_predict\":256}}}}",
         quote(&selected.name), quote(prompt)
     );
-    let data = request(address, "/api/generate", Some(&body))?;
+    let data = request_cancellable(address, "/api/generate", Some(&body), cancel)?;
+    if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "local inference stopped",
+        ));
+    }
     if data.field("model").and_then(Json::string) != Some(selected.name.as_str())
         || !matches!(data.field("done"), Some(Json::Bool(true)))
         || !data.local_metadata()
@@ -473,7 +552,7 @@ fn generate_at(address: SocketAddr, selected: &LocalModel, prompt: &str) -> io::
         .and_then(Json::string)
         .filter(|text| !text.trim().is_empty())
         .ok_or_else(|| invalid("missing or empty generated text"))?;
-    verify(address, selected)?;
+    verify(address, selected, cancel)?;
     Ok(output
         .chars()
         .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
@@ -581,7 +660,7 @@ mod tests {
             digest: "a".repeat(64),
         };
         assert!(generate_at(ADDRESS, &model, "").is_err());
-        assert!(verify(ADDRESS, &model).is_err());
+        assert!(verify(ADDRESS, &model, None).is_err());
         assert!(Reader::parse(br#"{"a":1,"a":2}"#).is_err());
         assert!(Reader::parse(br#""\uD800""#).is_err());
         assert_eq!(

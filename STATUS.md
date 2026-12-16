@@ -25,4 +25,6 @@ The [F01–F04 remediation batch](docs/development/validation/f01-f04-controller
 
 A manually invoked local Ollama text inference prototype is available in the controller CLI. A real local prompt returned a response using an installed model. [Validation and limitations](docs/development/validation/manual-local-model.md). The frozen UI and production security gates remain unchanged.
 
+The [graphical local model prototype](docs/development/validation/local-ui.md) connects the Revision 7 workspace chat to the foreground controller bridge. Browser smoke testing passed with an installed local model. Native GUI packaging and durable Stop All acceptance remain open.
+
 Development reporting: show five qualitative estimates in each development response (research/planning, Phase 1 implementation, Phase 1 validation, minimum usable application, full application). Baseline 90/45/30/15/8 percent; current estimate 90/56/30/37/17 percent; update only for material evidence, never treat estimates as acceptance results.

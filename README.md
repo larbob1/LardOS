@@ -23,6 +23,20 @@ This is a foreground CLI prototype. The server is trusted to run locally. The ad
 
 [Implementation and validation record](docs/development/validation/manual-local-model.md)
 
+## Graphical local model prototype
+
+From the repository, run
+
+```sh
+cargo run --offline --locked -p lardos-controller -- --serve-local-ui
+```
+
+Open the printed loopback URL in your browser. The Workspace chat selects an installed local model and sends each prompt through the controller. Enter sends and Shift+Enter adds a line. Stop All blocks further requests and cancels the client connection. Restart the command to resume.
+
+The served interface uses the frozen Revision 7 layout. The archived HTML remains unchanged. This is a browser-based development prototype. Chat turns are independent and are not saved. Server-side model cleanup and durable emergency-stop enforcement remain unverified. The existing Ollama server must be running with an installed local model. No downloads are performed.
+
+An optional live Firefox smoke test can be run after building the controller with `python3 tools/validate_local_ui_browser.py`. It sends a short prompt to the first installed local model.
+
 ## Branch navigation
 
 - [main](https://github.com/larbob1/LardOS/tree/main): stable owner-approved releases.

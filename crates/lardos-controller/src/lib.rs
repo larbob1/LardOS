@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 pub mod local_model;
+#[cfg(target_os = "linux")]
+pub mod local_ui;
 
 #[cfg(target_os = "linux")]
 pub mod cgroup_probe;

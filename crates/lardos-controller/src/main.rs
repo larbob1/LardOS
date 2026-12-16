@@ -16,6 +16,19 @@ use std::{env, process::ExitCode};
 
 fn main() -> ExitCode {
     let options: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(target_os = "linux")]
+    if options.first().is_some_and(|arg| arg == "--serve-local-ui") {
+        if options.len() != 1 {
+            return unsupported();
+        }
+        return match lardos_controller::local_ui::serve() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Graphical prototype failed: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if options
         .first()
         .is_some_and(|arg| arg == "--list-local-models")
@@ -67,6 +80,8 @@ fn main() -> ExitCode {
             println!(
                 "Development bootstrap only; autonomous workload execution is not implemented."
             );
+            #[cfg(target_os = "linux")]
+            println!("--serve-local-ui opens a loopback graphical prototype (URL printed).");
             println!("--list-local-models lists installed local GGUF candidates.");
             println!(
                 "--local-model NAME SHA256 reads one prompt from stdin for manual text inference."
