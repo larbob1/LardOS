@@ -522,6 +522,15 @@ impl ApplicationStore {
         )?)
     }
 
+    pub(crate) fn task_acceptance(&self, project: i64, task: i64) -> Result<String> {
+        validate_id(project)?;
+        validate_id(task)?;
+        Ok(self.db.query_row(
+            "SELECT acceptance FROM tasks WHERE project_id=? AND id=?",
+            params![project, task], |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn next_ready_task(&self) -> Result<Option<(i64, i64)>> {
         Ok(self.db.query_row(
             "SELECT project_id,id FROM scheduler_ready ORDER BY priority DESC,id LIMIT 1",
