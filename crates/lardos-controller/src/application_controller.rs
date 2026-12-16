@@ -384,7 +384,7 @@ impl ApplicationController {
                 return Err(self.fail_closed(error.into()));
             }
             self.active = None;
-        self.repository = None;
+            self.repository = None;
         }
         let lease = match self.core.activate(actor, project_id) {
             Ok(lease) => lease,
