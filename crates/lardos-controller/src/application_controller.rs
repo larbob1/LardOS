@@ -14,7 +14,7 @@ use lardos_core::{
 };
 use crate::task_proposal::{PendingProposal, ProposalHistoryEntry, TaskProposal};
 use crate::fixture_disk::{DisposableFixture, FixtureLease};
-use std::time::Instant;
+use std::{fs::File, time::Instant};
 
 #[derive(Debug)]
 pub enum ControllerError {
@@ -100,6 +100,7 @@ pub struct ApplicationController {
     next_proposal: u64,
     clock: Instant,
     _fixture_lease: Option<FixtureLease>,
+    repository: Option<(i64, File)>,
 }
 
 impl ApplicationController {
@@ -175,6 +176,7 @@ impl ApplicationController {
             next_proposal: 0,
             clock: Instant::now(),
             _fixture_lease: lease,
+            repository: None,
         })
     }
 
@@ -246,6 +248,7 @@ impl ApplicationController {
         // Close authority before attempting fallible database cleanup.
         self.core.storage_failed();
         self.active = None;
+        self.repository = None;
         self.pending = None;
         self.pending_proposal = None;
         // Preserve both errors while keeping the instance permanently locked.
@@ -279,6 +282,7 @@ impl ApplicationController {
             incident_reviewed,
         })?;
         self.active = None;
+        self.repository = None;
         self.pending = None;
         self.pending_proposal = None;
         self.commit_latch(next)
@@ -290,6 +294,7 @@ impl ApplicationController {
         Self::owner(actor)?;
         let result = self.core.stop(incident);
         self.active = None;
+        self.repository = None;
         self.pending = None;
         self.pending_proposal = None;
         match result {
@@ -379,6 +384,7 @@ impl ApplicationController {
                 return Err(self.fail_closed(error.into()));
             }
             self.active = None;
+        self.repository = None;
         }
         let lease = match self.core.activate(actor, project_id) {
             Ok(lease) => lease,
@@ -392,6 +398,35 @@ impl ApplicationController {
         self.pending_proposal = None;
         self.active = Some((project, lease));
         Ok(())
+    }
+
+    /// Bind a controller-supplied directory handle to the active synthetic project.
+    /// Fixture roles are not authenticated production authority.
+    pub fn authorize_fixture_repository(
+        &mut self, actor: MockRole, project: i64, root: File,
+    ) -> Result<()> {
+        Self::owner(actor)?;
+        self.read_scope(actor, project)?;
+        if !root.metadata().map_err(StoreError::from)?.is_dir() {
+            return Err(ControllerError::InvalidInput);
+        }
+        self.repository = Some((project, root));
+        Ok(())
+    }
+
+    /// Dispatch only a structured read-file proposal within the selected fixture.
+    /// Stop, project switches and controller failure revoke the directory handle.
+    pub fn read_fixture_repository(
+        &self, actor: MockRole, project: i64, proposal: &str,
+    ) -> Result<String> {
+        Self::lead(actor)?;
+        self.read_scope(actor, project)?;
+        let (_, root) = self.repository.as_ref()
+            .filter(|(selected, _)| *selected == project)
+            .ok_or(ControllerError::WrongProject)?;
+        crate::repository_reader::read_proposal(root, proposal)
+            .map_err(StoreError::from)
+            .map_err(ControllerError::from)
     }
 
     /// Accept inert text metadata from the manually driven synthetic lead.
@@ -758,6 +793,39 @@ mod remediation_tests {
         let project = controller.create_project(MockRole::Owner, "Fixture", "").unwrap();
         controller.select_project(MockRole::Owner, project).unwrap();
         (controller, project)
+    }
+
+    #[test]
+    fn fixture_repository_reads_follow_active_project_and_stop() {
+        let (mut controller, project) = fixture();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "lardos-project-read-{}-{stamp}", std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("README.md"), "fixture").unwrap();
+        let request = r#"{"tool":"read_file","path":"README.md"}"#;
+        assert!(controller.read_fixture_repository(MockRole::Lead, project, request).is_err());
+        assert!(controller.authorize_fixture_repository(
+            MockRole::Lead, project, File::open(&dir).unwrap(),
+        ).is_err());
+        controller.authorize_fixture_repository(
+            MockRole::Owner, project, File::open(&dir).unwrap(),
+        ).unwrap();
+        assert_eq!(
+            controller.read_fixture_repository(MockRole::Lead, project, request).unwrap(),
+            "fixture"
+        );
+        assert!(controller.read_fixture_repository(
+            MockRole::Lead, project, r#"{"tool":"run_checks","suite":"tests"}"#,
+        ).is_err());
+        controller.stop(MockRole::Owner, false).unwrap();
+        assert!(controller.read_fixture_repository(MockRole::Lead, project, request).is_err());
+        controller.restart_fixture(MockRole::Owner, false).unwrap();
+        controller.select_project(MockRole::Owner, project).unwrap();
+        assert!(controller.read_fixture_repository(MockRole::Lead, project, request).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn proposal() -> TaskProposal {
