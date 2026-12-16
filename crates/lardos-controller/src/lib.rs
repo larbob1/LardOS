@@ -2,6 +2,30 @@
 //! No production authorization or unattended execution.
 #![forbid(unsafe_code)]
 
+// Approved disposable SQLite fixture boundary; no production authority.
+#[cfg(target_os = "linux")]
+mod application_controller;
+#[cfg(target_os = "linux")]
+mod application_store;
+#[cfg(target_os = "linux")]
+mod fixture_disk;
+#[cfg(target_os = "linux")]
+mod task_proposal;
+
+#[cfg(target_os = "linux")]
+pub mod application {
+    pub use crate::application_controller::{
+        ApplicationController, ControllerError, DraftReview, FixtureStatus, Result, ReviewStage,
+    };
+    pub use crate::application_store::{
+        Assignment, AttemptState, HistoryEntry, MemoryKind, MemoryRecord, Outcome, Project,
+        StoreError, Task, Worker,
+    };
+    pub use crate::fixture_disk::DisposableFixture;
+    pub use crate::task_proposal::{PendingProposal, ProposalHistoryEntry, TaskProposal};
+    pub use lardos_core::{authorization::MockRole, lifecycle::Mode};
+}
+
 pub mod development_loop;
 pub mod local_model;
 #[cfg(target_os = "linux")]
