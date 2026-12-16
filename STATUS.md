@@ -4,6 +4,10 @@
 
 [Use the supervised desktop](docs/development/desktop-fixture.md) · [Exact-revision validation and blockers](docs/development/validation/desktop-fixture.md) · [Development authorization](docs/development/phase-1.md) · [Dependency policy](docs/development/dependency-policy.md) · [Mandatory security criteria](https://github.com/larbob1/LardOS/blob/b3adfbd7f1d299b759d25f5402f6604f1128d54c/security/acceptance-criteria.md)
 
+## Local model repository access
+
+Owner direction 2026-12-16: the local model should be able to access the active project's repository to understand and help develop it. Implement access through the controller and a scoped working copy, with candidate changes subject to review and testing. This is a development requirement, not a claim that repository access or local inference is currently operational. Existing restrictions on unattended execution, installed software, protected branches and releases remain in effect.
+
 ## Candidate and branch boundaries
 
 The owner authorized this supervised development pass on `dev`, including native desktop controls, disposable Git, recovery and isolated execution candidates. Only the owner may expand scope. No approval to run unattended, modify installed software, contact live cloud services, change host configuration or promote to another branch. The [previous status index](https://github.com/larbob1/LardOS/blob/d2514623d2a2314b6a96f5eb84ade029c9c57e02/STATUS.md) preserves earlier task reports, authorizations and historical test counts.
