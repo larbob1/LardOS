@@ -823,6 +823,16 @@ mod remediation_tests {
         assert!(controller.read_fixture_repository(
             MockRole::Lead, project, r#"{"tool":"run_checks","suite":"tests"}"#,
         ).is_err());
+        let other = controller.create_project(MockRole::Owner, "Other", "").unwrap();
+        controller.select_project(MockRole::Owner, other).unwrap();
+        assert!(controller.read_fixture_repository(MockRole::Lead, other, request).is_err());
+        assert!(controller.authorize_fixture_repository(
+            MockRole::Owner, project, File::open(&dir).unwrap(),
+        ).is_err());
+        controller.select_project(MockRole::Owner, project).unwrap();
+        controller.authorize_fixture_repository(
+            MockRole::Owner, project, File::open(&dir).unwrap(),
+        ).unwrap();
         controller.stop(MockRole::Owner, false).unwrap();
         assert!(controller.authorize_fixture_repository(
             MockRole::Owner, project, File::open(&dir).unwrap(),
