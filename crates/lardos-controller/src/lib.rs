@@ -2,9 +2,11 @@
 //! No production service, process supervision or authorization.
 #![forbid(unsafe_code)]
 
+pub mod development_loop;
 pub mod local_model;
 #[cfg(target_os = "linux")]
 pub mod local_ui;
+pub mod tool_proposal;
 
 #[cfg(target_os = "linux")]
 pub mod cgroup_probe;

@@ -24,7 +24,7 @@ fn invalid(message: &'static str) -> io::Error {
 
 // A bounded JSON reader keeps the workspace dependency set unchanged.
 #[derive(Debug, PartialEq)]
-enum Json {
+pub(crate) enum Json {
     Null,
     Bool(bool),
     Number,
@@ -34,14 +34,14 @@ enum Json {
 }
 
 impl Json {
-    fn field(&self, name: &str) -> Option<&Json> {
+    pub(crate) fn field(&self, name: &str) -> Option<&Json> {
         match self {
             Self::Object(map) => map.get(name),
             _ => None,
         }
     }
 
-    fn string(&self) -> Option<&str> {
+    pub(crate) fn string(&self) -> Option<&str> {
         match self {
             Self::String(value) => Some(value),
             _ => None,
@@ -55,13 +55,13 @@ impl Json {
     }
 }
 
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn parse(bytes: &'a [u8]) -> io::Result<Json> {
+    pub(crate) fn parse(bytes: &'a [u8]) -> io::Result<Json> {
         let mut reader = Self { bytes, pos: 0 };
         let value = reader.value(0)?;
         reader.space();

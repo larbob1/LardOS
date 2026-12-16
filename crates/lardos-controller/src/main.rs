@@ -16,6 +16,27 @@ use std::{env, process::ExitCode};
 
 fn main() -> ExitCode {
     let options: Vec<_> = env::args_os().skip(1).collect();
+    if options
+        .first()
+        .is_some_and(|arg| arg == "--demo-development-loop")
+    {
+        if options.len() != 1 {
+            return unsupported();
+        }
+        return match lardos_controller::development_loop::run_demo() {
+            Ok(lines) => {
+                for line in lines {
+                    println!("{line}");
+                }
+                println!("Synthetic only; no repositories or tools were accessed.");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("Synthetic development loop failed: {error:?}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     #[cfg(target_os = "linux")]
     if options.first().is_some_and(|arg| arg == "--serve-local-ui") {
         if options.len() != 1 {
