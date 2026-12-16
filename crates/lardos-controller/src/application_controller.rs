@@ -432,6 +432,20 @@ impl ApplicationController {
             .map_err(ControllerError::from)
     }
 
+    /// Dispatch an already parsed model request using the same fixture authority.
+    pub fn read_fixture_model_request(
+        &self, actor: MockRole, project: i64, proposal: &crate::repository_reader::ToolProposal,
+    ) -> Result<String> {
+        Self::lead(actor)?;
+        self.read_scope(actor, project)?;
+        let (_, root) = self.repository.as_ref()
+            .filter(|(selected, _)| *selected == project)
+            .ok_or(ControllerError::WrongProject)?;
+        crate::repository_reader::read_structured(root, proposal)
+            .map_err(StoreError::from)
+            .map_err(ControllerError::from)
+    }
+
     /// Accept inert text metadata from the manually driven synthetic lead.
     /// Nothing is queued until the owner approves the exact proposal.
     pub fn propose_task(
@@ -820,6 +834,14 @@ mod remediation_tests {
             controller.read_fixture_repository(MockRole::Lead, project, request).unwrap(),
             "fixture"
         );
+        let typed = crate::repository_reader::ToolProposal::ReadFile {
+            path: "README.md".into(),
+        };
+        assert_eq!(
+            controller.read_fixture_model_request(MockRole::Lead, project, &typed).unwrap(),
+            "fixture"
+        );
+        assert!(controller.read_fixture_model_request(MockRole::Owner, project, &typed).is_err());
         let listing = r#"{"tool":"list_files","path":"."}"#;
         assert_eq!(
             controller.read_fixture_repository(MockRole::Lead, project, listing).unwrap(),
