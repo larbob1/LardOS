@@ -532,8 +532,9 @@ impl Job {
                 if prompt.len() > local_model::MAX_PROMPT {
                     return Err("Scheduled task context exceeds the model prompt limit.");
                 }
-                local_model::generate_cancellable(model, &prompt, cancel)
-                    .map_err(|_| "Local inference failed, stopped or model identity changed.")?
+                let parsed = crate::tool_proposal::generate_proposal(model, &prompt, cancel)
+                    .map_err(|_| "Local inference failed, stopped or returned an invalid proposal.")?;
+                repository::normalize_structured(parsed)?
             }
         };
         check()?;
