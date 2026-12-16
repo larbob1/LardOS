@@ -139,9 +139,10 @@ impl Session {
 
     pub(super) fn repository_chat(&self) -> Option<(Supervisor, u64)> {
         let id = self.repository_chat?;
-        (self.stage() == Stage::Approved && self.snapshot.as_ref()?.id == id)
-            .then(|| (self.controller.as_ref()?.clone(), id))
-            .flatten()
+        if self.stage() != Stage::Approved || self.snapshot.as_ref()?.id != id {
+            return None;
+        }
+        Some((self.controller.as_ref()?.clone(), id))
     }
 
     pub(super) fn selecting(&self) -> bool {
