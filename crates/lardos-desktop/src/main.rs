@@ -232,10 +232,24 @@ impl App {
             }
             Message::Edit(_) => {}
             Message::Send => {
-                if self.active.is_some()
-                    || self.input.trim().is_empty()
-                    || !self.session.confirm_chat()
-                {
+                if self.active.is_some() || self.input.trim().is_empty() {
+                    return Task::none();
+                }
+                // Explicit user action in the existing chat; no model output can
+                // select or replace the repository.
+                if let Some(path) = self.input.trim().strip_prefix("/repo ") {
+                    let path = path.trim().to_owned();
+                    let result = self.session.select_repository(std::path::Path::new(&path));
+                    self.input.clear();
+                    self.editor = text_editor::Content::new();
+                    self.messages.push(("You".into(), format!("/repo {path}")));
+                    self.messages.push(("LardOS".into(), match result {
+                        Ok(()) => "Repository selected for read-only foreground chat. Ollama server network isolation and server-side cancellation are not verified.".into(),
+                        Err(error) => error,
+                    }));
+                    return iced::widget::operation::snap_to_end("chat-history");
+                }
+                if !self.session.confirm_chat() {
                     return Task::none();
                 }
                 let Some(model) = self.selected.clone() else {
@@ -249,11 +263,19 @@ impl App {
                 self.messages.push(("You".into(), prompt.clone()));
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.active = Some(Arc::clone(&cancel));
+                let repository = self.session.repository_chat();
                 return Task::batch([
                     Task::perform(
                         async move {
-                            local_model::generate_cancellable(&model.0, &prompt, &cancel)
-                                .map_err(|error| error.to_string())
+                            if let Some((controller, id)) = repository {
+                                supervision::repository_chat(&controller, id, &prompt, &cancel, |context| {
+                                    local_model::generate_cancellable(&model.0, context, &cancel)
+                                        .map_err(|error| error.to_string())
+                                })
+                            } else {
+                                local_model::generate_cancellable(&model.0, &prompt, &cancel)
+                                    .map_err(|error| error.to_string())
+                            }
                         },
                         Message::Finished,
                     ),
