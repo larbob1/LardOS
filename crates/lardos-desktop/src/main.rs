@@ -623,7 +623,7 @@ impl App {
         } else {
             let can_send = self.session.chat_available()
                 && self.active.is_none()
-                && self.selected.is_some()
+                && (self.selected.is_some() || self.input.trim().starts_with("/repo "))
                 && !self.input.trim().is_empty();
             let input = text_editor(&self.editor)
                 .placeholder("Message LardOS…")
