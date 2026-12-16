@@ -8,6 +8,8 @@
 
 Owner direction 2026-12-16: the local model should be able to access the active project's repository to understand and help develop it. Implement access through the controller and a scoped working copy, with candidate changes subject to review and testing. This is a development requirement, not a claim that repository access or local inference is currently operational. Existing restrictions on unattended execution, installed software, protected branches and releases remain in effect.
 
+The owner also wants the local model to have its own browser for research. This capability remains unimplemented. The browser requires controller supervision, a separate profile and protection for credentials and spending. No live browser access is enabled by this record.
+
 ## Candidate and branch boundaries
 
 The owner authorized this supervised development pass on `dev`, including native desktop controls, disposable Git, recovery and isolated execution candidates. Only the owner may expand scope. No approval to run unattended, modify installed software, contact live cloud services, change host configuration or promote to another branch. The [previous status index](https://github.com/larbob1/LardOS/blob/d2514623d2a2314b6a96f5eb84ade029c9c57e02/STATUS.md) preserves earlier task reports, authorizations and historical test counts.
