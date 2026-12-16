@@ -557,3 +557,24 @@ fn scheduled_task_context_is_bound_to_the_started_job() {
     assert!(job.task_context.contains("Require current owner approval"));
     engine.stop().unwrap();
 }
+
+#[test]
+fn model_repository_requests_require_binding_and_stop_revokes_them() {
+    use crate::tool_proposal::ToolProposal;
+    let root = Temp::new();
+    fs::write(root.0.join("README.md"), "fixture contents").unwrap();
+    let engine = root.open();
+    let id = ready(&engine, Mode::Rehearsal);
+    let job = engine.begin(id).unwrap();
+    let request = ToolProposal::ReadFile { path: "README.md".into() };
+
+    assert!(engine.read_model_request(&job, &request).is_err());
+    engine.controller().app.authorize_fixture_repository(
+        MockRole::Owner, job.project, fs::File::open(&root.0).unwrap(),
+    ).unwrap();
+    assert_eq!(engine.read_model_request(&job, &request).unwrap(), "fixture contents");
+    let disallowed = ToolProposal::RunChecks { suite: crate::tool_proposal::CheckSuite::Tests };
+    assert!(engine.read_model_request(&job, &disallowed).is_err());
+    engine.stop().unwrap();
+    assert!(engine.read_model_request(&job, &request).is_err());
+}
