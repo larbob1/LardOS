@@ -315,6 +315,11 @@ impl ApplicationController {
         Ok(self.store.projects()?)
     }
 
+    pub fn projects_after(&self, actor: MockRole, after: i64) -> Result<Vec<Project>> {
+        Self::owner(actor)?;
+        Ok(self.store.projects_after(after)?)
+    }
+
     pub fn create_task(
         &mut self, actor: MockRole, project: i64, title: &str, acceptance: &str, priority: i64,
     ) -> Result<i64> {
@@ -332,6 +337,11 @@ impl ApplicationController {
     pub fn tasks(&self, actor: MockRole, project: i64) -> Result<Vec<Task>> {
         self.read_scope(actor, project)?;
         Ok(self.store.tasks(project)?)
+    }
+
+    pub fn tasks_after(&self, actor: MockRole, project: i64, after: i64) -> Result<Vec<Task>> {
+        self.read_scope(actor, project)?;
+        Ok(self.store.tasks_after(project, after)?)
     }
 
     pub fn remember(
