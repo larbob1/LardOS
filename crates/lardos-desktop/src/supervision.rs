@@ -180,7 +180,7 @@ impl Session {
             controller.bind_fixture_repository(id, path)?;
             return Ok(());
         }
-        if self.stage() != Stage::Idle {
+        if !matches!(self.stage(), Stage::Idle | Stage::Accepted | Stage::Rejected | Stage::Blocked) {
             return Err("Stop or finish the current job before selecting a repository.".into());
         }
         let controller = self.controller.as_ref().ok_or("Controller unavailable.")?.clone();
