@@ -326,3 +326,40 @@ fn build_preflight_binds_the_edit_and_never_shows_a_pass() {
     let saved = Supervisor::open_in(&root.0).unwrap().snapshot();
     assert_eq!(saved.detail, snap.detail);
 }
+
+#[test]
+fn foreground_chat_selects_reads_switches_and_stops_repository() {
+    use std::sync::atomic::AtomicBool;
+    let (root, mut app) = fixture_app();
+    std::fs::write(root.0.join("README.md"), "first repository").unwrap();
+    let second = root.0.join("other");
+    std::fs::create_dir(&second).unwrap();
+    std::fs::write(second.join("README.md"), "second repository").unwrap();
+
+    app.input = format!("/repo {}", root.0.display());
+    let _ = app.update(Message::Send);
+    let (controller, id) = app.session.repository_chat().expect("repository selected");
+    let mut calls = 0;
+    let result = repository_chat(&controller, id, "Read README", &AtomicBool::new(false), |prompt| {
+        calls += 1;
+        if calls == 1 {
+            Ok(r#"{"tool":"read_file","path":"README.md"}"#.into())
+        } else {
+            assert!(prompt.contains("first repository"));
+            Ok("Read complete".into())
+        }
+    }).unwrap();
+    assert_eq!(result, "Read complete");
+    assert_eq!(calls, 2);
+
+    app.input = format!("/repo {}", second.display());
+    let _ = app.update(Message::Send);
+    let request = lardos_controller::tool_proposal::ToolProposal::ReadFile {
+        path: "README.md".into(),
+    };
+    assert_eq!(controller.read_fixture_model_request(id, &request).unwrap(), "second repository");
+    assert!(controller.read_fixture_repository(id,
+        r#"{"tool":"read_file","path":"../README.md"}"#).is_err());
+    let _ = app.update(Message::Stop);
+    assert!(controller.read_fixture_model_request(id, &request).is_err());
+}
