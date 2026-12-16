@@ -1,6 +1,6 @@
 # LardOS development status
 
-**2026-12-16 · Supervised disposable fixtures only.** The desktop can take an owner-edited fixture source file, rehearsal or pasted proposal through a generated Git revision, arithmetic checks, inspection and a recorded decision. The local-model job stops at preflight. No production repository access, unattended execution, self-development, integration, release, update or installation is enabled.
+**2026-12-16 · Foreground repository chat candidate.** The desktop can select a user-supplied local directory for read-only foreground chat through the existing local Ollama connection. The path and model-request flow are candidate code awaiting validation on the real host. The supervised development job still stops at isolation preflight. Unattended execution, repository writes, self-development integration, release, update and installation are not enabled. Ollama network isolation and server-side cancellation are not verified.
 
 [Use the supervised desktop](docs/development/desktop-fixture.md) · [Exact-revision validation and blockers](docs/development/validation/desktop-fixture.md) · [Development authorization](docs/development/phase-1.md) · [Dependency policy](docs/development/dependency-policy.md) · [Mandatory security criteria](https://github.com/larbob1/LardOS/blob/b3adfbd7f1d299b759d25f5402f6604f1128d54c/security/acceptance-criteria.md)
 
@@ -15,6 +15,8 @@ The owner also wants the local model to have its own browser for research. This 
 Candidate development connects cancellable local-model text generation to the existing structured proposal parser and adds a bounded handler for read-file proposals against a controller-supplied directory handle. These helpers do not independently authorize or dispatch work, select an active project, provide isolation, or activate the desktop model path. Verify the exact revision and security boundaries before use.
 
 Repository-read fixture progress: the supervised controller can bind an owner-supplied fixture directory and route bounded, structured file-read and directory-listing requests over its private channel. A stand-in model exchange exercises that path. This does not yet connect the desktop project tile to a real repository, authenticate a real owner, or enable local inference beyond isolation preflight. Real-host acceptance remains open.
+
+The owner requested local-model access to the active repository and explicitly directed a foreground working connection. Candidate desktop chat accepts `/repo /absolute/canonical/path`, selects a user-owned directory through the fixture controller, and dispatches bounded file reads and listings. Only the user selects the directory. This is read-only and manual, uses synthetic controller roles and the existing Ollama service, and must not be represented as authenticated or isolated execution. Review confidential data exposure and validate cancellation and the model on the target host. The supervised self-development path is not activated.
 
 ## Candidate and branch boundaries
 
