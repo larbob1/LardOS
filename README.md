@@ -4,7 +4,7 @@ Phase 1 secure-core development has begun following explicit owner authorization
 
 [Agent instructions](AGENTS.md) · [Development status](STATUS.md) · [Phase 1 scope and validation](docs/development/phase-1.md) · [Frozen UI preview](ui-preview/LardOS-Dev0.0.01.html) · [UI checkpoint](ui-preview/CHECKPOINT.md)
 
-The workspace contains lardos-core and lardos-controller. On Linux, `cargo run --offline --locked -p lardos-controller -- --probe-private-status` starts the read-only controller, provisions a one-use launch credential over a dedicated inherited Unix socket, and verifies two status replies and a clean exit. The status service exposes a single read-only operation. Production caller identity, workload execution, and provider access remain pending. [Latest Phase 1 validation](docs/development/validation/phase-1-private-status.md) · [DEV-02 checkpoint](docs/development/dev-02-controller.md).
+The workspace contains lardos-core, lardos-controller and lardos-desktop. On Linux, `cargo run --offline --locked -p lardos-controller -- --probe-private-status` starts the read-only controller, provisions a one-use launch credential over a dedicated inherited Unix socket, and verifies two status replies and a clean exit. The status service exposes a single read-only operation. Production caller identity, workload execution, and provider access remain pending. [Latest Phase 1 validation](docs/development/validation/phase-1-private-status.md) · [DEV-02 checkpoint](docs/development/dev-02-controller.md).
 
 Planning baseline: [final specification](https://github.com/larbob1/LardOS/blob/b3adfbd7f1d299b759d25f5402f6604f1128d54c/architecture/final-planning-specification.md), [development backlog](https://github.com/larbob1/LardOS/blob/b3adfbd7f1d299b759d25f5402f6604f1128d54c/planning/development-backlog.md), [decisions](https://github.com/larbob1/LardOS/blob/b3adfbd7f1d299b759d25f5402f6604f1128d54c/planning/decision-log.md). Local research/ is a retained D01–D48 snapshot; do not synchronize it automatically. Preserve frozen HTML blob 994767a979f15888c5eaa1e187d5d9230eaf6c76.
 
@@ -22,6 +22,18 @@ Copy the name and full digest from the first command, then enter a prompt and pr
 This is a foreground CLI prototype. The server is trusted to run locally. The adapter limits prompt size, context and output tokens and applies a request deadline. These limits do not enforce operating-system resource isolation. Ctrl+C stops the client; server-side cancellation and cleanup are not independently verified. The frozen UI, durable Stop All integration and production security acceptance remain unfinished. Generated text has no execution authority.
 
 [Implementation and validation record](docs/development/validation/manual-local-model.md)
+
+## Native desktop development window
+
+With Rust 1.88 or newer and an existing local Ollama server, run
+
+```sh
+cargo run --locked -p lardos-desktop
+```
+
+The first build downloads the locked Rust dependencies if they are not cached. The native window opens the Workspace chat. Select an installed local model and send a message. Stop All blocks further requests until the application is restarted.
+
+This is a development window. Project storage, approvals, durable emergency stop and production security acceptance remain unfinished. Each chat message is independent. See [native desktop validation](docs/development/iced-desktop.md) for details and the explicit smoke test.
 
 ## Graphical local model prototype
 

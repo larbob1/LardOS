@@ -13,3 +13,7 @@ Owner approval 2026-12-15 ("Ok great let's do that, remember I don't have access
 ## Manual local inference authorization
 
 The owner requested continued development so a local model can run through the unfinished application. This authorizes a foreground, manually invoked local text inference prototype on dev using an already-installed model. It does not authorize downloads, cloud providers, autonomous execution, spending, host configuration changes, or frozen UI changes. Keep independent security acceptance open. Model output remains inert text.
+
+## Native desktop authorization
+
+The owner approved Iced for the native desktop GUI, subject to dependency and security review. Implement the Revision 7 layout on dev while preserving the frozen HTML blob. The reviewed Iced graph and remaining risks are recorded in docs/development/iced-desktop.md. This approval covers private development of the native window and local text chat. Production security acceptance, distribution, paid services, host changes and protected branch actions remain outside scope.
