@@ -417,7 +417,7 @@ impl ApplicationController {
         Ok(())
     }
 
-    /// Dispatch only a structured read-file proposal within the selected fixture.
+    /// Dispatch structured file-read and directory-listing proposals within the selected fixture.
     /// Stop, project switches and controller failure revoke the directory handle.
     pub fn read_fixture_repository(
         &self, actor: MockRole, project: i64, proposal: &str,
@@ -819,6 +819,11 @@ mod remediation_tests {
         assert_eq!(
             controller.read_fixture_repository(MockRole::Lead, project, request).unwrap(),
             "fixture"
+        );
+        let listing = r#"{"tool":"list_files","path":"."}"#;
+        assert_eq!(
+            controller.read_fixture_repository(MockRole::Lead, project, listing).unwrap(),
+            "README.md"
         );
         assert!(controller.read_fixture_repository(
             MockRole::Lead, project, r#"{"tool":"run_checks","suite":"tests"}"#,
