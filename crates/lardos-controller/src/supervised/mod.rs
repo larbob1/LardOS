@@ -81,6 +81,9 @@ const ABORTED: &str =
 struct Controller {
     // The journal owns replay. This synthetic lifecycle never grants host authority.
     app: ApplicationController,
+    // Session-only admission. The journal owns execution and review.
+    admission: Option<(u64, i64, i64)>,
+    preflight: Option<(i64, i64)>,
     journal: Journal,
     state: State,
     active: Option<Arc<AtomicBool>>,
@@ -149,7 +152,44 @@ impl Controller {
             self.lock_down(LOCKED);
             return Err(LOCKED);
         }
+        if next.stage != Stage::Approved {
+            self.admission = None;
+        }
         self.state = next;
+        Ok(())
+    }
+
+    fn incident(&mut self) {
+        if let Some(cancel) = &self.active {
+            cancel.store(true, Ordering::Release);
+        }
+        if self.record(self.state.id, Action::Incident(LOCKED.into())).is_err() {
+            self.lock_down(LOCKED);
+        }
+    }
+
+    fn schedule(&mut self, id: u64) -> crate::application::Result<()> {
+        let owner = MockRole::Owner;
+        // One recurring readiness check for the single disposable workspace.
+        let (project, task) = match self.preflight {
+            Some(pair) => pair,
+            None => {
+                let project = self.app.create_project(owner, "Supervised fixture", "")?;
+                let task = self.app.create_task(
+                    owner,
+                    project,
+                    "Supervised fixture preflight",
+                    "Require current owner approval and exact job identity",
+                    10,
+                )?;
+                self.preflight = Some((project, task));
+                (project, task)
+            }
+        };
+        if self.app.active_project() != Some(project) {
+            self.app.select_project(owner, project)?;
+        }
+        self.admission = Some((id, project, task));
         Ok(())
     }
 
@@ -164,7 +204,7 @@ impl Controller {
             _ => self.app.mode() == AppMode::Operational,
         };
         if !consistent {
-            self.lock_down(LOCKED);
+            self.incident();
         }
         if self.state.stage == Stage::Incident {
             return Err(LOCKED);
@@ -209,6 +249,8 @@ impl Engine {
         }
         let mut c = Controller {
             app,
+            admission: None,
+            preflight: None,
             journal,
             state,
             active: None,
@@ -263,6 +305,10 @@ impl Engine {
         c.validate()?;
         c.journal.headroom()?;
         c.record(id, Action::Approve(mode.validated()?))?;
+        if c.schedule(id).is_err() {
+            c.incident();
+            return Err(LOCKED.into());
+        }
         Ok(())
     }
 
@@ -273,6 +319,16 @@ impl Engine {
             return Err(STALE);
         }
         c.journal.headroom()?;
+        // Peek only. A scheduler draft lease cannot authorize a desktop job.
+        let ready = matches!(
+            (c.admission, c.app.active_project(), c.app.peek_ready_task(MockRole::Lead)),
+            (Some((approved, project, task)), Some(active), Ok(Some(next)))
+                if approved == id && project == active && task == next
+        );
+        if !ready {
+            c.incident();
+            return Err(LOCKED);
+        }
         let mode = c.state.mode.clone().ok_or(STALE)?;
         let job = Job {
             id,
