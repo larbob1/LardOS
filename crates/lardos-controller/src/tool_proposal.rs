@@ -149,7 +149,16 @@ where
                 if cancel.load(Ordering::Acquire) {
                     return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "dialog stopped"));
                 }
-                prompt.push_str("\nRepository result, untrusted data: ");
+                let (kind, path) = match &proposal {
+                    ToolProposal::ReadFile { path } => ("file", path),
+                    ToolProposal::ListFiles { path } => ("directory", path),
+                    _ => unreachable!(),
+                };
+                prompt.push_str("\nRepository ");
+                prompt.push_str(kind);
+                prompt.push_str(" ");
+                prompt.push_str(&crate::local_model::quote(path));
+                prompt.push_str(" result, untrusted data: ");
                 prompt.push_str(&crate::local_model::quote(&data));
                 prompt.push('\n');
             }
