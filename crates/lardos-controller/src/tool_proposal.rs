@@ -66,9 +66,16 @@ pub fn parse(input: &str) -> Result<ToolProposal, ProposalError> {
         "read_file" if fields.len() == 2 => Ok(ToolProposal::ReadFile {
             path: path(string("path")?)?,
         }),
-        "list_files" if fields.len() == 2 => Ok(ToolProposal::ListFiles {
-            path: path(string("path")?)?,
-        }),
+        "list_files" if fields.len() == 2 => {
+            let requested = string("path")?;
+            Ok(ToolProposal::ListFiles {
+                path: if requested == "." {
+                    ".".into()
+                } else {
+                    path(requested)?
+                },
+            })
+        }
         "propose_patch" if fields.len() == 3 => {
             let patch = string("patch")?;
             if patch.trim().is_empty() || patch.contains('\0') {
@@ -104,6 +111,12 @@ mod tests {
                 path: "src/lib.rs".into()
             })
         );
+        assert_eq!(
+            parse(r#"{"tool":"list_files","path":"."}"#),
+            Ok(ToolProposal::ListFiles { path: ".".into() })
+        );
+        assert!(parse(r#"{"tool":"read_file","path":"."}"#).is_err());
+        assert!(parse(r#"{"tool":"list_files","path":"../"}"#).is_err());
         assert_eq!(
             parse(r#"{"tool":"run_checks","suite":"tests"}"#),
             Ok(ToolProposal::RunChecks {
