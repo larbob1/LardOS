@@ -1089,11 +1089,17 @@ mod ready_preview_tests {
         assert_eq!(app.peek_ready_task(lead).unwrap(), Some(high));
         assert_eq!(app.peek_ready_task(lead).unwrap(), Some(high));
         assert_eq!(app.peek_ready_acceptance(lead).unwrap().as_deref(), Some("Acceptance"));
+        let prompt = app.prepare_fixture_prompt(lead).unwrap().unwrap();
+        assert!(prompt.contains("Title: \"High\""));
+        assert!(prompt.contains("Acceptance criteria: \"Acceptance\""));
+        assert!(app.prepare_fixture_prompt(owner).is_err());
         assert!(app.history(owner, project).unwrap().is_empty());
         let assignment = app.claim(lead, Worker::FixtureA).unwrap().unwrap();
         assert_eq!(assignment.task, high);
+        assert_eq!(app.prepare_fixture_prompt(lead).unwrap(), None);
         assert_eq!(app.peek_ready_task(lead).unwrap(), None);
         app.stop(owner, true).unwrap();
         assert!(app.peek_ready_task(lead).is_err());
+        assert!(app.prepare_fixture_prompt(lead).is_err());
     }
 }
