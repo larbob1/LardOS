@@ -1,0 +1,32 @@
+name: Development validation
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: development-validation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    if: github.ref == 'refs/heads/dev' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Environment
+        run: |
+          rustc --version
+          cargo --version
+          uname -a
+      - name: Workspace checks
+        run: cargo check --locked --workspace --all-targets
+      - name: Workspace tests
+        if: always()
+        run: cargo test --locked --workspace --no-fail-fast
+      - name: SQLite candidate tests
+        if: always()
+        run: cargo test --locked --manifest-path crates/lardos-controller/sqlite-candidate/Cargo.toml --no-fail-fast
