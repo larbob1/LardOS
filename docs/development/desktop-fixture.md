@@ -1,6 +1,14 @@
 # Supervised desktop fixture
 
-This is a Linux development exercise in a disposable build directory. It can check one narrow Rust patch against a real, generated Git history. It cannot open an existing project, launch a live coding model, merge the result or change the installed application.
+This Linux development app includes a supervised disposable Git fixture and a separate foreground, read-only repository chat candidate. It cannot merge changes or update the installed application.
+
+## Read-only repository chat candidate
+
+In the existing chat, send `/repo /absolute/canonical/path` with a user-owned directory. Then select an installed local model and ask it to inspect files. To select another directory, send the command again while no response is running. **Stop all** revokes the selection. The model can request bounded file reads and directory listings. It cannot execute commands or modify files through this path. The response lists the paths actually requested, or says that none were read.
+
+This foreground path uses the existing local Ollama server. The controller roles are synthetic and do not authenticate a human identity. Server network isolation and server-side cancellation are unverified. Repository contents are supplied to Ollama when the model requests them. Use only data you are comfortable providing to that local service. Client cancellation and Stop reject later controller requests, but they do not prove that Ollama has stopped processing.
+
+The selected directory must be absolute and canonical, without symlink components. Hidden paths, symlinks, hard-linked files, cross-device traversal, binary files and oversized responses are rejected. A selection expires after five minutes and can be made again. The development job and self-update path remain separate and disabled. Real-model and target-host validation remain open.
 
 ## Run a supervised check
 
