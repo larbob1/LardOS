@@ -54,3 +54,7 @@ path dependency. Its six additional registry packages match the active
 workspace lockfile checksums and its previously reviewed dependency graph.
 The candidate lockfile records the combined graph. The controller remains
 unchanged in its dependency selection.
+
+## Owner decision: development workspace integration (2026-12-16)
+
+The owner approved integration of the existing pinned rusqlite 0.44.0 dependency into the development workspace, raising the workspace minimum Rust version to 1.89, and connecting persistent scheduling to the desktop controller within the disposable fixture scope. This supersedes the earlier approval restriction for development integration only. Preserve exact dependency pins, generate the workspace lockfile using Cargo, and validate the resolved graph before promotion. Production storage, unattended execution, live providers, spending, UI changes, and release remain unauthorized. Implementation and validation are pending.
