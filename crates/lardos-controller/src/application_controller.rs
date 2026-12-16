@@ -19,6 +19,7 @@ use std::time::Instant;
 pub enum ControllerError {
     Store(StoreError),
     Gate(GateError),
+    RecoveryFailed { cause: Box<ControllerError>, recovery: StoreError },
     WrongRole,
     Inactive,
     WrongProject,
@@ -201,24 +202,25 @@ impl ApplicationController {
         Ok(())
     }
 
-    fn lock_down(&mut self) {
+    fn fail_closed(&mut self, cause: ControllerError) -> ControllerError {
         // Close authority before attempting fallible database cleanup.
         self.core.storage_failed();
         self.active = None;
         self.pending = None;
         self.pending_proposal = None;
-        // The instance remains locked even if the cleanup fails.
-        let _ = self.store.recover_session();
+        // Preserve both errors while keeping the instance permanently locked.
+        match self.store.recover_session() {
+            Ok(()) => cause,
+            Err(recovery) => ControllerError::RecoveryFailed { cause: Box::new(cause), recovery },
+        }
     }
 
     fn commit_latch(&mut self, next: StopRecord) -> Result<()> {
         if let Err(error) = self.store.commit_fixture_latch(self.acknowledged, next) {
-            self.lock_down();
-            return Err(error.into());
+            return Err(self.fail_closed(error.into()));
         }
         if let Err(error) = self.core.confirm_write(next) {
-            self.lock_down();
-            return Err(error.into());
+            return Err(self.fail_closed(error.into()));
         }
         self.acknowledged = next;
         Ok(())
@@ -253,8 +255,7 @@ impl ApplicationController {
         match result {
             Ok(next) => self.commit_latch(next),
             Err(error) => {
-                self.lock_down();
-                Err(error.into())
+                Err(self.fail_closed(error.into()))
             }
         }
     }
@@ -315,6 +316,7 @@ impl ApplicationController {
     pub fn select_project(&mut self, actor: MockRole, project: i64) -> Result<()> {
         Self::owner(actor)?;
         self.require_ready()?;
+        self.expire_admission(self.clock.elapsed().as_secs())?;
         if self.pending.is_some() {
             return Err(ControllerError::Busy);
         }
@@ -324,21 +326,18 @@ impl ApplicationController {
         let project_id = u64::try_from(project).map_err(|_| ControllerError::InvalidInput)?;
         if self.active.is_some() {
             if let Err(error) = self.core.revoke(actor) {
-                self.lock_down();
-                return Err(error.into());
+                return Err(self.fail_closed(error.into()));
             }
             self.active = None;
         }
         let lease = match self.core.activate(actor, project_id) {
             Ok(lease) => lease,
             Err(error) => {
-                self.lock_down();
-                return Err(error.into());
+                return Err(self.fail_closed(error.into()));
             }
         };
         if let Err(error) = self.store.select_project(project) {
-            self.lock_down();
-            return Err(error.into());
+            return Err(self.fail_closed(error.into()));
         }
         self.pending_proposal = None;
         self.active = Some((project, lease));
@@ -356,7 +355,7 @@ impl ApplicationController {
             return Err(ControllerError::InvalidInput);
         }
         let now = self.clock.elapsed().as_secs();
-        self.expire_proposals(now)?;
+        self.expire_admission(now)?;
         if self.pending_proposal.is_some() || self.pending.is_some() {
             return Err(ControllerError::Busy);
         }
@@ -365,14 +364,12 @@ impl ApplicationController {
         let session_id = match self.store.fixture_session_id() {
             Ok(session) => session,
             Err(error) => {
-                self.lock_down();
-                return Err(error.into());
+                return Err(self.fail_closed(error.into()));
             }
         };
         let pending = PendingProposal { id, project, proposal, expires_at, session_id };
         if let Err(error) = self.store.save_proposal(&pending) {
-            self.lock_down();
-            return Err(error.into());
+            return Err(self.fail_closed(error.into()));
         }
         self.next_proposal = id;
         self.pending_proposal = Some(pending.clone());
@@ -381,8 +378,7 @@ impl ApplicationController {
 
     fn expire_proposals(&mut self, now: u64) -> Result<()> {
         if let Err(error) = self.store.expire_proposals(now) {
-            self.lock_down();
-            return Err(error.into());
+            return Err(self.fail_closed(error.into()));
         }
         if self.pending_proposal.as_ref().is_some_and(|p| now >= p.expires_at) {
             self.pending_proposal = None;
@@ -405,12 +401,12 @@ impl ApplicationController {
         Ok(self.store.proposal_history(project, after)?)
     }
 
-    fn check_proposal(&mut self, proposal: &PendingProposal) -> Result<()> {
+    fn check_proposal(&mut self, proposal: &PendingProposal, now: u64) -> Result<()> {
         self.require_ready()?;
         if self.pending_proposal.as_ref() != Some(proposal) {
             return Err(ControllerError::StaleProposal);
         }
-        self.expire_proposals(self.clock.elapsed().as_secs())?;
+        self.expire_proposals(now)?;
         if self.pending_proposal.as_ref() != Some(proposal)
             || self.active_project() != Some(proposal.project)
         {
@@ -425,15 +421,15 @@ impl ApplicationController {
         &mut self, actor: MockRole, proposal: &PendingProposal,
     ) -> Result<i64> {
         Self::owner(actor)?;
-        self.check_proposal(proposal)?;
+        let now = self.clock.elapsed().as_secs();
+        self.check_proposal(proposal, now)?;
         if self.pending.is_some() {
             return Err(ControllerError::Busy);
         }
-        let task = match self.store.approve_proposal(proposal, self.clock.elapsed().as_secs()) {
+        let task = match self.store.approve_proposal(proposal, now) {
             Ok(task) => task,
             Err(error) => {
-                self.lock_down();
-                return Err(error.into());
+                return Err(self.fail_closed(error.into()));
             }
         };
         self.pending_proposal = None;
@@ -444,10 +440,9 @@ impl ApplicationController {
         &mut self, actor: MockRole, proposal: &PendingProposal,
     ) -> Result<()> {
         Self::owner(actor)?;
-        self.check_proposal(proposal)?;
+        self.check_proposal(proposal, self.clock.elapsed().as_secs())?;
         if let Err(error) = self.store.reject_proposal(proposal) {
-            self.lock_down();
-            return Err(error.into());
+            return Err(self.fail_closed(error.into()));
         }
         self.pending_proposal = None;
         Ok(())
@@ -458,24 +453,23 @@ impl ApplicationController {
     pub fn claim(&mut self, actor: MockRole, worker: Worker) -> Result<Option<Assignment>> {
         Self::lead(actor)?;
         self.require_ready()?;
+        let now = self.clock.elapsed().as_secs();
+        self.expire_admission(now)?;
         let (project, lease) = self.active.ok_or(ControllerError::WrongProject)?;
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.pending_proposal.is_some() {
             return Ok(None);
         }
         let (ready_project, ready_task) = match self.store.next_ready_task() {
             Ok(Some(task)) => task,
             Ok(None) => return Ok(None),
             Err(error) => {
-                self.lock_down();
-                return Err(error.into());
+                return Err(self.fail_closed(error.into()));
             }
         };
         if ready_project != project {
-            self.lock_down();
-            return Err(ControllerError::InconsistentState);
+            return Err(self.fail_closed(ControllerError::InconsistentState));
         }
         let id = self.next_request.checked_add(1).ok_or(ControllerError::InconsistentState)?;
-        let now = self.clock.elapsed().as_secs();
         let expires_at = now.checked_add(60).ok_or(ControllerError::InconsistentState)?;
         let request = MockRequest {
             id, lease, operation: MockOperation::Draft, candidate: None, expires_at,
@@ -485,12 +479,10 @@ impl ApplicationController {
         let assignment = match self.store.claim(worker) {
             Ok(Some(assignment)) if assignment.project == project && assignment.task == ready_task => assignment,
             Ok(_) => {
-                self.lock_down();
-                return Err(ControllerError::InconsistentState);
+                return Err(self.fail_closed(ControllerError::InconsistentState));
             }
             Err(error) => {
-                self.lock_down();
-                return Err(error.into());
+                return Err(self.fail_closed(error.into()));
             }
         };
         self.pending = Some(Pending {
@@ -499,18 +491,37 @@ impl ApplicationController {
         Ok(Some(assignment))
     }
 
+    /// Retire expired synthetic work before admitting another request. The core
+    /// consumes the exact expired request and the store parks its attempt.
+    fn expire_admission(&mut self, now: u64) -> Result<()> {
+        self.expire_proposals(now)?;
+        let Some(pending) = self.pending.as_ref() else { return Ok(()); };
+        let request = pending.request;
+        if now < request.expires_at {
+            return Ok(());
+        }
+        let assignment = pending.assignment.clone();
+        use lardos_core::{authorization::Denial, mock_workflow::WorkflowError};
+        match self.core.complete(MockRole::Lead, request, now) {
+            Err(GateError::Workflow(WorkflowError::Policy(Denial::Expired))) => {}
+            Err(error) => return Err(self.fail_closed(error.into())),
+            Ok(()) => return Err(self.fail_closed(ControllerError::InconsistentState)),
+        }
+        if let Err(error) = self.store.expire_assignment(&assignment) {
+            return Err(self.fail_closed(error.into()));
+        }
+        self.pending = None;
+        Ok(())
+    }
+
     fn check_pending(&mut self, assignment: &Assignment) -> Result<MockRequest> {
         self.require_ready()?;
-        let request = match &self.pending {
+        self.expire_admission(self.clock.elapsed().as_secs())?;
+        match &self.pending {
             Some(pending) if &pending.assignment == assignment
-                && self.active_project() == Some(assignment.project) => pending.request,
-            _ => return Err(ControllerError::StaleAssignment),
-        };
-        if self.clock.elapsed().as_secs() >= request.expires_at {
-            self.lock_down();
-            return Err(ControllerError::StaleAssignment);
+                && self.active_project() == Some(assignment.project) => Ok(pending.request),
+            _ => Err(ControllerError::StaleAssignment),
         }
-        Ok(request)
     }
 
     /// A manually supplied synthetic draft. Submission is not completion.
@@ -604,10 +615,14 @@ impl ApplicationController {
         &mut self, assignment: &Assignment, request: MockRequest, outcome: Outcome,
         note: &str, review: Option<(Worker, &str)>,
     ) -> Result<AttemptState> {
-        // Core admission, lease, readiness and expiry remain authoritative.
-        if let Err(error) = self.core.complete(MockRole::Lead, request, self.clock.elapsed().as_secs()) {
-            self.lock_down();
-            return Err(error.into());
+        // Use one clock reading for expiry handling and core completion.
+        let now = self.clock.elapsed().as_secs();
+        if now >= request.expires_at {
+            self.expire_admission(now)?;
+            return Err(ControllerError::StaleAssignment);
+        }
+        if let Err(error) = self.core.complete(MockRole::Lead, request, now) {
+            return Err(self.fail_closed(error.into()));
         }
         match self.store.record_result(assignment, outcome, note, review) {
             Ok(state) => {
@@ -615,9 +630,85 @@ impl ApplicationController {
                 Ok(state)
             }
             Err(error) => {
-                self.lock_down();
-                Err(error.into())
+                Err(self.fail_closed(error.into()))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod remediation_tests {
+    use super::*;
+
+    fn fixture() -> (ApplicationController, i64) {
+        let mut controller = ApplicationController::new_fixture().unwrap();
+        controller.restart_fixture(MockRole::Owner, true).unwrap();
+        let project = controller.create_project(MockRole::Owner, "Fixture", "").unwrap();
+        controller.select_project(MockRole::Owner, project).unwrap();
+        (controller, project)
+    }
+
+    fn proposal() -> TaskProposal {
+        TaskProposal {
+            title: "Synthetic task".into(),
+            acceptance: "Inspect fixture".into(),
+            priority: 10,
+        }
+    }
+
+    #[test]
+    fn expired_assignment_is_parked_and_other_work_can_be_claimed() {
+        let (mut controller, project) = fixture();
+        controller.create_task(MockRole::Owner, project, "First", "Check", 20).unwrap();
+        let second = controller.create_task(MockRole::Owner, project, "Second", "Check", 10).unwrap();
+        let first = controller.claim(MockRole::Lead, Worker::FixtureA).unwrap().unwrap();
+        let expiry = controller.pending.as_ref().unwrap().request.expires_at;
+        controller.expire_admission(expiry).unwrap();
+        assert!(matches!(controller.submit_draft(MockRole::Lead, &first, "Late"),
+            Err(ControllerError::StaleAssignment)));
+        let next = controller.claim(MockRole::Lead, Worker::FixtureB).unwrap().unwrap();
+        assert_eq!(next.task, second);
+        assert_eq!(controller.mode(), Mode::Operational);
+        assert!(controller.history(MockRole::Owner, project).unwrap()
+            .iter().any(|entry| entry.state == "interrupted"));
+    }
+
+    #[test]
+    fn expired_proposal_is_stale_without_lockdown() {
+        let (mut controller, project) = fixture();
+        let old = controller.propose_task(MockRole::Lead, project, proposal()).unwrap();
+        controller.expire_admission(old.expires_at).unwrap();
+        assert!(matches!(controller.approve_proposal(MockRole::Owner, &old),
+            Err(ControllerError::StaleProposal)));
+        assert_eq!(controller.mode(), Mode::Operational);
+        assert_eq!(controller.proposal_history(MockRole::Owner, project, 0).unwrap()[0].state, "expired");
+        controller.propose_task(MockRole::Lead, project, proposal()).unwrap();
+    }
+
+    #[test]
+    fn proposals_and_assignments_exclude_each_other() {
+        let (mut controller, project) = fixture();
+        controller.create_task(MockRole::Owner, project, "Ready", "Check", 10).unwrap();
+        let pending = controller.propose_task(MockRole::Lead, project, proposal()).unwrap();
+        assert!(controller.claim(MockRole::Lead, Worker::FixtureA).unwrap().is_none());
+        controller.reject_proposal(MockRole::Owner, &pending).unwrap();
+        controller.claim(MockRole::Lead, Worker::FixtureA).unwrap().unwrap();
+        assert!(matches!(controller.propose_task(MockRole::Lead, project, proposal()),
+            Err(ControllerError::Busy)));
+    }
+
+    #[test]
+    fn recovery_failure_preserves_cause_and_closes_authority() {
+        let (mut controller, _) = fixture();
+        controller.store.fail_recovery_for_test();
+        let error = controller.fail_closed(ControllerError::InconsistentState);
+        match error {
+            ControllerError::RecoveryFailed { cause, recovery: StoreError::Database(_) } =>
+                assert!(matches!(*cause, ControllerError::InconsistentState)),
+            other => panic!("unexpected error: {other:?}"),
+        }
+        assert_eq!(controller.mode(), Mode::SecurityLockdown);
+        assert!(matches!(controller.claim(MockRole::Lead, Worker::FixtureA),
+            Err(ControllerError::Inactive)));
     }
 }

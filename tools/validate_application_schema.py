@@ -124,10 +124,39 @@ def check_proposals():
     print('PASS: proposal history, rollback, expiry and selection/stop invalidation')
 
 
+def check_expired_assignment():
+    with closing(sqlite3.connect(':memory:')) as db:
+        migrate(db, 0, 6)
+        seed(db)
+        session = db.execute('SELECT session_id FROM scheduler_control').fetchone()[0]
+        generation = db.execute('SELECT generation FROM scheduler_control').fetchone()[0]
+        # Mirrors the exact-attempt update in ApplicationStore::expire_assignment.
+        sql = """UPDATE task_attempts SET state='interrupted',result='Assignment expired'
+                 WHERE id=? AND project_id=? AND task_id=? AND generation=?
+                 AND attempt_no=? AND worker=? AND state='running'
+                 AND EXISTS (SELECT 1 FROM scheduler_control c
+                     WHERE c.project_id=task_attempts.project_id AND c.mode='ready'
+                     AND c.generation=task_attempts.generation AND c.session_id=?)"""
+        with db:
+            require(db.execute(sql, (1, 1, 1, generation, 1, 'fixture-worker-a', bytes(16))).rowcount == 0,
+                    'foreign session changed an attempt')
+            require(db.execute(sql, (1, 1, 1, generation, 1, 'fixture-worker-a', session)).rowcount == 1,
+                    'exact expired attempt was not parked')
+            require(db.execute(sql, (1, 1, 1, generation, 1, 'fixture-worker-a', session)).rowcount == 0,
+                    'expired attempt changed twice')
+            db.execute("INSERT INTO tasks(project_id,id,title,acceptance,priority) VALUES (1,3,'Other','Check',10)")
+        require(db.execute("SELECT id FROM scheduler_ready ORDER BY priority DESC,id LIMIT 1").fetchone() == (3,),
+                'parked attempt obstructed other work')
+        require(state(db, 'task_attempts') == [('interrupted',)], 'attempt history lost')
+        integrity(db)
+    print('PASS: exact expired attempt parked, stale updates rejected, other work eligible')
+
+
 def main():
     check_upgrade()
     check_review()
     check_proposals()
+    check_expired_assignment()
     print('Schema validation passed; synthetic records only; no Rust or production acceptance claimed')
 
 

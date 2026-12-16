@@ -497,6 +497,24 @@ impl ApplicationStore {
         Ok(Some(Assignment { id, project, task, generation, attempt, worker, title, session_id }))
     }
 
+    /// Park only the exact running attempt. Expiry never retries or completes it.
+    pub(crate) fn expire_assignment(&mut self, assignment: &Assignment) -> Result<()> {
+        let changed = self.db.execute(
+            "UPDATE task_attempts SET state='interrupted',result='Assignment expired'
+             WHERE id=? AND project_id=? AND task_id=? AND generation=?
+             AND attempt_no=? AND worker=? AND state='running'
+             AND EXISTS (SELECT 1 FROM scheduler_control c
+                 WHERE c.project_id=task_attempts.project_id AND c.mode='ready'
+                 AND c.generation=task_attempts.generation AND c.session_id=?)",
+            params![assignment.id, assignment.project, assignment.task, assignment.generation,
+                assignment.attempt, assignment.worker.as_str(), assignment.session_id],
+        )?;
+        if changed != 1 {
+            return Err(StoreError::StaleAssignment);
+        }
+        Ok(())
+    }
+
     pub fn record_result(
         &mut self,
         assignment: &Assignment,
@@ -557,6 +575,14 @@ impl ApplicationStore {
         }
         tx.commit()?;
         Ok(state)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_recovery_for_test(&mut self) {
+        self.db.execute_batch(
+            "CREATE TRIGGER fixture_recovery_failure BEFORE UPDATE ON scheduler_control
+             BEGIN SELECT RAISE(ABORT, 'synthetic recovery failure'); END;"
+        ).unwrap();
     }
 
     /// Synthetic recovery transition only; there is no disk reopening here.
