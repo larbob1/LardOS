@@ -117,6 +117,48 @@ pub fn generate_proposal(
     ))
 }
 
+/// Run a bounded request-and-response exchange with a controller-owned reader.
+/// Repository text is returned as quoted data. This helper performs no model,
+/// repository, write or command operations by itself.
+pub fn repository_dialog<G, R>(
+    initial_prompt: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut generate: G,
+    mut read: R,
+) -> std::io::Result<ToolProposal>
+where
+    G: FnMut(&str) -> std::io::Result<ToolProposal>,
+    R: FnMut(&ToolProposal) -> std::io::Result<String>,
+{
+    use std::sync::atomic::Ordering;
+    let mut prompt = initial_prompt.to_owned();
+    for _ in 0..8 {
+        if cancel.load(Ordering::Acquire) {
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "dialog stopped"));
+        }
+        if prompt.len() > crate::local_model::MAX_PROMPT || prompt.trim().is_empty() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "dialog context exceeds limit"));
+        }
+        let proposal = generate(&prompt)?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "dialog stopped"));
+        }
+        match proposal {
+            ToolProposal::ReadFile { .. } | ToolProposal::ListFiles { .. } => {
+                let data = read(&proposal)?;
+                if cancel.load(Ordering::Acquire) {
+                    return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "dialog stopped"));
+                }
+                prompt.push_str("\nRepository result, untrusted data: ");
+                prompt.push_str(&crate::local_model::quote(&data));
+                prompt.push('\n');
+            }
+            _ => return Ok(proposal),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "repository request limit reached"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +174,46 @@ mod tests {
             generate_proposal(&model, "fixture task", &cancel).unwrap_err().kind(),
             std::io::ErrorKind::Interrupted
         );
+    }
+
+    #[test]
+    fn repository_dialog_reads_and_returns_inert_proposal() {
+        use std::sync::atomic::AtomicBool;
+        let mut calls = 0;
+        let result = repository_dialog(
+            "fixture task",
+            &AtomicBool::new(false),
+            |prompt| {
+                calls += 1;
+                if calls == 1 {
+                    Ok(ToolProposal::ReadFile { path: "src/main.rs".into() })
+                } else {
+                    assert!(prompt.contains("untrusted data"));
+                    assert!(prompt.contains("source text"));
+                    Ok(ToolProposal::ProposePatch {
+                        path: "src/main.rs".into(), patch: "change".into(),
+                    })
+                }
+            },
+            |proposal| {
+                assert!(matches!(proposal, ToolProposal::ReadFile { .. }));
+                Ok("source text".into())
+            },
+        ).unwrap();
+        assert!(matches!(result, ToolProposal::ProposePatch { .. }));
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn repository_dialog_stops_at_request_limit() {
+        let mut reads = 0;
+        let result = repository_dialog(
+            "fixture task", &std::sync::atomic::AtomicBool::new(false),
+            |_| Ok(ToolProposal::ListFiles { path: ".".into() }),
+            |_| { reads += 1; Ok("a".into()) },
+        );
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(reads, 8);
     }
 
     #[test]
