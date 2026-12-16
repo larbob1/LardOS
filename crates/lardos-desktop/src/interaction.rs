@@ -337,7 +337,7 @@ fn foreground_chat_selects_reads_switches_and_stops_repository() {
     std::fs::write(second.join("README.md"), "second repository").unwrap();
 
     app.input = format!("/repo {}", root.0.display());
-    let _ = app.update(Message::Send);
+    click(&mut app, "Send ↑");
     let (controller, id) = app.session.repository_chat().expect("repository selected");
     let mut calls = 0;
     let result = repository_chat(&controller, id, "Read README", &AtomicBool::new(false), |prompt| {
