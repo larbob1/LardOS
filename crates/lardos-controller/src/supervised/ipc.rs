@@ -347,13 +347,15 @@ impl Supervisor {
         let seq = conn.seq.checked_add(1).ok_or(BAD)?;
         conn.seq = seq;
         let stream = conn.stream.as_mut().ok_or(BAD)?;
-        let fields = send(stream, seq, &["read-fixture-repository", &id.to_string(), request])
-            .and_then(|_| receive(stream, seq, 16384, None))
-            .map_err(|_| BAD.to_owned())?;
-        match fields.as_slice() {
-            [status, data] if status == "ok" => Ok(data.clone()),
-            [status, reason] if status == "error" => Err(reason.clone()),
-            _ => Err(BAD.into()),
+        let frame = send(stream, seq, &["read-fixture-repository", &id.to_string(), request])
+            .and_then(|_| receive(stream, seq, 16384, None));
+        match frame.as_deref() {
+            Ok([status, data]) if status == "ok" => Ok(data.clone()),
+            Ok([status, reason]) if status == "error" => Err(reason.clone()),
+            _ => {
+                drop(conn.stream.take());
+                Err(BAD.into())
+            }
         }
     }
 
@@ -616,6 +618,25 @@ mod tests {
         assert!(client.read_fixture_repository(1, request).is_err());
         client.bind_fixture_repository(1, &root).unwrap();
         assert_eq!(client.read_fixture_repository(1, request).unwrap(), "fixture content");
+        let mut generated = 0;
+        let terminal = crate::tool_proposal::repository_dialog(
+            "inspect fixture", &std::sync::atomic::AtomicBool::new(false),
+            |prompt| {
+                generated += 1;
+                if generated == 1 {
+                    Ok(crate::tool_proposal::ToolProposal::ReadFile { path: "README.md".into() })
+                } else {
+                    assert!(prompt.contains("fixture content"));
+                    Ok(crate::tool_proposal::ToolProposal::ProposePatch {
+                        path: "README.md".into(), patch: "candidate".into(),
+                    })
+                }
+            },
+            |_| client.read_fixture_repository(1, request).map_err(std::io::Error::other),
+        ).unwrap();
+        assert!(matches!(terminal, crate::tool_proposal::ToolProposal::ProposePatch { .. }));
+        assert_eq!(generated, 2);
+
         assert!(client.read_fixture_repository(1,
             r#"{"tool":"read_file","path":"../outside"}"#).is_err());
         assert!(client.read_fixture_repository(2, request).is_err());
