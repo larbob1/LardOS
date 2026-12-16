@@ -117,7 +117,7 @@ pub fn list_files(root: &File, path: &str) -> io::Result<String> {
     Ok(result)
 }
 
-/// Resolve a single structured read request against the controller-selected root.
+/// Resolve one structured read or listing request against the selected root.
 /// The caller must validate the active project and authorization before calling.
 /// All other proposal kinds remain inert.
 pub fn read_proposal(root: &File, response: &str) -> io::Result<String> {
