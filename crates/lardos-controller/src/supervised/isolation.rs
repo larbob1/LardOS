@@ -537,7 +537,19 @@ mod tests {
         if std::env::var_os(CHILD).is_some() {
             use nix::fcntl::FdFlag;
             let file = fs::File::open("/dev/null").unwrap();
-            private_fds().unwrap();
+            if let Err(error) = private_fds() {
+                // Diagnostics only: do not relax the production descriptor guard.
+                for entry in fs::read_dir("/proc/self/fd").unwrap().flatten() {
+                    let name = entry.file_name();
+                    if let Ok(info) = fs::read_to_string(
+                        format!("/proc/self/fdinfo/{}", name.to_string_lossy()),
+                    ) {
+                        eprintln!("descriptor {}: {:?}", name.to_string_lossy(),
+                            info.lines().find(|line| line.starts_with("flags:")));
+                    }
+                }
+                panic!("initial descriptor check failed: {error}");
+            }
             fcntl(&file, FcntlArg::F_SETFD(FdFlag::empty())).unwrap();
             assert!(private_fds().is_err());
             return;
