@@ -500,6 +500,21 @@ impl ApplicationController {
 
     /// Authorize a single synthetic Draft operation before claiming its task.
     /// The returned assignment contains metadata only, never effect authority.
+    /// Read the next eligible fixture task without claiming it or granting authority.
+    pub fn peek_ready_task(&self, actor: MockRole) -> Result<Option<i64>> {
+        Self::lead(actor)?;
+        self.require_ready()?;
+        let (project, _) = self.active.ok_or(ControllerError::WrongProject)?;
+        if self.pending.is_some() || self.pending_proposal.is_some() {
+            return Ok(None);
+        }
+        match self.store.next_ready_task()? {
+            Some((ready_project, task)) if ready_project == project => Ok(Some(task)),
+            Some(_) => Err(ControllerError::InconsistentState),
+            None => Ok(None),
+        }
+    }
+
     pub fn claim(&mut self, actor: MockRole, worker: Worker) -> Result<Option<Assignment>> {
         Self::lead(actor)?;
         self.require_ready()?;
