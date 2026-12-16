@@ -13,3 +13,8 @@ nix = { version = "=0.32.0", default-features = false, features = ["fs", "net", 
 
 [lints]
 workspace = true
+
+# Same-executable parent/child protocol, without a libtest stdout stream.
+[[test]]
+name = "fixture_process"
+harness = false

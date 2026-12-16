@@ -453,6 +453,26 @@ fn manifest(
     if entries.len() > 32 {
         return Err(UNSAFE);
     }
+    let required: &[&str] = match parent {
+        "" => &[".git", "src"],
+        "src" => &["lib.rs"],
+        ".git" => &["HEAD", "config", "index", "objects", "refs"],
+        ".git/refs" => &["heads"],
+        ".git/refs/heads" => &["fixture"],
+        _ => &[],
+    };
+    if required
+        .iter()
+        .any(|name| !entries.iter().any(|entry| entry.file_name() == *name))
+    {
+        return Err(STALE);
+    }
+    if parent == ".git/objects" {
+        for commit in [BASE, REVISION] {
+            let object_dir = child_entry(dir, &commit[..2], true)?;
+            child_entry(&object_dir, &commit[2..], false)?;
+        }
+    }
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         active(cancel)?;
@@ -570,6 +590,16 @@ mod tests {
 
     fn propose(root: &Path, raw: &str, cancel: &AtomicBool) -> Result<Evidence> {
         super::propose(root, &private_root(root)?, raw, cancel)
+    }
+
+    #[test]
+    fn a_partial_tree_cannot_obtain_its_first_seal() {
+        let fixture = Fixture::new();
+        let directory = private_root(&fixture.0).unwrap();
+        assert!(seal(&directory, &RUN, true).is_err());
+        propose(&fixture.0, GOOD, &RUN).unwrap();
+        fs::remove_file(fixture.0.join(".git/index")).unwrap();
+        assert!(seal(&directory, &RUN, true).is_err());
     }
 
     #[test]

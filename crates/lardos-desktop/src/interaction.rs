@@ -71,7 +71,7 @@ fn click(app: &mut App, label: &str) {
     let message = pointer(app, label);
     // Resolve the same dispatch on this thread without an OS window, a
     // network request at startup, or a separate executor in the test.
-    if let Message::Job(action @ Action::Start(_)) = message {
+    if let Message::Job(action @ (Action::Start(_) | Action::Decide(_, _, true))) = message {
         let work = app.job_action(action).unwrap();
         let _ = app.update(work.run());
     } else {
@@ -204,4 +204,61 @@ fn closing_before_dispatch_revokes_approval_and_missing_controller_denies_work()
     assert!(locked.session.stopped());
     assert!(!locked.loading);
     assert!(locked.job_action(Action::Start(1)).is_none());
+}
+
+#[test]
+fn stop_revokes_queued_acceptance_after_review() {
+    let (_root, mut app) = fixture_app();
+    click(&mut app, "Open fixture");
+    click(&mut app, "Rehearse");
+    click(&mut app, "Start rehearsal");
+    click(&mut app, "Inspect patch");
+    let Message::Job(accept) = pointer(&app, "Accept") else {
+        panic!()
+    };
+    let verification = app.job_action(accept).unwrap();
+    click(&mut app, "■   Stop All");
+    let _ = app.update(verification.run());
+    assert_eq!(app.session.stage(), Stage::Stopped);
+    assert!(app.session.inspected.is_none());
+}
+
+#[test]
+fn stale_chat_view_cannot_send_after_controller_stop() {
+    let (_root, mut app) = fixture_app();
+    let model = LocalModel {
+        name: "synthetic:fixture".into(),
+        digest: "c".repeat(64),
+    };
+    let _ = app.update(Message::ModelsLoaded(Ok(vec![Choice(model)])));
+    app.input = "do not send".into();
+    app.session.controller.as_ref().unwrap().stop().unwrap();
+    let _ = app.update(Message::Send);
+    assert_eq!(app.session.stage(), Stage::Stopped);
+    assert!(app.active.is_none());
+    assert!(app.messages.is_empty());
+}
+
+#[test]
+fn malformed_import_remains_unapproved_and_never_enters_a_report() {
+    let (_root, mut app) = fixture_app();
+    click(&mut app, "Open fixture");
+    let raw = r#"{"tool":"run","command":"synthetic-private-token"}"#;
+    let _ = app.update(Message::Proposal(text_editor::Action::Edit(
+        text_editor::Edit::Paste(Arc::new(raw.into())),
+    )));
+    click(&mut app, "Approve JSON");
+    let s = app.session.snapshot.as_ref().unwrap();
+    assert_eq!(s.stage, Stage::Selected);
+    assert!(s.mode.is_none());
+    assert!(!s.detail.contains("synthetic-private-token"));
+    assert!(!app
+        .session
+        .error
+        .as_ref()
+        .unwrap()
+        .contains("synthetic-private-token"));
+    click(&mut app, "Decline");
+    assert_eq!(app.session.stage(), Stage::Rejected);
+    assert!(app.session.draft.text().is_empty());
 }

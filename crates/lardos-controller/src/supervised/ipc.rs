@@ -1,0 +1,599 @@
+//! Single inherited channel, no listening endpoint. The GUI may ask for
+//! fixture operations, never submit test results, approval evidence, roles,
+//! clocks, commands, paths, recovery records or integration requests.
+use super::{Engine, LocalModel, Mode, Snapshot, Stage, LOCKED};
+use crate::local_model::{quote, Json, Reader};
+use nix::{
+    fcntl::{fcntl, FcntlArg, OFlag},
+    unistd::{geteuid, getppid, pipe2},
+};
+use std::{
+    fs,
+    io::{self, Read, Write},
+    os::{
+        fd::{AsFd, AsRawFd},
+        unix::fs::{FileTypeExt, MetadataExt},
+    },
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+const TIMEOUT: Duration = Duration::from_secs(3);
+const PROTOCOL: &str = "fixture-v1";
+const BAD: &str = "Invalid or disconnected fixture controller channel. Work locked.";
+const SERVICE: &str = "--fixture-controller-v1";
+
+// Anonymous unidirectional pipes cannot address a host service. The UI
+// inherits no controller handle, and the child sees no GUI environment.
+struct Channel {
+    rx: fs::File,
+    tx: fs::File,
+}
+
+fn nonblocking(file: &fs::File, enabled: bool) -> io::Result<()> {
+    let flags = if enabled {
+        OFlag::O_NONBLOCK
+    } else {
+        OFlag::empty()
+    };
+    fcntl(file, FcntlArg::F_SETFL(flags))?;
+    Ok(())
+}
+
+fn pair() -> io::Result<(Channel, Channel)> {
+    let (a, b) = pipe2(OFlag::O_CLOEXEC)?;
+    let (c, d) = pipe2(OFlag::O_CLOEXEC)?;
+    let client = Channel {
+        rx: a.into(),
+        tx: d.into(),
+    };
+    let server = Channel {
+        rx: c.into(),
+        tx: b.into(),
+    };
+    Ok((client, server))
+}
+
+fn bounded(mut io_op: impl FnMut() -> io::Result<usize>, end: Instant) -> io::Result<usize> {
+    while Instant::now() < end {
+        match io_op() {
+            Ok(0) => return Err(io::Error::other(BAD)),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(2))
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::TimedOut, BAD))
+}
+
+fn send(stream: &mut Channel, seq: u64, fields: &[&str]) -> io::Result<()> {
+    let mut body = format!("[{},{}", quote(PROTOCOL), quote(&seq.to_string()));
+    for field in fields {
+        body.push(',');
+        body.push_str(&quote(field));
+    }
+    body.push(']');
+    if body.len() > 16384 {
+        return Err(io::Error::other(BAD));
+    }
+    let mut data = (body.len() as u32).to_be_bytes().to_vec();
+    data.extend_from_slice(body.as_bytes());
+    let end = Instant::now() + TIMEOUT;
+    nonblocking(&stream.tx, true)?;
+    let mut rest = &data[..];
+    while !rest.is_empty() {
+        let count = bounded(|| stream.tx.write(rest), end)?;
+        rest = &rest[count..];
+    }
+    Ok(())
+}
+
+fn receive(
+    stream: &mut Channel,
+    seq: u64,
+    max: usize,
+    first: Option<u8>,
+) -> io::Result<Vec<String>> {
+    let end = Instant::now() + TIMEOUT;
+    nonblocking(&stream.rx, true)?;
+    let mut take = |mut buf: &mut [u8]| -> io::Result<()> {
+        while !buf.is_empty() {
+            let n = bounded(|| stream.rx.read(buf), end)?;
+            buf = &mut buf[n..];
+        }
+        Ok(())
+    };
+    let mut len = [0; 4];
+    if let Some(byte) = first {
+        len[0] = byte;
+        take(&mut len[1..])?;
+    } else {
+        take(&mut len)?;
+    }
+    let n = u32::from_be_bytes(len) as usize;
+    if n == 0 || n > max {
+        return Err(io::Error::other(BAD));
+    }
+    let mut data = vec![0; n];
+    take(&mut data)?;
+    let Json::Array(values) = Reader::parse(&data)? else {
+        return Err(io::Error::other(BAD));
+    };
+    if values.len() < 3
+        || values.len() > 14
+        || values[0].string() != Some(PROTOCOL)
+        || values[1].string() != Some(&seq.to_string())
+    {
+        return Err(io::Error::other(BAD));
+    }
+    values
+        .into_iter()
+        .skip(2)
+        .map(|v| match v {
+            Json::String(s) => Ok(s),
+            _ => Err(io::Error::other(BAD)),
+        })
+        .collect()
+}
+
+fn send_report(
+    stream: &mut Channel,
+    seq: u64,
+    engine: &Engine,
+    error: Option<String>,
+) -> io::Result<()> {
+    let snap = engine.snapshot();
+    let (kind, data, digest) = match &snap.mode {
+        None => ("", "", ""),
+        Some(Mode::Rehearsal) => ("rehearse", "", ""),
+        Some(Mode::Imported(raw)) => ("import", raw.as_str(), ""),
+        Some(Mode::Local(m)) => ("local", m.name.as_str(), m.digest.as_str()),
+    };
+    send(
+        stream,
+        seq,
+        &[
+            error.as_deref().unwrap_or(""),
+            &snap.id.to_string(),
+            &format!("{:?}", snap.stage),
+            &snap.summary,
+            &snap.detail,
+            &snap.revision,
+            kind,
+            data,
+            digest,
+        ],
+    )
+}
+
+fn decode_report(fields: Vec<String>) -> Option<(Snapshot, String)> {
+    let [error, id, stage, summary, detail, revision, kind, data, digest]: [String; 9] =
+        fields.try_into().ok()?;
+    let stage = match stage.as_str() {
+        "Idle" => Stage::Idle,
+        "Selected" => Stage::Selected,
+        "Approved" => Stage::Approved,
+        "Running" => Stage::Running,
+        "Review" => Stage::Review,
+        "Verifying" => Stage::Verifying,
+        "Accepted" => Stage::Accepted,
+        "Rejected" => Stage::Rejected,
+        "Blocked" => Stage::Blocked,
+        "Stopped" => Stage::Stopped,
+        "Incident" => Stage::Incident,
+        _ => return None,
+    };
+    let mode = match kind.as_str() {
+        "" if data.is_empty() && digest.is_empty() => None,
+        "rehearse" if data.is_empty() && digest.is_empty() => Some(Mode::Rehearsal),
+        "import" if digest.is_empty() => Some(Mode::Imported(data).validated().ok()?),
+        "local" => Some(
+            Mode::Local(LocalModel { name: data, digest })
+                .validated()
+                .ok()?,
+        ),
+        _ => return None,
+    };
+    Some((
+        Snapshot {
+            id: id.parse().ok()?,
+            stage,
+            summary,
+            detail,
+            revision,
+            mode,
+        },
+        error,
+    ))
+}
+
+struct Connection {
+    stream: Option<Channel>,
+    seq: u64,
+    child: Option<Child>,
+    fixture_thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        drop(self.stream.take());
+        if let Some(worker) = self.fixture_thread.take() {
+            let _ = worker.join();
+        }
+        if let Some(child) = &mut self.child {
+            let deadline = Instant::now() + TIMEOUT;
+            while Instant::now() < deadline {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            // Interrupted running or draining state will latch on recovery.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Supervisor(Arc<Mutex<Connection>>);
+
+impl Supervisor {
+    pub fn open() -> Result<Self, String> {
+        let mut cmd = Command::new("/proc/self/exe");
+        cmd.env_clear().arg(SERVICE);
+        Self::launch(cmd)
+    }
+
+    fn launch(mut cmd: Command) -> Result<Self, String> {
+        let (stream, server) = pair().map_err(|_| BAD)?;
+        let child = cmd
+            .arg(stream.tx.as_raw_fd().to_string())
+            .arg(stream.rx.as_raw_fd().to_string())
+            .stdin(Stdio::from(server.rx))
+            .stdout(Stdio::from(server.tx))
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| BAD)?;
+        Self::connect(Connection {
+            stream: Some(stream),
+            seq: 0,
+            child: Some(child),
+            fixture_thread: None,
+        })
+    }
+
+    /// Headless fixture harness. Uses the same bounded protocol with an
+    /// in-process service and no externally supplied executable.
+    pub fn open_in(parent: &Path) -> Result<Self, String> {
+        let engine = Engine::open_in(parent)?;
+        let (stream, server) = pair().map_err(|_| BAD)?;
+        let worker = thread::Builder::new()
+            .spawn(move || {
+                let _ = serve(server, engine, None);
+            })
+            .map_err(|_| BAD)?;
+        Self::connect(Connection {
+            stream: Some(stream),
+            seq: 0,
+            child: None,
+            fixture_thread: Some(worker),
+        })
+    }
+
+    fn connect(conn: Connection) -> Result<Self, String> {
+        let client = Self(Arc::new(Mutex::new(conn)));
+        client.request(&["status"])?;
+        Ok(client)
+    }
+
+    fn request(&self, args: &[&str]) -> Result<Snapshot, String> {
+        let mut conn = self.0.lock().map_err(|_| BAD)?;
+        let seq = conn.seq.checked_add(1).ok_or(BAD)?;
+        conn.seq = seq;
+        let stream = conn.stream.as_mut().ok_or(BAD)?;
+        let frame = send(stream, seq, args)
+            .and_then(|_| receive(stream, seq, 16384, None))
+            .ok()
+            .and_then(decode_report);
+        match frame {
+            Some((snap, reason)) if reason.is_empty() => Ok(snap),
+            Some((_, reason)) => Err(reason),
+            None => {
+                drop(conn.stream.take());
+                Err(BAD.into())
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.request(&["status"]).unwrap_or_else(|error| Snapshot {
+            stage: Stage::Incident,
+            id: 0,
+            mode: None,
+            summary: "Controller locked".into(),
+            detail: error,
+            revision: String::new(),
+        })
+    }
+    pub fn select(&self) -> Result<(), String> {
+        self.request(&["select"]).map(drop)
+    }
+    pub fn approve(&self, id: u64, mode: Mode) -> Result<(), String> {
+        let id = id.to_string();
+        let reply = match mode.validated()? {
+            Mode::Rehearsal => self.request(&["rehearse", &id]),
+            Mode::Imported(raw) => self.request(&["import", &id, &raw]),
+            Mode::Local(model) => self.request(&["local", &id, &model.name, &model.digest]),
+        };
+        reply.map(drop)
+    }
+    pub fn start(&self, id: u64) -> Result<(), String> {
+        let reply = self.request(&["start", &id.to_string()])?;
+        self.await_stage(id, reply, Stage::Running, Stage::Review)
+    }
+    fn await_stage(
+        &self,
+        id: u64,
+        mut reply: Snapshot,
+        busy: Stage,
+        expected: Stage,
+    ) -> Result<(), String> {
+        let end = Instant::now() + Duration::from_secs(super::state::APPROVAL_SECONDS);
+        while reply.id == id && reply.stage == busy {
+            if Instant::now() >= end {
+                self.stop()?;
+                return Err("Fixture deadline exceeded.".into());
+            }
+            // Release the channel between polls so Stop does not queue behind a job.
+            thread::sleep(Duration::from_millis(30));
+            reply = self.request(&["status"])?;
+        }
+        if reply.id == id && reply.stage == expected {
+            Ok(())
+        } else {
+            Err(reply.summary)
+        }
+    }
+    pub fn decide(&self, id: u64, revision: &str, accept: bool) -> Result<(), String> {
+        let reply = self.request(&[
+            if accept { "accept" } else { "reject" },
+            &id.to_string(),
+            revision,
+        ])?;
+        if !accept {
+            return Ok(());
+        }
+        self.await_stage(id, reply, Stage::Verifying, Stage::Accepted)
+    }
+    pub fn stop(&self) -> Result<(), String> {
+        self.request(&["stop"]).map(drop)
+    }
+    pub fn reset(&self, id: u64) -> Result<(), String> {
+        self.request(&["reset", &id.to_string()]).map(drop)
+    }
+}
+
+fn dispatch(
+    engine: &Engine,
+    fields: &[String],
+    worker: &mut Option<JoinHandle<()>>,
+) -> Result<(), String> {
+    let args: Vec<_> = fields.iter().map(String::as_str).collect();
+    let id = || args.get(1).and_then(|s| s.parse().ok()).ok_or(BAD);
+    match *args.as_slice() {
+        ["status"] => Ok(()),
+        ["select"] => engine.select(),
+        ["rehearse", _] => engine.approve(id()?, Mode::Rehearsal),
+        ["import", _, raw] => engine.approve(id()?, Mode::Imported(raw.into())),
+        ["local", _, name, digest] => engine.approve(
+            id()?,
+            Mode::Local(LocalModel {
+                name: name.into(),
+                digest: digest.into(),
+            }),
+        ),
+        ["reject", _, revision] => engine.reject(id()?, revision),
+        ["accept", _, revision] if worker.is_none() => {
+            let check = engine.begin_accept(id()?, revision)?;
+            let controller = engine.clone();
+            *worker = Some(
+                thread::Builder::new()
+                    .spawn(move || {
+                        let _ = controller.verify_accept(&check);
+                    })
+                    .map_err(|_| {
+                        engine.no_worker();
+                        LOCKED
+                    })?,
+            );
+            Ok(())
+        }
+        ["stop"] => engine.stop(),
+        ["reset", _] => engine.reset(id()?),
+        ["start", _] if worker.is_none() => {
+            let job = engine.begin(id()?)?;
+            let controller = engine.clone();
+            let thread = thread::Builder::new()
+                .spawn(move || {
+                    let result = job.run(&controller);
+                    let _ = controller.finish(&job, result);
+                })
+                .map_err(|_| {
+                    engine.no_worker();
+                    LOCKED
+                })?;
+            *worker = Some(thread);
+            Ok(())
+        }
+        _ => Err("Unknown, stale or unauthorized controller operation.".into()),
+    }
+}
+
+fn serve(mut stream: Channel, engine: Engine, parent: Option<i32>) -> io::Result<()> {
+    let mut worker: Option<JoinHandle<()>> = None;
+    let result = (|| {
+        for seq in 1..=u64::MAX {
+            // Idle UI sessions may be long. A partial frame always has a deadline.
+            nonblocking(&stream.rx, false)?;
+            let mut header = [0; 1];
+            if stream.rx.read(&mut header)? == 0 {
+                break;
+            }
+            let fields = receive(&mut stream, seq, 4096, Some(header[0]))?;
+            if parent.is_some_and(|pid| getppid().as_raw() != pid) {
+                return Err(io::Error::other(BAD));
+            }
+            if worker.as_ref().is_some_and(JoinHandle::is_finished) {
+                worker
+                    .take()
+                    .unwrap()
+                    .join()
+                    .map_err(|_| io::Error::other(LOCKED))?;
+            }
+            let error = dispatch(&engine, &fields, &mut worker).err();
+            send_report(&mut stream, seq, &engine, error)?;
+        }
+        Ok(())
+    })();
+    if matches!(
+        engine.snapshot().stage,
+        Stage::Approved | Stage::Running | Stage::Verifying
+    ) {
+        let _ = engine.stop();
+    }
+    if let Some(thread) = worker {
+        let _ = thread.join();
+    }
+    result
+}
+
+fn service(parent_dir: &Path, fds: [u32; 2]) -> io::Result<()> {
+    let stream = Channel {
+        rx: io::stdin().as_fd().try_clone_to_owned()?.into(),
+        tx: io::stdout().as_fd().try_clone_to_owned()?.into(),
+    };
+    let parent = getppid().as_raw();
+    let this = fs::metadata("/proc/self/exe")?;
+    let launcher = fs::metadata(format!("/proc/{parent}/exe"))?;
+    if parent <= 1
+        || this.dev() != launcher.dev()
+        || this.ino() != launcher.ino()
+        || stream.rx.metadata()?.ino() == stream.tx.metadata()?.ino()
+    {
+        return Err(io::Error::other(BAD));
+    }
+    for (end, fd) in [&stream.rx, &stream.tx].into_iter().zip(fds) {
+        let local = end.metadata()?;
+        let remote = fs::metadata(format!("/proc/{parent}/fd/{fd}"))?;
+        let name = fs::read_link(format!("/proc/self/fd/{}", end.as_raw_fd()))?;
+        if !local.file_type().is_fifo()
+            || local.uid() != geteuid().as_raw()
+            || name.to_str() != Some(&format!("pipe:[{}]", local.ino()))
+            || local.dev() != remote.dev()
+            || local.ino() != remote.ino()
+        {
+            return Err(io::Error::other(BAD));
+        }
+    }
+    let engine = Engine::open_in(parent_dir).map_err(io::Error::other)?;
+    serve(stream, engine, Some(parent))
+}
+
+/// Called before any window, model listing or graphical resources are opened.
+pub fn handle_service_request() {
+    let mut args = std::env::args_os().skip(1);
+    if !args.next().is_some_and(|arg| arg == SERVICE) {
+        return;
+    }
+    let result = (|| {
+        let mut number = || {
+            args.next()
+                .and_then(|v| v.to_str()?.parse::<u32>().ok())
+                .ok_or_else(|| io::Error::other(BAD))
+        };
+        let fds = [number()?, number()?];
+        if args.next().is_some() {
+            return Err(io::Error::other(BAD));
+        }
+        let exe = std::env::current_exe()?;
+        service(exe.parent().ok_or_else(|| io::Error::other(BAD))?, fds)
+    })();
+    std::process::exit(if result.is_ok() { 0 } else { 1 });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::DirBuilderExt;
+
+    #[test]
+    fn malformed_frames_and_response_replay_fail_closed() {
+        for body in [
+            r#"["fixture-v2","1","select"]"#,
+            r#"["fixture-v1","2","select"]"#,
+            r#"["fixture-v1","1","stop",true]"#,
+            r#"["fixture-v1","1"]"#,
+            r#"["fixture-v1","1","select"] trailing"#,
+        ] {
+            let (mut client, mut server) = pair().unwrap();
+            client
+                .tx
+                .write_all(&(body.len() as u32).to_be_bytes())
+                .unwrap();
+            client.tx.write_all(body.as_bytes()).unwrap();
+            assert!(receive(&mut server, 1, 4096, None).is_err());
+        }
+        let (mut client, mut server) = pair().unwrap();
+        send(&mut client, 1, &["status"]).unwrap();
+        assert_eq!(receive(&mut server, 1, 4096, None).unwrap(), ["status"]);
+        send(&mut client, 1, &["select"]).unwrap();
+        assert!(receive(&mut server, 2, 4096, None).is_err());
+        client.tx.write_all(&4097u32.to_be_bytes()).unwrap();
+        assert!(receive(&mut server, 3, 4096, None).is_err());
+    }
+
+    #[test]
+    fn private_channel_never_accepts_evidence_roles_or_arbitrary_effects() {
+        let path = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(format!("fixture-authority-test-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let client = Supervisor::open_in(&path).unwrap();
+        client.select().unwrap();
+        for request in [
+            &["tested", "1", "passed"][..],
+            &["review", "1", "approved"],
+            &["import", "1", r#"{"tool":"run_checks","suite":"tests"}"#],
+            &["rehearse", "1", "owner"],
+            &["approve", "1", "fixtures/elsewhere"],
+            &["local", "1", "fixture:cloud", "invalid"],
+            &["accept", "1", ""],
+            &["start", "1"],
+            &["merge", "1", "dev"],
+            &["release", "1"],
+            &["activate", "1"],
+        ] {
+            assert!(client.request(request).is_err());
+            assert_eq!(client.snapshot().stage, Stage::Selected);
+        }
+        client.approve(1, Mode::Rehearsal).unwrap();
+        // Close while a job is in flight. There is no GUI callback to finish it.
+        let started = client.request(&["start", "1"]).unwrap();
+        assert_eq!(started.stage, Stage::Running);
+        drop(client);
+        let reopened = Engine::open_in(&path).unwrap();
+        assert_eq!(reopened.snapshot().stage, Stage::Stopped);
+        assert!(reopened.snapshot().revision.is_empty());
+        assert!(reopened.select().is_err());
+        drop(reopened);
+        fs::remove_dir_all(path).unwrap();
+    }
+}

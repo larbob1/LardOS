@@ -62,6 +62,15 @@ impl Session {
             )
     }
 
+    pub(super) fn confirm_chat(&mut self) -> bool {
+        if self.shown || !self.chat_available() {
+            return false;
+        }
+        self.snapshot = self.controller.as_ref().map(Supervisor::snapshot);
+        self.shown = !self.chat_available();
+        !self.shown
+    }
+
     pub(super) fn selecting(&self) -> bool {
         self.pending.is_none() && self.stage() == Stage::Selected
     }
@@ -70,7 +79,7 @@ impl Session {
         self.snapshot = self.controller.as_ref().map(Supervisor::snapshot);
         self.error = result.err();
         self.inspected = None;
-        self.shown = self.stage() != Stage::Idle;
+        self.shown = self.stage() != Stage::Idle || self.error.is_some();
         if !self.selecting() {
             self.draft = text_editor::Content::new();
         }
@@ -135,7 +144,14 @@ impl Session {
         let done = |yes| if yes { "Done" } else { "—" };
         [
             ("Task", done(selected)),
-            ("Approval", done(approved)),
+            (
+                "Approval",
+                if self.stopped() && approved {
+                    "Revoked"
+                } else {
+                    done(approved)
+                },
+            ),
             ("Patch", done(tested)),
             ("Checks", done(tested)),
             (
@@ -172,11 +188,18 @@ impl Drop for Session {
     }
 }
 
-pub(super) struct Dispatch(Supervisor, u64);
+pub(super) enum Dispatch {
+    Start(Supervisor, u64),
+    Accept(Supervisor, u64, String),
+}
 
 impl Dispatch {
     pub(super) fn run(self) -> Message {
-        Message::Job(Action::Returned(self.1, self.0.start(self.1)))
+        let (id, result) = match self {
+            Self::Start(controller, id) => (id, controller.start(id)),
+            Self::Accept(controller, id, sha) => (id, controller.decide(id, &sha, true)),
+        };
+        Message::Job(Action::Returned(id, result))
     }
 }
 
@@ -232,7 +255,7 @@ impl App {
                 if state.shown && snapshot.stage == Stage::Approved && snapshot.id == id =>
             {
                 state.pending = Some(id);
-                return Some(Dispatch(controller.clone(), id));
+                return Some(Dispatch::Start(controller.clone(), id));
             }
             Action::Inspect(id, revision)
                 if state.shown
@@ -251,7 +274,12 @@ impl App {
                 if (accept || snapshot.stage == Stage::Review) && !inspected {
                     return None;
                 }
-                controller.decide(id, &revision, accept)
+                if accept {
+                    // Verification rereads Git objects. Keep Stop All responsive.
+                    state.pending = Some(id);
+                    return Some(Dispatch::Accept(controller.clone(), id, revision));
+                }
+                controller.decide(id, &revision, false)
             }
             Action::Reset(id) if snapshot.stage == Stage::Stopped && snapshot.id == id => {
                 controller.reset(id)
@@ -327,7 +355,7 @@ impl App {
                     action("Inspect patch", Action::Inspect(id, s.revision.clone())).into()
                 }
             }
-            Stage::Accepted | Stage::Rejected | Stage::Blocked => {
+            Stage::Idle | Stage::Accepted | Stage::Rejected | Stage::Blocked => {
                 action("New task", Action::New(id)).into()
             }
             Stage::Stopped => action("Acknowledge stop", Action::Reset(id)).into(),
@@ -339,7 +367,7 @@ impl App {
         let s = self.session.snapshot.as_ref()?;
         let draft = self.session.draft.text();
         (self.session.selecting() && !draft.trim().is_empty())
-            .then(|| Message::Job(Action::Approve(s.id, Mode::Imported(draft))))
+            .then_some(Message::Job(Action::Approve(s.id, Mode::Imported(draft))))
     }
 
     pub(super) fn report(&self) -> Element<'_, Message> {
@@ -357,6 +385,23 @@ impl App {
             history = history.push(block(error.clone()));
         }
         if let Some(s) = &state.snapshot {
+            // Keep the full report verbatim. Show the changed lines first
+            // when the owner opens a review, including at minimum size.
+            if s.stage == Stage::Review && state.inspected.is_some() {
+                for line in s
+                    .detail
+                    .lines()
+                    .filter(|l| l.starts_with("-pub ") || l.starts_with("+pub "))
+                {
+                    let shade = if line.starts_with('+') {
+                        color(128, 214, 156)
+                    } else {
+                        color(242, 145, 145)
+                    };
+                    history = history.push(block(line.into()).font(Font::MONOSPACE).color(shade));
+                }
+                history = history.push(block(format!("Tested revision\n{}\nAccept records a fixture decision only. Integration remains disabled.", s.revision))).push(rule());
+            }
             history = history.push(block(s.detail.clone()));
             if s.stage == Stage::Selected {
                 history = history.push(block(match &self.selected {
@@ -364,15 +409,15 @@ impl App {
                     None => "No installed model selected. Rehearse or paste a proposal for offline checks.".into(),
                 }));
             }
-            if s.stage == Stage::Review {
-                history = history.push(block(format!("Tested revision\n{}\nAccept records a fixture decision only. Integration remains disabled.", s.revision)));
-            }
         }
         container(
-            scrollable(history)
-                .id("fixture-report")
-                .width(Fill)
-                .height(Fill),
+            scrollable(history.padding(Padding {
+                right: 16.,
+                ..Padding::ZERO
+            }))
+            .id("fixture-report")
+            .width(Fill)
+            .height(Fill),
         )
         .padding(self.panel_padding())
         .height(Fill)

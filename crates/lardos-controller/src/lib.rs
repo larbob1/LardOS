@@ -1,13 +1,13 @@
-//! In-process controller composition for the inert development build.
-//! No production service, process supervision or authorization.
+//! Linux development controller and disposable supervised fixture service.
+//! No production authorization or unattended execution.
 #![forbid(unsafe_code)]
 
 pub mod development_loop;
-#[cfg(target_os = "linux")]
-pub mod supervised;
 pub mod local_model;
 #[cfg(target_os = "linux")]
 pub mod local_ui;
+#[cfg(target_os = "linux")]
+pub mod supervised;
 pub mod tool_proposal;
 
 #[cfg(target_os = "linux")]

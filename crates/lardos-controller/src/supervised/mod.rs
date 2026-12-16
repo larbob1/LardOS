@@ -1,8 +1,11 @@
 //! Owner-driven, single-project fixture. No integration or activation API.
 //! Only the controller may move the journal between states. A desktop click
 //! records a fixture decision, never authenticated production approval.
+mod ipc;
+pub use ipc::{handle_service_request, Supervisor};
 mod isolation;
 mod journal;
+pub mod providers;
 mod repository;
 mod state;
 
@@ -47,6 +50,7 @@ pub enum Stage {
     Approved,
     Running,
     Review,
+    Verifying,
     Accepted,
     Rejected,
     Blocked,
@@ -84,6 +88,20 @@ fn now() -> Result<u64, &'static str> {
 }
 
 impl Controller {
+    fn retire(&mut self, id: u64, cancel: &Arc<AtomicBool>) -> Result<(), &'static str> {
+        if !self.active.as_ref().is_some_and(|f| Arc::ptr_eq(f, cancel)) {
+            return Err(STALE);
+        }
+        self.active = None;
+        if cancel.load(Ordering::Acquire) {
+            if self.state.stage == Stage::Stopped && self.state.draining {
+                self.record(id, Action::Drained)?;
+            }
+            return Err(STALE);
+        }
+        Ok(())
+    }
+
     fn lock_down(&mut self, reason: &'static str) {
         if let Some(flag) = &self.active {
             flag.store(true, Ordering::Release);
@@ -141,15 +159,9 @@ impl Controller {
 }
 
 #[derive(Clone)]
-pub struct Supervisor(Arc<Mutex<Controller>>);
+struct Engine(Arc<Mutex<Controller>>);
 
-impl Supervisor {
-    /// Portable, private development data beside this build. No fallback path.
-    pub fn open() -> Result<Self, String> {
-        let exe = std::env::current_exe().map_err(|_| LOCKED)?;
-        Self::open_in(exe.parent().ok_or(LOCKED)?)
-    }
-
+impl Engine {
     /// Only the parent of a new fixed-name synthetic store can be selected.
     /// There is no API to import a repository or select an arbitrary file.
     pub fn open_in(parent: &Path) -> Result<Self, String> {
@@ -162,7 +174,7 @@ impl Supervisor {
         let id = c.state.id;
         match c.state.stage {
             Stage::Stopped if c.state.draining => c.record(id, Action::Incident(ABORTED.into()))?,
-            Stage::Running => c.record(id, Action::Incident(ABORTED.into()))?,
+            Stage::Running | Stage::Verifying => c.record(id, Action::Incident(ABORTED.into()))?,
             Stage::Approved => c.record(
                 id,
                 Action::Block("Previous session ended. Approve a fresh task.".into()),
@@ -231,8 +243,7 @@ impl Supervisor {
         Ok(job)
     }
 
-    /// Blocking by design. GUI dispatches on its worker and independently
-    /// polls authoritative state. No lock is held across inference or tests.
+    #[cfg(test)]
     pub fn start(&self, id: u64) -> Result<(), String> {
         let job = self.begin(id)?;
         let result = job.run(self);
@@ -245,20 +256,7 @@ impl Supervisor {
         result: Result<repository::Evidence, &'static str>,
     ) -> Result<(), &'static str> {
         let mut c = self.controller();
-        if !c
-            .active
-            .as_ref()
-            .is_some_and(|f| Arc::ptr_eq(f, &job.cancel))
-        {
-            return Err(STALE);
-        }
-        c.active = None;
-        if job.cancel.load(Ordering::Acquire) {
-            if c.state.stage == Stage::Stopped && c.state.draining {
-                c.record(job.id, Action::Drained)?;
-            }
-            return Err(STALE);
-        }
+        c.retire(job.id, &job.cancel)?;
         c.check_approval(job.id, Stage::Running, state::APPROVAL_SECONDS)?;
         match result {
             Ok(e) => {
@@ -281,31 +279,69 @@ impl Supervisor {
         }
     }
 
-    pub fn decide(&self, id: u64, revision: &str, accept: bool) -> Result<(), String> {
+    fn reject(&self, id: u64, revision: &str) -> Result<(), String> {
         let mut c = self.controller();
         c.validate()?;
-        if id != c.state.id || revision != c.state.revision() {
-            return Err(STALE.into());
-        }
-        if !accept {
-            c.record(id, Action::Reject(revision.into()))?;
-            return Ok(());
-        }
-        c.check_approval(id, Stage::Review, state::REVIEW_SECONDS)?;
-        let evidence = c.state.evidence.clone().ok_or(STALE)?;
-        let root = c.journal.job(id);
-        drop(c);
-        // The worker never gets a decision handle. Even an exact SHA must
-        // still correspond to the same private files and actual check record.
-        let verified = repository::verify(&root, &evidence, &AtomicBool::new(false));
+        c.record(id, Action::Reject(revision.into()))?;
+        Ok(())
+    }
+
+    fn begin_accept(&self, id: u64, revision: &str) -> Result<Verification, &'static str> {
         let mut c = self.controller();
         c.check_approval(id, Stage::Review, state::REVIEW_SECONDS)?;
-        if verified.is_err() || c.state.evidence.as_ref() != Some(&evidence) {
-            c.record(id, Action::Incident(CHANGED.into()))?;
-            return Err(CHANGED.into());
+        if c.active.is_some() || revision != c.state.revision() {
+            return Err(STALE);
         }
-        c.record(id, Action::Accept(revision.into()))?;
+        let check = Verification {
+            id,
+            evidence: c.state.evidence.clone().ok_or(STALE)?,
+            root: c.journal.job(id),
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        c.record(id, Action::Verify(revision.into()))?;
+        c.active = Some(check.cancel.clone());
+        Ok(check)
+    }
+
+    fn verify_accept(&self, check: &Verification) -> Result<(), &'static str> {
+        let verified = repository::verify(&check.root, &check.evidence, &check.cancel);
+        let mut c = self.controller();
+        c.retire(check.id, &check.cancel)?;
+        c.check_approval(check.id, Stage::Verifying, state::REVIEW_SECONDS)?;
+        if verified.is_err() || c.state.evidence.as_ref() != Some(&check.evidence) {
+            c.record(check.id, Action::Incident(CHANGED.into()))?;
+            return Err(CHANGED);
+        }
+        if let Err(reason) = c.record(check.id, Action::Accept(check.evidence.revision.clone())) {
+            if c.state.stage == Stage::Verifying {
+                c.record(check.id, Action::Block(reason.into()))?;
+            }
+            return Err(reason);
+        }
         Ok(())
+    }
+
+    fn no_worker(&self) {
+        let mut c = self.controller();
+        c.active = None;
+        let id = c.state.id;
+        if c.record(
+            id,
+            Action::Block("Worker could not start. No retry.".into()),
+        )
+        .is_err()
+        {
+            c.lock_down(LOCKED);
+        }
+    }
+
+    #[cfg(test)]
+    fn decide(&self, id: u64, revision: &str, accept: bool) -> Result<(), String> {
+        if !accept {
+            return self.reject(id, revision);
+        }
+        self.verify_accept(&self.begin_accept(id, revision)?)
+            .map_err(str::to_owned)
     }
 
     pub fn stop(&self) -> Result<(), String> {
@@ -336,6 +372,13 @@ impl Supervisor {
     }
 }
 
+struct Verification {
+    id: u64,
+    evidence: repository::Evidence,
+    root: PathBuf,
+    cancel: Arc<AtomicBool>,
+}
+
 struct Job {
     id: u64,
     mode: Mode,
@@ -344,7 +387,7 @@ struct Job {
 }
 
 impl Job {
-    fn run(&self, engine: &Supervisor) -> Result<repository::Evidence, &'static str> {
+    fn run(&self, engine: &Engine) -> Result<repository::Evidence, &'static str> {
         let cancel = &*self.cancel;
         let check = || {
             if cancel.load(Ordering::Acquire) {
@@ -355,7 +398,7 @@ impl Job {
         };
         check()?;
         let proposal = match &self.mode {
-            Mode::Rehearsal => state::SAMPLE.to_owned(),
+            Mode::Rehearsal => providers::rehearse(self.id)?,
             Mode::Imported(text) => text.clone(),
             Mode::Local(model) => {
                 isolation::capability_check()?;

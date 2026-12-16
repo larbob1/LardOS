@@ -22,8 +22,8 @@ impl Temp {
         DirBuilder::new().mode(0o700).create(&root).unwrap();
         Self(root)
     }
-    fn open(&self) -> Supervisor {
-        Supervisor::open_in(&self.0).unwrap()
+    fn open(&self) -> Engine {
+        Engine::open_in(&self.0).unwrap()
     }
     fn log(&self) -> PathBuf {
         self.0.join(".lardos-supervised/fixture-v1.log")
@@ -36,7 +36,7 @@ impl Drop for Temp {
     }
 }
 
-fn ready(s: &Supervisor, mode: Mode) -> u64 {
+fn ready(s: &Engine, mode: Mode) -> u64 {
     s.select().unwrap();
     let id = s.snapshot().id;
     s.approve(id, mode).unwrap();
@@ -47,7 +47,7 @@ fn ready(s: &Supervisor, mode: Mode) -> u64 {
 fn exact_candidate_survives_reopen_and_owner_decision_is_final() {
     let root = Temp::new();
     let s = root.open();
-    assert!(Supervisor::open_in(&root.0).is_err());
+    assert!(Engine::open_in(&root.0).is_err());
     assert!(s.start(0).is_err());
     let id = ready(&s, Mode::Imported(format!("\n{} ", state::SAMPLE)));
     assert!(s.start(id + 1).is_err());
@@ -177,7 +177,7 @@ fn stop_quarantines_a_finished_worker_and_invalidates_its_ticket() {
 fn unclean_exit_parks_durable_intent_without_replay() {
     const KEY: &str = "LARDOS_SYNTHETIC_CRASH_PARENT";
     if let Some(parent) = std::env::var_os(KEY) {
-        let s = Supervisor::open_in(Path::new(&parent)).unwrap();
+        let s = Engine::open_in(Path::new(&parent)).unwrap();
         let id = ready(&s, Mode::Rehearsal);
         let _inflight = s.begin(id).unwrap();
         std::process::exit(73);
@@ -256,7 +256,7 @@ fn interrupted_corrupt_missing_or_redirected_storage_locks_admission() {
         assert!(s.start(id).is_err());
         assert_eq!(s.snapshot().stage, Stage::Incident);
         drop(s);
-        assert!(Supervisor::open_in(&root.0).is_err());
+        assert!(Engine::open_in(&root.0).is_err());
         assert_eq!(fs::read(witness).unwrap(), b"unchanged");
     }
 }
@@ -299,4 +299,57 @@ fn interrupted_stop_before_worker_exit_is_not_a_clean_stop() {
     let s = root.open();
     assert_eq!(s.snapshot().stage, Stage::Incident);
     assert!(s.reset(id).is_err());
+}
+
+#[test]
+fn stop_interrupts_inflight_verification_before_a_decision() {
+    let root = Temp::new();
+    let s = root.open();
+    let id = ready(&s, Mode::Rehearsal);
+    s.start(id).unwrap();
+    let check = s.begin_accept(id, &s.snapshot().revision).unwrap();
+    assert_eq!(s.snapshot().stage, Stage::Verifying);
+    s.stop().unwrap();
+    assert!(check.cancel.load(Ordering::Acquire));
+    assert!(s.verify_accept(&check).is_err());
+    drop(s);
+    let s = root.open();
+    assert_eq!(s.snapshot().stage, Stage::Stopped);
+    assert!(!s.snapshot().detail.contains("Accepted @"));
+    s.reset(id).unwrap();
+}
+
+#[test]
+fn worker_creation_failure_consumes_approval_without_arming_a_retry() {
+    let root = Temp::new();
+    let s = root.open();
+    let id = ready(&s, Mode::Rehearsal);
+    let _job = s.begin(id).unwrap();
+    s.no_worker();
+    assert_eq!(s.snapshot().stage, Stage::Blocked);
+    assert!(s.start(id).is_err());
+    s.stop().unwrap();
+    s.reset(id).unwrap();
+}
+
+#[test]
+fn arithmetic_evidence_cannot_be_attributed_to_a_local_model() {
+    let root = Temp::new();
+    let s = root.open();
+    let id = ready(&s, Mode::Rehearsal);
+    let job = s.begin(id).unwrap();
+    let evidence = job.run(&s).unwrap();
+    let mut forged = s.controller().state.clone();
+    forged.mode = Some(Mode::Local(LocalModel {
+        name: "fixture".into(),
+        digest: "a".repeat(64),
+    }));
+    assert!(forged
+        .apply(Event {
+            id,
+            at: now().unwrap(),
+            action: Action::Tested(evidence)
+        })
+        .is_err());
+    assert_eq!(forged.stage, Stage::Running);
 }

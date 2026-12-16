@@ -111,14 +111,34 @@ impl ApplicationController {
     /// Reopening parks prior work and requires explicit incident review.
     pub fn open_disposable_fixture(fixture: &DisposableFixture) -> Result<Self> {
         let lease = fixture.acquire().map_err(StoreError::from)?;
-        let path = lease.database();
-        let reopening = path.exists();
-        let store = ApplicationStore::open_disposable(&path)?;
+        let (path, fresh) = lease.prepare_database().map_err(StoreError::from)?;
+        let store = ApplicationStore::open_disposable(&path, fresh)?;
+        lease.verify_database().map_err(StoreError::from)?;
         let mut app = Self::from_store(store, Some(lease))?;
-        if reopening {
+        if !fresh {
             app.stop(MockRole::Owner, true)?;
         }
         Ok(app)
+    }
+
+    /// Retain one immutable snapshot in this private disposable fixture.
+    /// An interrupted or pre-existing checkpoint is never overwritten.
+    #[cfg(unix)]
+    pub fn checkpoint_fixture(&self, actor: MockRole) -> Result<()> {
+        Self::owner(actor)?;
+        let lease = self._fixture_lease.as_ref().ok_or(StoreError::NotAvailable)?;
+        lease.checkpoint(&self.store)?;
+        Ok(())
+    }
+
+    /// Reconcile in a new disposable copy. The source and checkpoint remain
+    /// untouched, and the usual reopen path rotates authority under lockdown.
+    #[cfg(unix)]
+    pub fn restore_checkpoint(actor: MockRole, fixture: &DisposableFixture) -> Result<Self> {
+        Self::owner(actor)?;
+        let lease = fixture.acquire().map_err(StoreError::from)?;
+        let copy = lease.restore().map_err(StoreError::from)?;
+        Self::open_disposable_fixture(&copy)
     }
 
     fn from_store(store: ApplicationStore, lease: Option<FixtureLease>) -> Result<Self> {
@@ -743,7 +763,7 @@ mod disk_tests {
         let Some(path) = std::env::var_os("LARDOS_TEST_CRASH_DATABASE") else {
             return;
         };
-        let store = ApplicationStore::open_disposable(std::path::Path::new(&path)).unwrap();
+        let store = ApplicationStore::open_disposable(std::path::Path::new(&path), false).unwrap();
         let mut app = ApplicationController::from_store(store, None).unwrap();
         app.restart_fixture(MockRole::Owner, false).unwrap();
         app.select_project(MockRole::Owner, 1).unwrap();
@@ -827,5 +847,137 @@ mod disk_tests {
             app.record_result(lead, &assignment, Outcome::Success, "late"),
             Err(ControllerError::StaleAssignment)
         ));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod checkpoint_tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink, process::Command};
+
+    const OWNER: MockRole = MockRole::Owner;
+
+    #[test]
+    fn owner_checkpoint_restores_into_a_new_locked_copy_without_replaying() {
+        let root = DisposableFixture::new().unwrap();
+        let mut app = ApplicationController::open_disposable_fixture(&root).unwrap();
+        let project = app.create_project(OWNER, "First", "Generated").unwrap();
+        app.create_task(OWNER, project, "Task", "Keep", 10).unwrap();
+        app.remember(OWNER, project, "Retain", "Checkpoint", MemoryKind::Note).unwrap();
+        app.restart_fixture(OWNER, false).unwrap();
+        app.select_project(OWNER, project).unwrap();
+        let stale = app.claim(MockRole::Lead, Worker::FixtureA).unwrap().unwrap();
+        assert!(app.checkpoint_fixture(MockRole::Lead).is_err());
+        app.checkpoint_fixture(OWNER).unwrap();
+        assert!(app.checkpoint_fixture(OWNER).is_err());
+        app.create_project(OWNER, "Later", "After checkpoint").unwrap();
+        assert!(ApplicationController::restore_checkpoint(OWNER, &root).is_err());
+        drop(app);
+        assert!(ApplicationController::restore_checkpoint(MockRole::Lead, &root).is_err());
+        let mut copy = ApplicationController::restore_checkpoint(OWNER, &root).unwrap();
+        assert_eq!(copy.mode(), Mode::SecurityLockdown);
+        assert_eq!(copy.projects(OWNER).unwrap().len(), 1);
+        assert_eq!(copy.search_memory(OWNER, project, "Checkpoint").unwrap().len(), 1);
+        assert_eq!(copy.history(OWNER, project).unwrap()[0].state, "interrupted");
+        assert!(copy.restart_fixture(OWNER, false).is_err());
+        copy.restart_fixture(OWNER, true).unwrap();
+        copy.select_project(OWNER, project).unwrap();
+        assert!(matches!(
+            copy.record_result(MockRole::Lead, &stale, Outcome::Success, "late"),
+            Err(ControllerError::StaleAssignment)
+        ));
+        let original = ApplicationController::open_disposable_fixture(&root).unwrap();
+        assert_eq!(original.projects(OWNER).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn invalid_checkpoint_and_swapped_paths_never_replace_source() {
+        let root = DisposableFixture::new().unwrap();
+        let app = ApplicationController::open_disposable_fixture(&root).unwrap();
+        app.checkpoint_fixture(OWNER).unwrap();
+        drop(app);
+        let checkpoint = root.directory().join("checkpoint.sqlite");
+        let source = root.directory().join("fixture.sqlite");
+        let before = fs::read(&source).unwrap();
+        fs::write(&checkpoint, b"bad").unwrap();
+        assert!(ApplicationController::restore_checkpoint(OWNER, &root).is_err());
+        fs::remove_file(&checkpoint).unwrap();
+        symlink(&source, &checkpoint).unwrap();
+        assert!(ApplicationController::restore_checkpoint(OWNER, &root).is_err());
+        assert_eq!(fs::read(source).unwrap(), before);
+    }
+
+    #[test]
+    fn incompatible_schema_and_additional_writers_are_denied() {
+        let root = DisposableFixture::new().unwrap();
+        let app = ApplicationController::open_disposable_fixture(&root).unwrap();
+        let check = fs::File::open(root.directory()).unwrap();
+        assert!(check.try_lock().is_err());
+        drop(app);
+        let db = rusqlite::Connection::open(root.directory().join("fixture.sqlite")).unwrap();
+        db.execute_batch("DROP TRIGGER task_identity_guard;").unwrap();
+        drop(db);
+        assert!(ApplicationController::open_disposable_fixture(&root).is_err());
+    }
+
+    #[test]
+    fn uncommitted_pages_are_rolled_back_after_abrupt_child_exit() {
+        const NAME: &str = "LARDOS_SYNTHETIC_ROLLBACK_CHILD";
+        if std::env::var_os(NAME).is_some() {
+            // This test executable has its own generated working directory.
+            let db = rusqlite::Connection::open_with_flags(
+                "fixture.sqlite",
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            ).unwrap();
+            db.execute_batch(
+                "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;
+                 PRAGMA cache_size=3; PRAGMA cache_spill=ON; BEGIN IMMEDIATE;
+                 UPDATE projects SET name='uncommitted';
+                 UPDATE fixture_controller_latch SET record=zeroblob(16);
+                 WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<80)
+                 INSERT INTO memory_records(project_id,title,body,kind)
+                 SELECT 1, 'discardable', hex(zeroblob(2000)), 'note' FROM n;"
+            ).unwrap();
+            assert!(!db.is_autocommit());
+            std::process::exit(74);
+        }
+        let root = DisposableFixture::new().unwrap();
+        let mut app = ApplicationController::open_disposable_fixture(&root).unwrap();
+        let id = app.create_project(OWNER, "Committed", "Fixture").unwrap();
+        app.remember(OWNER, id, "Durable", "retained", MemoryKind::Note).unwrap();
+        drop(app);
+        let file = root.directory().join("fixture.sqlite");
+        let before = fs::read(&file).unwrap();
+        let exit = Command::new(std::env::current_exe().unwrap())
+            .current_dir(root.directory()).env_clear().env(NAME, "1")
+            .args(["--exact", "application_controller::checkpoint_tests::uncommitted_pages_are_rolled_back_after_abrupt_child_exit"])
+            .status().unwrap();
+        assert_eq!(exit.code(), Some(74));
+        assert_ne!(fs::read(file).unwrap(), before, "expected actual dirty pages");
+        assert!(root.directory().join("fixture.sqlite-journal").metadata().unwrap().len() > 512);
+        let restored = ApplicationController::open_disposable_fixture(&root).unwrap();
+        assert_eq!(restored.mode(), Mode::SecurityLockdown);
+        assert_eq!(restored.projects(OWNER).unwrap()[0].name, "Committed");
+        assert_eq!(restored.search_memory(OWNER, id, "retained").unwrap().len(), 1);
+        assert!(restored.search_memory(OWNER, id, "discardable").unwrap().is_empty());
+    }
+
+    #[test]
+    fn missing_or_swapped_database_does_not_reset_authority() {
+        let root = DisposableFixture::new().unwrap();
+        let other = DisposableFixture::new().unwrap();
+        for fixture in [&root, &other] {
+            let mut app = ApplicationController::open_disposable_fixture(fixture).unwrap();
+            app.create_project(OWNER, "Never cross", "Fixture").unwrap();
+            app.stop(OWNER, true).unwrap();
+        }
+        let path = root.directory().join("fixture.sqlite");
+        fs::remove_file(&path).unwrap();
+        assert!(ApplicationController::open_disposable_fixture(&root).is_err());
+        assert!(!path.exists());
+        fs::rename(other.directory().join("fixture.sqlite"), &path).unwrap();
+        assert!(ApplicationController::open_disposable_fixture(&root).is_err());
+        assert!(ApplicationController::open_disposable_fixture(&other).is_err());
     }
 }

@@ -1,4 +1,5 @@
-//! Native Revision 7 development window. Model output is displayed as inert text.
+//! Native Revision 7 development window. Chat is inert. Only the independent
+//! fixture controller handles scoped jobs and records owner decisions.
 #![forbid(unsafe_code)]
 
 mod marks;
@@ -21,6 +22,7 @@ use std::{
 };
 
 fn main() -> iced::Result {
+    lardos_controller::supervised::handle_service_request();
     let smoke = std::env::args().skip(1).any(|arg| arg == "--smoke-test");
     let boot = if smoke { App::boot_smoke } else { App::boot };
     iced::application(boot, App::update, App::view)
@@ -230,10 +232,9 @@ impl App {
             }
             Message::Edit(_) => {}
             Message::Send => {
-                if self.session.shown
-                    || !self.session.chat_available()
-                    || self.active.is_some()
+                if self.active.is_some()
                     || self.input.trim().is_empty()
+                    || !self.session.confirm_chat()
                 {
                     return Task::none();
                 }
@@ -273,7 +274,7 @@ impl App {
                         if passed { "passed" } else { "failed" }
                     );
                 }
-                if !self.session.shown {
+                if self.session.confirm_chat() {
                     match result {
                         Ok(response) => self.messages.push(("Local AI".into(), response)),
                         Err(error) => self.messages.push(("LardOS".into(), error)),
@@ -367,7 +368,10 @@ impl App {
             button(center_label("Stop", 15))
                 .height(42)
                 .padding([0, 16])
-                .style(secondary_style),
+                .style(secondary_style)
+                .on_press_maybe(
+                    (self.session.shown && !self.session.stopped()).then_some(Message::Stop)
+                ),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center);
@@ -436,6 +440,14 @@ impl App {
         }
     }
 
+    fn test_bar(&self, height: f32) -> iced::widget::Container<'_, Message> {
+        if self.session.test_count() == "1" {
+            bar(height).style(|_| flat(color(37, 92, 68)))
+        } else {
+            bar(height)
+        }
+    }
+
     fn progress(&self) -> iced::widget::Container<'_, Message> {
         let overall = column![
             row![
@@ -444,7 +456,7 @@ impl App {
                 muted(self.session.test_count(), 14)
             ]
             .align_y(iced::Alignment::Center),
-            bar(12.0),
+            self.test_bar(12.0),
             rule()
         ]
         .spacing(15);
@@ -678,7 +690,7 @@ impl App {
                         Space::new().width(Fill),
                         muted(self.session.test_count(), 15)
                     ],
-                    bar(10.0)
+                    self.test_bar(10.0)
                 ]
                 .spacing(24),
                 Space::new().height(Fill),

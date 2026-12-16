@@ -13,6 +13,7 @@ pub(super) enum Action {
     Approve(Mode),
     Start,
     Tested(Evidence),
+    Verify(String),
     Accept(String),
     Reject(String),
     Block(String),
@@ -50,6 +51,7 @@ impl Event {
                 &e.checks,
                 &e.seal,
             ],
+            Verify(sha) => vec!["verify", sha],
             Accept(sha) => vec!["accept", sha],
             Reject(sha) => vec!["reject", sha],
             Block(reason) => vec!["blocked", reason],
@@ -99,6 +101,7 @@ impl Event {
                 checks: checks.into(),
                 seal: seal.into(),
             }),
+            ["verify", sha] => Verify(sha.to_owned()),
             ["accept", sha] => Accept(sha.to_owned()),
             ["reject", sha] => Reject(sha.to_owned()),
             ["blocked", s] => Block(s.to_owned()),
@@ -168,14 +171,26 @@ impl State {
             Tested(e)
                 if self.stage == Stage::Running
                     && age.is_some_and(|n| n < APPROVAL_SECONDS)
+                    // A compiled lane needs its own evidence schema. A v1
+                    // arithmetic-only record can never stand in for that proof.
+                    && matches!(&self.mode, Some(Mode::Rehearsal | Mode::Imported(_)))
                     && !matches!(&self.mode, Some(Mode::Imported(raw)) if raw != SAMPLE)
                     && e.valid() =>
             {
                 self.evidence = Some(e);
                 Stage::Review
             }
-            Accept(sha)
+            Verify(sha)
                 if self.stage == Stage::Review
+                    && self.revision() == sha
+                    && age.is_some_and(|n| n < REVIEW_SECONDS) =>
+            {
+                Stage::Verifying
+            }
+            // A previously recorded v1 decision can follow Review directly.
+            // New decisions are emitted only after cancellable verification.
+            Accept(sha)
+                if matches!(self.stage, Stage::Verifying | Stage::Review)
                     && self.revision() == sha
                     && age.is_some_and(|n| n < REVIEW_SECONDS) =>
             {
@@ -189,7 +204,12 @@ impl State {
             {
                 Stage::Rejected
             }
-            Block(s) if matches!(self.stage, Stage::Running | Stage::Approved | Stage::Review) => {
+            Block(s)
+                if matches!(
+                    self.stage,
+                    Stage::Running | Stage::Approved | Stage::Review | Stage::Verifying
+                ) =>
+            {
                 reason = s;
                 Stage::Blocked
             }
@@ -198,7 +218,7 @@ impl State {
                 Stage::Incident
             }
             Stop if !matches!(self.stage, Stage::Incident | Stage::Stopped) => {
-                self.draining = self.stage == Stage::Running;
+                self.draining = matches!(self.stage, Stage::Running | Stage::Verifying);
                 Stage::Stopped
             }
             Drained if self.stage == Stage::Stopped && self.draining => {
@@ -213,7 +233,9 @@ impl State {
             }
             _ => return Err(STALE),
         };
-        self.since = at;
+        if stage != Stage::Verifying {
+            self.since = at;
+        }
         self.reason = reason;
         self.stage = stage;
         self.log.push(format!("{stage:?} @ {at}"));
@@ -231,6 +253,7 @@ impl State {
             Approved => "Ready to start",
             Running => "Checking fixture",
             Review => "Review tested patch",
+            Verifying => "Rechecking revision",
             Accepted => "Accepted locally",
             Rejected => "Rejected",
             Blocked => "Job blocked",
@@ -251,7 +274,7 @@ impl State {
             _ => {}
         }
         if matches!(self.stage, Selected | Approved) {
-            detail.push_str("Start within 5 min. Keep 2 GiB free plus 128 MiB headroom. Local execution requires isolated inference and tests. Test ceilings are 2 CPUs, 2 GiB, 32 tasks, 64 MiB scratch and 20 s per pass (preflight and candidate). No fallback.\n");
+            detail.push_str("Start within 5 min. Keep 2 GiB free plus 128 MiB headroom. Local job runs a readiness check only. Inference is disabled until provenance, isolation and cancellation are verified. Test ceilings are 2 CPUs, 2 GiB, 32 tasks, 64 MiB scratch and 20 s per pass (preflight and candidate). No fallback.\n");
         }
         if let Some(e) = &self.evidence {
             detail.push_str(&format!(
@@ -260,9 +283,16 @@ impl State {
             ));
             detail.push_str("Decision applies to this fixture only. Review within 30 min. Independent review pending. No merge, release or installation.\n");
         }
+        if self.stage == Incident {
+            detail.push_str(
+                "No restart available. Owner investigation and security revalidation required.\n",
+            );
+        }
         if self.stage == Stopped {
             detail.push_str("Outstanding approvals revoked. Reset only returns to idle.\n");
         }
+        detail.push_str(super::providers::status());
+        detail.push('\n');
         if !self.log.is_empty() {
             detail.push_str(&format!(
                 "Controller log (Unix seconds)\n{}",

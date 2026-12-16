@@ -162,29 +162,13 @@ impl ApplicationStore {
     }
 
     /// Opens only a controller-created disposable fixture path.
-    pub(crate) fn open_disposable(path: &std::path::Path) -> Result<Self> {
+    pub(crate) fn open_disposable(path: &std::path::Path, fresh: bool) -> Result<Self> {
         use rusqlite::OpenFlags;
-        use std::fs::OpenOptions;
-        #[cfg(unix)]
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let fresh = match options.open(path) {
-            Ok(file) => {
-                file.sync_all()?;
-                true
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if !std::fs::symlink_metadata(path)?.file_type().is_file() {
-                    return Err(StoreError::InvalidSchema);
-                }
-                false
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        // Never create on a reopen. The fixture holds the original descriptor.
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
         db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")?;
         Self::initialize(db, fresh)
     }
@@ -209,8 +193,11 @@ impl ApplicationStore {
                 db.execute_batch(migration)?;
             }
         }
-        let integrity: String = db.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-        if integrity != "ok" {
+        let integrity: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        let orphan: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)", [], |r| r.get(0),
+        )?;
+        if integrity != "ok" || orphan {
             return Err(StoreError::InvalidSchema);
         }
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -218,7 +205,39 @@ impl ApplicationStore {
         if version != 6 || foreign_keys != 1 {
             return Err(StoreError::InvalidSchema);
         }
-        Ok(Self { db })
+        let store = Self { db };
+        if !fresh && store.schema()? != Self::new_fixture()?.schema()? {
+            return Err(StoreError::InvalidSchema);
+        }
+        Ok(store)
+    }
+
+    fn schema(&self) -> Result<Vec<(String, String, String)>> {
+        let mut statement = self.db.prepare(
+            "SELECT type,name,coalesce(sql,'') FROM sqlite_schema ORDER BY type,name",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// The destination is a fresh, private, fixed-name file held by FixtureLease.
+    #[cfg(unix)]
+    pub(crate) fn copy_checkpoint(&self, destination: &std::path::Path) -> Result<()> {
+        use rusqlite::OpenFlags;
+        if !self.db.is_autocommit() {
+            return Err(StoreError::NotAvailable);
+        }
+        let path = destination.to_str().ok_or(StoreError::InvalidInput)?;
+        self.db.execute("VACUUM INTO ?1", [path])?;
+        let snapshot = Self::initialize(Connection::open_with_flags(
+            destination, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?, false)?;
+        if snapshot.fixture_latch()? != self.fixture_latch()?
+            || snapshot.fixture_session_id()? != self.fixture_session_id()?
+        {
+            return Err(StoreError::InvalidSchema);
+        }
+        Ok(())
     }
 
     pub fn create_project(&mut self, name: &str, description: &str) -> Result<i64> {
