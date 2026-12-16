@@ -27,6 +27,7 @@ pub(super) struct Session {
     error: Option<String>,
     pending: Option<u64>,
     inspected: Option<(u64, String)>,
+    repository_chat: Option<u64>,
     pub(super) shown: bool,
     pub(super) source: Option<text_editor::Content>,
     pub(super) draft: text_editor::Content,
@@ -46,6 +47,7 @@ impl Session {
             error,
             pending: None,
             inspected: None,
+            repository_chat: None,
             shown,
             source: None,
             draft: text_editor::Content::new(),
@@ -89,10 +91,11 @@ impl Session {
 
     pub(super) fn chat_available(&self) -> bool {
         self.pending.is_none()
-            && matches!(
+            && (matches!(
                 self.stage(),
                 Stage::Idle | Stage::Accepted | Stage::Rejected | Stage::Blocked
-            )
+            ) || (self.stage() == Stage::Approved
+                && self.repository_chat == self.snapshot.as_ref().map(|s| s.id)))
     }
 
     pub(super) fn confirm_chat(&mut self) -> bool {
@@ -104,6 +107,43 @@ impl Session {
         !self.shown
     }
 
+    /// User-selected read-only repository for a foreground chat session.
+    /// This uses fixture controller roles and is not authenticated production authority.
+    pub(super) fn select_repository(&mut self, path: &std::path::Path) -> Result<(), String> {
+        if self.shown || self.pending.is_some() || self.stage() != Stage::Idle {
+            return Err("Stop or finish the current job before selecting a repository.".into());
+        }
+        if !path.is_absolute() || path.canonicalize().map_err(|_| "Repository unavailable.")? != path {
+            return Err("Enter the absolute, canonical repository directory.".into());
+        }
+        let controller = self.controller.as_ref().ok_or("Controller unavailable.")?.clone();
+        controller.select()?;
+        let snapshot = controller.snapshot();
+        let id = snapshot.id;
+        if snapshot.stage != Stage::Selected {
+            self.refresh(Err("Could not select project.".into()));
+            return Err("Could not select project.".into());
+        }
+        if let Err(error) = controller.approve(id, Mode::Rehearsal)
+            .and_then(|_| controller.bind_fixture_repository(id, path))
+        {
+            let _ = controller.stop();
+            self.refresh(Err(error.clone()));
+            return Err(error);
+        }
+        self.snapshot = Some(controller.snapshot());
+        self.repository_chat = Some(id);
+        self.shown = false;
+        Ok(())
+    }
+
+    pub(super) fn repository_chat(&self) -> Option<(Supervisor, u64)> {
+        let id = self.repository_chat?;
+        (self.stage() == Stage::Approved && self.snapshot.as_ref()?.id == id)
+            .then(|| (self.controller.as_ref()?.clone(), id))
+            .flatten()
+    }
+
     pub(super) fn selecting(&self) -> bool {
         self.pending.is_none() && self.stage() == Stage::Selected
     }
@@ -111,6 +151,7 @@ impl Session {
     fn refresh(&mut self, result: Result<(), String>) {
         self.snapshot = self.controller.as_ref().map(Supervisor::snapshot);
         self.error = result.err();
+        if self.stage() != Stage::Approved { self.repository_chat = None; }
         self.inspected = None;
         self.shown = self.stage() != Stage::Idle || self.error.is_some();
         if !self.selecting() {
@@ -120,6 +161,7 @@ impl Session {
     }
 
     pub(super) fn stop(&mut self) {
+        self.repository_chat = None;
         if let Some(controller) = &self.controller {
             let result = controller.stop();
             self.refresh(result);
