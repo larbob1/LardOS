@@ -2,6 +2,8 @@
 //! No production service, process supervision or authorization.
 #![forbid(unsafe_code)]
 
+pub mod local_model;
+
 #[cfg(target_os = "linux")]
 pub mod cgroup_probe;
 #[cfg(target_os = "linux")]
@@ -130,7 +132,9 @@ impl PersistedController {
 
     pub fn submit_status_frame(&mut self, frame: &[u8]) -> Result<(), SubmitError> {
         let request = wire::decode(frame).map_err(SubmitError::Decode)?;
-        self.status_queue.submit(request).map_err(SubmitError::Queue)
+        self.status_queue
+            .submit(request)
+            .map_err(SubmitError::Queue)
     }
 
     pub fn next_status(&mut self) -> Option<StatusReply> {
@@ -167,7 +171,11 @@ impl PersistedController {
         self.persist(record)
     }
 
-    pub fn activate_mock(&mut self, actor: MockRole, project: u64) -> Result<ProjectLease, GateError> {
+    pub fn activate_mock(
+        &mut self,
+        actor: MockRole,
+        project: u64,
+    ) -> Result<ProjectLease, GateError> {
         self.core.activate(actor, project)
     }
 

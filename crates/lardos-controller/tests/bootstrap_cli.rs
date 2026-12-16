@@ -82,7 +82,10 @@ fn resource_probe_reports_observation_not_enforcement() {
     ] {
         assert!(report.contains(field));
     }
-    assert_eq!(run(&["--probe-process-resources", "extra"]).status.code(), Some(2));
+    assert_eq!(
+        run(&["--probe-process-resources", "extra"]).status.code(),
+        Some(2)
+    );
 }
 
 #[cfg(target_os = "linux")]

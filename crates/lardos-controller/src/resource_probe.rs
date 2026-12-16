@@ -22,7 +22,10 @@ pub fn observe_self() -> io::Result<ProcessResources> {
 }
 
 fn invalid() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "invalid process resource evidence")
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "invalid process resource evidence",
+    )
 }
 
 fn read_bounded(path: &str) -> io::Result<String> {

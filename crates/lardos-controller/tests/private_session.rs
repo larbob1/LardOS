@@ -53,10 +53,7 @@ fn launch_with_bootstrap(credential: &[u8]) -> (UnixStream, UnixStream, SessionC
     launch_with_args(credential, &["--serve-private-status"])
 }
 
-fn launch_with_args(
-    credential: &[u8],
-    args: &[&str],
-) -> (UnixStream, UnixStream, SessionChild) {
+fn launch_with_args(credential: &[u8], args: &[&str]) -> (UnixStream, UnixStream, SessionChild) {
     let (client, server) = UnixStream::pair().expect("private Unix socket pair");
     let (mut provision, bootstrap) = UnixStream::pair().expect("bootstrap Unix socket pair");
     client.set_read_timeout(Some(TIMEOUT)).unwrap();

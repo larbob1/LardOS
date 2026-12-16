@@ -84,7 +84,10 @@ impl StopStore {
                     Self::io_error(error)
                 }
             })?;
-        Ok(Self { root, verified: None })
+        Ok(Self {
+            root,
+            verified: None,
+        })
     }
 
     pub(crate) fn has_verified_root(&self) -> bool {
@@ -298,7 +301,9 @@ impl PersistedMockStopGate {
         checks: RestartChecks,
     ) -> Result<StopRecord, PersistedGateError> {
         if self.store.has_verified_root() {
-            return Err(PersistedGateError::Store(StoreError::SyntheticRestartDenied));
+            return Err(PersistedGateError::Store(
+                StoreError::SyntheticRestartDenied,
+            ));
         }
         let record = self
             .gate
@@ -708,7 +713,9 @@ mod tests {
         let fixture = Fixture::new();
         assert!(matches!(
             crate::PersistedController::restore(fixture.store()),
-            Err(crate::PersistedControllerError::Store(StoreError::MissingRecord))
+            Err(crate::PersistedControllerError::Store(
+                StoreError::MissingRecord
+            ))
         ));
         fixture.store().initialize_stopped().unwrap();
         File::create(fixture.0.join(PENDING_NAME)).unwrap();
@@ -898,7 +905,9 @@ mod tests {
                 Denial::WrongRole
             )))
         );
-        controller.approve_mock(MockRole::Owner, request, 1).unwrap();
+        controller
+            .approve_mock(MockRole::Owner, request, 1)
+            .unwrap();
         controller.stop(false).unwrap();
         controller
             .request_mock_restart(MockRole::Owner, restart_checks())

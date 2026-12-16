@@ -186,8 +186,8 @@ pub fn serve_private_status_session_with_root(
     root: &std::path::Path,
 ) -> Result<(), SessionError> {
     serve_session(status, bootstrap, || {
-        let root = storage_probe::open_verified(root)
-            .map_err(|_| SessionError::StorageUnavailable)?;
+        let root =
+            storage_probe::open_verified(root).map_err(|_| SessionError::StorageUnavailable)?;
         let store = StopStore::open(root).map_err(|_| SessionError::StorageUnavailable)?;
         let controller =
             PersistedController::restore(store).map_err(|_| SessionError::StorageUnavailable)?;

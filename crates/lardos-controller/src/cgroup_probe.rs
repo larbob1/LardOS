@@ -140,7 +140,9 @@ fn cpu_usage(stat: &str) -> io::Result<u64> {
 }
 
 fn populated(events: &str) -> io::Result<bool> {
-    let mut values = events.lines().filter_map(|line| line.strip_prefix("populated "));
+    let mut values = events
+        .lines()
+        .filter_map(|line| line.strip_prefix("populated "));
     let result = match values.next() {
         Some("0") => false,
         Some("1") => true,
@@ -346,10 +348,7 @@ mod tests {
             Err(LimitBlocker::Tasks)
         );
         assert_eq!(
-            limits.check_budget(ResourceBudget {
-                tasks: 0,
-                ..budget
-            }),
+            limits.check_budget(ResourceBudget { tasks: 0, ..budget }),
             Err(LimitBlocker::InvalidBudget)
         );
     }

@@ -15,6 +15,27 @@ use lardos_core::{
 use std::{env, process::ExitCode};
 
 fn main() -> ExitCode {
+    let options: Vec<_> = env::args_os().skip(1).collect();
+    if options
+        .first()
+        .is_some_and(|arg| arg == "--list-local-models")
+    {
+        return if options.len() == 1 {
+            list_local_models()
+        } else {
+            unsupported()
+        };
+    }
+    if options.first().is_some_and(|arg| arg == "--local-model") {
+        return if options.len() == 3 {
+            match (options[1].to_str(), options[2].to_str()) {
+                (Some(name), Some(digest)) => run_local_model(name, digest),
+                _ => unsupported(),
+            }
+        } else {
+            unsupported()
+        };
+    }
     let mut args = env::args_os().skip(1);
     match (args.next(), args.next()) {
         (None, None) => print_status(),
@@ -43,7 +64,13 @@ fn main() -> ExitCode {
         }
         (Some(arg), None) if arg == "--help" || arg == "-h" => {
             println!("Usage: lardos-controller [--status | --version | --help]");
-            println!("Development bootstrap only; workload execution is not implemented.");
+            println!(
+                "Development bootstrap only; autonomous workload execution is not implemented."
+            );
+            println!("--list-local-models lists installed local GGUF candidates.");
+            println!(
+                "--local-model NAME SHA256 reads one prompt from stdin for manual text inference."
+            );
             #[cfg(target_os = "linux")]
             println!(
                 "Experimental --serve-private-status requires separate inherited Unix sockets for status and bootstrap."
@@ -63,6 +90,71 @@ fn main() -> ExitCode {
         _ => {
             eprintln!("Unsupported arguments. No operation performed. See --help.");
             ExitCode::from(2)
+        }
+    }
+}
+
+fn unsupported() -> ExitCode {
+    eprintln!("Unsupported arguments. No operation performed. See --help.");
+    ExitCode::from(2)
+}
+
+fn list_local_models() -> ExitCode {
+    match lardos_controller::local_model::list() {
+        Ok(models) => {
+            if models.is_empty() {
+                println!("No installed local GGUF models found on the local Ollama server.");
+            }
+            for model in models {
+                println!("{} {}", model.name, model.digest);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Local model listing failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_local_model(name: &str, digest: &str) -> ExitCode {
+    use lardos_controller::local_model::{generate, LocalModel, MAX_PROMPT};
+    use std::io::{self, BufRead, IsTerminal, Read};
+    if io::stdin().is_terminal() {
+        eprintln!("Enter one prompt, then press Enter.");
+    }
+    let mut bytes = Vec::new();
+    if let Err(error) = io::stdin()
+        .lock()
+        .take((MAX_PROMPT + 1) as u64)
+        .read_until(b'\n', &mut bytes)
+    {
+        eprintln!("Could not read prompt: {error}");
+        return ExitCode::FAILURE;
+    }
+    if bytes.len() > MAX_PROMPT {
+        eprintln!("Prompt exceeds the input limit.");
+        return ExitCode::FAILURE;
+    }
+    let prompt = match String::from_utf8(bytes) {
+        Ok(prompt) => prompt,
+        Err(_) => {
+            eprintln!("Prompt must be UTF-8.");
+            return ExitCode::FAILURE;
+        }
+    };
+    let selected = LocalModel {
+        name: name.to_owned(),
+        digest: digest.to_ascii_lowercase(),
+    };
+    match generate(&selected, prompt.trim_end()) {
+        Ok(response) => {
+            println!("{response}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Local inference blocked: {error}");
+            ExitCode::FAILURE
         }
     }
 }

@@ -8,6 +8,21 @@ The workspace contains lardos-core and lardos-controller. On Linux, `cargo run -
 
 Planning baseline: [final specification](https://github.com/larbob1/LardOS/blob/b3adfbd7f1d299b759d25f5402f6604f1128d54c/architecture/final-planning-specification.md), [development backlog](https://github.com/larbob1/LardOS/blob/b3adfbd7f1d299b759d25f5402f6604f1128d54c/planning/development-backlog.md), [decisions](https://github.com/larbob1/LardOS/blob/b3adfbd7f1d299b759d25f5402f6604f1128d54c/planning/decision-log.md). Local research/ is a retained D01–D48 snapshot; do not synchronize it automatically. Preserve frozen HTML blob 994767a979f15888c5eaa1e187d5d9230eaf6c76.
 
+## Manual local model prototype
+
+The development controller can send one text prompt to an already-installed local Ollama GGUF model. The existing Ollama server must be reachable at `127.0.0.1:11434`. No models are downloaded by LardOS.
+
+```sh
+cargo run --offline --locked -p lardos-controller -- --list-local-models
+cargo run --offline --locked -p lardos-controller -- --local-model MODEL_NAME SHA256_DIGEST
+```
+
+Copy the name and full digest from the first command, then enter a prompt and press Enter. Each invocation handles one prompt. The adapter checks the selected model metadata before and after generation. It requests immediate model unloading after generation, which can affect other users of the same Ollama server.
+
+This is a foreground CLI prototype. The server is trusted to run locally. The adapter limits prompt size, context and output tokens and applies a request deadline. These limits do not enforce operating-system resource isolation. Ctrl+C stops the client; server-side cancellation and cleanup are not independently verified. The frozen UI, durable Stop All integration and production security acceptance remain unfinished. Generated text has no execution authority.
+
+[Implementation and validation record](docs/development/validation/manual-local-model.md)
+
 ## Branch navigation
 
 - [main](https://github.com/larbob1/LardOS/tree/main): stable owner-approved releases.
