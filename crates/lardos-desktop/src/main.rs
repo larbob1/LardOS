@@ -2,6 +2,9 @@
 #![forbid(unsafe_code)]
 
 mod marks;
+mod supervision;
+use lardos_controller::supervised::Supervisor;
+use supervision::{Action, Session};
 
 use iced::{
     font::{Font, Weight},
@@ -65,6 +68,8 @@ enum Page {
 #[derive(Debug, Clone)]
 enum Message {
     Navigate(Page),
+    Job(Action),
+    Proposal(text_editor::Action),
     ModelsLoaded(Result<Vec<Choice>, String>),
     Select(Choice),
     Edit(text_editor::Action),
@@ -85,7 +90,7 @@ struct App {
     editor: text_editor::Content,
     messages: Vec<(String, String)>,
     active: Option<Arc<AtomicBool>>,
-    stopped: bool,
+    session: Session,
     loading: bool,
     category: usize,
     smoke: bool,
@@ -103,6 +108,12 @@ impl Drop for App {
 
 impl App {
     fn boot() -> (Self, Task<Message>) {
+        Self::with_controller(Supervisor::open())
+    }
+
+    fn with_controller(result: Result<Supervisor, String>) -> (Self, Task<Message>) {
+        let session = Session::new(result);
+        let loading = !session.stopped();
         let app = Self {
             page: Page::Workspace,
             models: Vec::new(),
@@ -111,22 +122,30 @@ impl App {
             editor: text_editor::Content::new(),
             messages: Vec::new(),
             active: None,
-            stopped: false,
-            loading: true,
+            session,
+            loading,
             category: 0,
             smoke: false,
             focus: false,
             size: iced::Size::new(1440.0, 900.0),
         };
-        let task = Task::perform(
+        let task = if loading {
+            Self::models_task()
+        } else {
+            Task::none()
+        };
+        (app, task)
+    }
+
+    fn models_task() -> Task<Message> {
+        Task::perform(
             async {
                 local_model::list()
                     .map(|models| models.into_iter().map(Choice).collect())
                     .map_err(|error| error.to_string())
             },
             Message::ModelsLoaded,
-        );
-        (app, task)
+        )
     }
 
     fn boot_smoke() -> (Self, Task<Message>) {
@@ -137,6 +156,29 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Job(action) => {
+                let reset = matches!(action, Action::Reset(_));
+                if let Some(dispatch) = self.job_action(action) {
+                    return Task::perform(async move { dispatch.run() }, |message| message);
+                }
+                if reset && !self.session.stopped() {
+                    self.loading = true;
+                    return Self::models_task();
+                }
+                return iced::widget::operation::snap_to(
+                    "fixture-report",
+                    scrollable::RelativeOffset::START,
+                );
+            }
+            Message::Proposal(edit) => {
+                if self.session.selecting() {
+                    let previous = self.session.draft.text();
+                    self.session.draft.perform(edit);
+                    if self.session.draft.text().len() > MAX_PROMPT {
+                        self.session.draft = text_editor::Content::with_text(&previous);
+                    }
+                }
+            }
             Message::Navigate(page) => {
                 self.page = page;
                 if page != Page::Workspace {
@@ -149,6 +191,9 @@ impl App {
             Message::SettingsCategory(category) => self.category = category.min(SETTINGS.len() - 1),
             Message::ModelsLoaded(result) => {
                 self.loading = false;
+                if self.session.stopped() {
+                    return Task::none();
+                }
                 match result {
                     Ok(models) => {
                         self.selected = models.first().cloned();
@@ -166,13 +211,15 @@ impl App {
                         .push(("LardOS".into(), format!("Local model unavailable: {error}"))),
                 }
             }
-            Message::Select(model) if !self.stopped && self.active.is_none() => {
+            Message::Select(model)
+                if self.active.is_none() && (!self.session.shown || self.session.selecting()) =>
+            {
                 if self.models.contains(&model) {
                     self.selected = Some(model);
                 }
             }
             Message::Select(_) => {}
-            Message::Edit(action) if !self.stopped && self.active.is_none() => {
+            Message::Edit(action) if !self.session.shown && self.active.is_none() => {
                 self.editor.perform(action);
                 let value = self.editor.text();
                 if value.len() <= MAX_PROMPT {
@@ -183,7 +230,11 @@ impl App {
             }
             Message::Edit(_) => {}
             Message::Send => {
-                if self.stopped || self.active.is_some() || self.input.trim().is_empty() {
+                if self.session.shown
+                    || !self.session.chat_available()
+                    || self.active.is_some()
+                    || self.input.trim().is_empty()
+                {
                     return Task::none();
                 }
                 let Some(model) = self.selected.clone() else {
@@ -209,7 +260,12 @@ impl App {
                 ]);
             }
             Message::Finished(result) => {
-                self.active = None;
+                let Some(cancel) = self.active.take() else {
+                    return Task::none();
+                };
+                if cancel.load(Ordering::Acquire) || self.session.stopped() {
+                    return Task::none();
+                }
                 if self.smoke {
                     let passed = matches!(&result, Ok(text) if text.trim() == "READY");
                     println!(
@@ -217,7 +273,7 @@ impl App {
                         if passed { "passed" } else { "failed" }
                     );
                 }
-                if !self.stopped {
+                if !self.session.shown {
                     match result {
                         Ok(response) => self.messages.push(("Local AI".into(), response)),
                         Err(error) => self.messages.push(("LardOS".into(), error)),
@@ -226,14 +282,12 @@ impl App {
                 return iced::widget::operation::snap_to_end("chat-history");
             }
             Message::Stop => {
-                self.stopped = true;
                 if let Some(cancel) = &self.active {
                     cancel.store(true, Ordering::Release);
                 }
-                self.messages.push((
-                    "LardOS".into(),
-                    "Stopped. Restart the application to continue.".into(),
-                ));
+                self.session.stop();
+                self.focus = false;
+                self.page = Page::Workspace;
             }
         }
         Task::none()
@@ -300,11 +354,7 @@ impl App {
 
     fn workspace(&self) -> Element<'_, Message> {
         let actions = row![
-            pill(if self.stopped {
-                "Stopped"
-            } else {
-                "Place holder"
-            }),
+            pill(self.session.summary()),
             button(center_label("Projects", 15))
                 .height(42)
                 .padding([0, 16])
@@ -322,7 +372,11 @@ impl App {
         .spacing(8)
         .align_y(iced::Alignment::Center);
         let heading = row![
-            column![bold("LardOS", 31), muted("Place holder", 15)].spacing(0),
+            column![
+                bold(self.session.title(), 31),
+                muted(self.session.subtitle(), 15)
+            ]
+            .spacing(0),
             Space::new().width(Fill),
             actions
         ]
@@ -346,31 +400,14 @@ impl App {
         };
         let body: Element<'_, Message> = {
             let right = column![
-                panel(
-                    column![
-                        panel_heading("Approvals & blockers"),
-                        muted("Place holder", 13)
-                    ]
-                    .spacing(14)
-                )
-                .padding(self.panel_padding())
-                .width(Fill)
-                .height(Length::FillPortion(1)),
-                panel(
-                    column![
-                        panel_heading("Tasks & activity"),
-                        row![
-                            muted("Task", 11).width(Length::FillPortion(12)),
-                            muted("Assigned AI", 11).width(Length::FillPortion(10)),
-                            muted("Status", 11).width(Length::FillPortion(8))
-                        ],
-                        rule(),
-                        muted("Place holder", 13)
-                    ]
-                    .spacing(14)
-                )
-                .width(Fill)
-                .height(Length::FillPortion(2))
+                panel(column![panel_heading("Approvals & blockers"), self.approvals()].spacing(9))
+                    .padding(self.panel_padding())
+                    .width(Fill)
+                    .height(Length::FillPortion(1)),
+                panel(self.activity())
+                    .padding(self.panel_padding())
+                    .width(Fill)
+                    .height(Length::FillPortion(2))
             ]
             .spacing(gap)
             .width(Length::FillPortion(portions[2]))
@@ -402,9 +439,9 @@ impl App {
     fn progress(&self) -> iced::widget::Container<'_, Message> {
         let overall = column![
             row![
-                bold("Overall completion", 14),
+                bold("Tested patches", 14),
                 Space::new().width(Fill),
-                muted("Place holder", 14)
+                muted(self.session.test_count(), 14)
             ]
             .align_y(iced::Alignment::Center),
             bar(12.0),
@@ -412,14 +449,14 @@ impl App {
         ]
         .spacing(15);
         let mut items = column![].spacing(0).height(Fill);
-        for index in 0..7 {
+        for (index, (label, status)) in self.session.steps().into_iter().enumerate() {
             let item = column![
-                row![
-                    bold("Place holder", 13),
-                    Space::new().width(Fill),
-                    muted("—", 12)
-                ],
-                bar(6.0)
+                row![bold(label, 13), Space::new().width(Fill), muted(status, 12)],
+                bar(6.0).style(move |theme| if status == "Done" {
+                    flat(color(37, 92, 68))
+                } else {
+                    bar_style(theme)
+                })
             ]
             .spacing(8);
             let centered = container(item).center_y(Fill).width(Fill).height(Fill);
@@ -458,19 +495,43 @@ impl App {
             .style(model_style)
             .text_size(12)
             .padding([6, 8]);
+        let compact = self.size.width < 1250. && !self.focus;
+        let picker: Element<'_, Message> = if !self.session.shown || self.session.selecting() {
+            model.width(if compact { 115 } else { 172 }).into()
+        } else {
+            Space::new().into()
+        };
         let chat_head = container(
             row![
                 icon_box(37.0),
                 column![
-                    bold("Local AI lead", 14),
-                    muted("LardOS project conversation", 12)
+                    bold(
+                        if self.session.shown {
+                            "Controller"
+                        } else {
+                            "Local AI lead"
+                        },
+                        14
+                    ),
+                    muted(
+                        if compact {
+                            "Local only"
+                        } else if self.session.shown {
+                            "Supervised fixture"
+                        } else {
+                            "LardOS project conversation"
+                        },
+                        12
+                    )
                 ]
                 .spacing(1),
                 Space::new().width(Fill),
-                model,
+                picker,
                 button(bold(
                     if self.focus {
                         "Restore layout"
+                    } else if compact {
+                        "Expand"
                     } else {
                         "⛶  Expand chat"
                     },
@@ -486,9 +547,11 @@ impl App {
         )
         .padding(if self.focus { [18, 24] } else { [16, 16] })
         .width(Fill);
-        let conversation: Element<'_, Message> = if self.messages.is_empty() {
+        let conversation: Element<'_, Message> = if self.session.shown {
+            self.report()
+        } else if self.messages.is_empty() {
             container(
-                column![icon_box(50.0), bold("Place holder", 25)]
+                column![icon_box(50.0), bold("Local conversation", 22)]
                     .spacing(18)
                     .align_x(iced::Alignment::Center),
             )
@@ -510,30 +573,42 @@ impl App {
             .height(Fill)
             .into()
         };
-        let can_send = !self.stopped
-            && self.active.is_none()
-            && self.selected.is_some()
-            && !self.input.trim().is_empty();
-        let input = text_editor(&self.editor)
-            .placeholder("Message LardOS…")
-            .style(editor_style)
-            .size(15)
-            .padding(0)
-            .height(58)
-            .key_binding(|key| {
-                if key.key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)
-                    && !key.modifiers.shift()
-                {
-                    Some(text_editor::Binding::Custom(Message::Send))
-                } else {
-                    text_editor::Binding::from_key_press(key)
-                }
+        let (input, send) = if self.session.shown {
+            let draft = text_editor(&self.session.draft).placeholder(if self.session.selecting() {
+                "Optional: paste proposal JSON for offline checks…"
+            } else {
+                "Read-only controller report"
             });
-        let input = if !self.stopped && self.active.is_none() {
-            input.on_action(Message::Edit)
+            let draft = if self.session.selecting() {
+                draft.on_action(Message::Proposal)
+            } else {
+                draft
+            };
+            (draft, self.imported_approval())
         } else {
-            input
+            let can_send = self.session.chat_available()
+                && self.active.is_none()
+                && self.selected.is_some()
+                && !self.input.trim().is_empty();
+            let input = text_editor(&self.editor)
+                .placeholder("Message LardOS…")
+                .key_binding(|key| {
+                    if key.key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)
+                        && !key.modifiers.shift()
+                    {
+                        Some(text_editor::Binding::Custom(Message::Send))
+                    } else {
+                        text_editor::Binding::from_key_press(key)
+                    }
+                });
+            let input = if self.active.is_none() {
+                input.on_action(Message::Edit)
+            } else {
+                input
+            };
+            (input, can_send.then_some(Message::Send))
         };
+        let input = input.style(editor_style).size(15).padding(0).height(58);
         let compose = container(
             column![
                 container(input).height(58).align_y(iced::Alignment::Start),
@@ -542,11 +617,18 @@ impl App {
                         .style(ghost_style)
                         .padding([10, 14]),
                     Space::new().width(Fill),
-                    button(center_label("Send ↑", 15))
-                        .style(primary_style)
-                        .height(42)
-                        .padding([0, 16])
-                        .on_press_maybe(if can_send { Some(Message::Send) } else { None })
+                    button(center_label(
+                        if self.session.shown {
+                            "Approve JSON"
+                        } else {
+                            "Send ↑"
+                        },
+                        15
+                    ))
+                    .style(primary_style)
+                    .height(42)
+                    .padding([0, 16])
+                    .on_press_maybe(send)
                 ]
                 .align_y(iced::Alignment::Center)
             ]
@@ -581,27 +663,27 @@ impl App {
                     icon_box(54.0),
                     column![
                         kicker("Active project"),
-                        bold("LardOS", 31),
-                        muted("Place holder", 15)
+                        bold(self.session.title(), 31),
+                        muted(self.session.subtitle(), 15)
                     ],
                     Space::new().width(Fill),
-                    pill("Place holder")
+                    pill(self.session.summary())
                 ]
                 .spacing(12)
                 .align_y(iced::Alignment::Center),
                 Space::new().height(Fill),
                 column![
                     row![
-                        bold("Overall progress", 14),
+                        bold("Tested patches", 14),
                         Space::new().width(Fill),
-                        muted("Place holder", 15)
+                        muted(self.session.test_count(), 15)
                     ],
                     bar(10.0)
                 ]
                 .spacing(24),
                 Space::new().height(Fill),
                 row![
-                    muted("Place holder", 15),
+                    muted("No integration permissions", 15),
                     Space::new().width(Fill),
                     button(center_label("Open project  →", 15))
                         .height(42)
@@ -617,11 +699,16 @@ impl App {
         .style(panel_style)
         .width(Fill)
         .height(Length::FillPortion(165));
-        let approvals =
-            panel(column![bold("Approvals & blockers", 22), muted("Place holder", 14)].spacing(18))
-                .padding(22)
-                .width(Fill)
-                .height(Length::FillPortion(75));
+        let approvals = panel(
+            column![
+                bold("Approvals & blockers", 22),
+                muted(self.session.notice(), 14)
+            ]
+            .spacing(18),
+        )
+        .padding(22)
+        .width(Fill)
+        .height(Length::FillPortion(75));
         let shortcuts = row![
             shortcut("Projects", "Browse repositories", false, Page::Projects),
             shortcut("Settings", "System and integrations", true, Page::Settings)
@@ -658,30 +745,49 @@ impl App {
         ]
         .spacing(12)
         .align_y(iced::Alignment::Start);
-        let tile = button(
-            column![
-                icon_box(48.0),
-                column![bold("LardOS", 22), muted("Place holder", 15)].spacing(3),
-                column![bar(8.0), muted("Place holder", 12)].spacing(6),
+        let tile = |title, scope, status, action| {
+            button(
                 column![
-                    rule(),
-                    row![
-                        bold("Open project", 15),
-                        Space::new().width(Fill),
-                        bold("→", 15)
+                    icon_box(48.0),
+                    column![bold(title, 22), muted(scope, 15)].spacing(3),
+                    column![bar(8.0), muted(status, 12)].spacing(6),
+                    column![
+                        rule(),
+                        row![
+                            bold("Open project", 15),
+                            Space::new().width(Fill),
+                            bold("→", 15)
+                        ]
                     ]
+                    .spacing(14)
                 ]
-                .spacing(14)
-            ]
-            .spacing(12)
-            .height(Fill),
-        )
-        .style(tile_style)
-        .padding(24)
-        .width(254)
-        .height(254)
-        .on_press(Message::Navigate(Page::Workspace));
-        column![heading, tile].spacing(24).height(Fill).into()
+                .spacing(12)
+                .height(Fill),
+            )
+            .style(tile_style)
+            .padding(24)
+            .width(254)
+            .height(254)
+            .on_press_maybe(action)
+        };
+        let projects = row![
+            tile(
+                "LardOS",
+                "Local chat",
+                "Self-development disabled",
+                self.session
+                    .chat_available()
+                    .then_some(Message::Job(Action::Chat))
+            ),
+            tile(
+                "Addition fixture",
+                "Disposable Git project",
+                "One supervised task",
+                self.active.is_none().then_some(Message::Job(Action::Open))
+            )
+        ]
+        .spacing(18);
+        column![heading, projects].spacing(24).height(Fill).into()
     }
 
     fn settings(&self) -> Element<'_, Message> {
@@ -708,10 +814,17 @@ impl App {
         ]
         .spacing(0);
         for (index, label) in SETTING_ROWS[self.category].iter().enumerate() {
-            let value = if self.category == 1 && *label == "Inference runtime" {
-                "Ollama on localhost"
-            } else {
-                "Place holder"
+            let value = match (self.category, *label) {
+                (1, "Inference runtime") => "Ollama on localhost",
+                (2, _) | (3, _) | (6, "Unattended execution" | "Host OS modification") => {
+                    "Disabled"
+                }
+                (6, "Dedicated-drive isolation") => "Unverified",
+                (6, "Zero additional spending") => "No paid operations",
+                (6, "Computer-operation authority") => "Controller • fixture only",
+                (6, "Emergency stop") if self.session.stopped() => "Locked",
+                (6, "Emergency stop") => "Stop All available",
+                _ => "Place holder",
             };
             let entry = container(
                 row![bold(label, 14), Space::new().width(Fill), muted(value, 13)]
@@ -887,14 +1000,17 @@ fn bar<'a>(height: f32) -> iced::widget::Container<'a, Message> {
     container(Space::new())
         .width(Fill)
         .height(height)
-        .style(|_| container::Style {
-            background: Some(Background::Color(color(36, 40, 43))),
-            border: Border {
-                radius: 3.0.into(),
-                ..Border::default()
-            },
-            ..Default::default()
-        })
+        .style(bar_style)
+}
+fn bar_style(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color(36, 40, 43))),
+        border: Border {
+            radius: 3.0.into(),
+            ..Border::default()
+        },
+        ..Default::default()
+    }
 }
 fn flat(c: Color) -> container::Style {
     container::Style {
@@ -1124,6 +1240,31 @@ fn model_style(
 mod tests {
     use super::*;
 
+    pub(super) struct Root(pub(super) std::path::PathBuf);
+
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    pub(super) fn fixture_app() -> (Root, App) {
+        use std::os::unix::fs::DirBuilderExt;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "lardos-iced-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
+        let root = Root(path);
+        let (app, _) = App::with_controller(Ok(Supervisor::open_in(&root.0).unwrap()));
+        (root, app)
+    }
+
     fn layout_for(app: &App, renderer: &mut iced::Renderer) -> iced::advanced::layout::Node {
         let mut view = app.view();
         let mut tree = iced::advanced::widget::Tree::new(view.as_widget());
@@ -1139,7 +1280,7 @@ mod tests {
         fn content_child(node: &iced::advanced::layout::Node) -> iced::Rectangle {
             node.children()[0].children()[1].children()[0].bounds()
         }
-        let (mut app, _) = App::boot();
+        let (_root, mut app) = fixture_app();
         let mut renderer = iced::Renderer::new(Font::with_name("Noto Sans"), 15.0.into());
         let normal = content_child(&layout_for(&app, &mut renderer));
         assert_eq!(normal.width, 1352.0);
@@ -1157,7 +1298,7 @@ mod tests {
         use iced::advanced::{
             layout, mouse, renderer::Headless, widget::Tree, Layout, Renderer as _,
         };
-        let (mut app, _) = App::boot();
+        let (_root, mut app) = fixture_app();
         let mut renderer = iced::Renderer::new(Font::with_name("Noto Sans"), 15.0.into());
         for focus in [false, true] {
             app.focus = focus;
@@ -1203,7 +1344,7 @@ mod tests {
     #[test]
     #[ignore = "manual view construction timing"]
     fn bench_view_construction() {
-        let (app, _) = App::boot();
+        let (_root, app) = fixture_app();
         let start = std::time::Instant::now();
         for _ in 0..100 {
             std::hint::black_box(app.view());
@@ -1213,7 +1354,7 @@ mod tests {
 
     #[test]
     fn editor_preserves_multiline_input_and_rejects_oversized_paste() {
-        let (mut app, _) = App::boot();
+        let (_root, mut app) = fixture_app();
         let paste = |value: &str| {
             Message::Edit(text_editor::Action::Edit(text_editor::Edit::Paste(
                 Arc::new(value.to_owned()),
@@ -1238,7 +1379,7 @@ mod tests {
 
     #[test]
     fn stop_blocks_submission_and_discards_late_results() {
-        let (mut app, _) = App::boot();
+        let (_root, mut app) = fixture_app();
         let model = Choice(LocalModel {
             name: "fixture".into(),
             digest: "a".repeat(64),
@@ -1252,7 +1393,7 @@ mod tests {
         assert!(cancel.load(Ordering::Acquire));
         let _ = app.update(Message::Finished(Ok("late".into())));
         let _ = app.update(Message::Send);
-        assert!(app.stopped);
+        assert!(app.session.stopped());
         assert!(app.messages.iter().all(|(_, body)| body != "late"));
         assert!(app.active.is_none());
     }

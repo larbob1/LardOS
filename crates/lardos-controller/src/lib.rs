@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 pub mod development_loop;
+#[cfg(target_os = "linux")]
+pub mod supervised;
 pub mod local_model;
 #[cfg(target_os = "linux")]
 pub mod local_ui;

@@ -1,0 +1,207 @@
+//! Headless Iced pointer events over real, generated Git fixtures.
+use super::*;
+use crate::tests::fixture_app;
+use iced::advanced::{
+    clipboard, layout, mouse,
+    widget::{Id, Operation, Tree},
+    Layout, Shell,
+};
+
+#[derive(Default)]
+struct Labels(Vec<(String, iced::Rectangle)>);
+
+impl Operation for Labels {
+    fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
+        visit(self);
+    }
+
+    fn text(&mut self, _: Option<&Id>, bounds: iced::Rectangle, value: &str) {
+        self.0.push((value.to_owned(), bounds));
+    }
+}
+
+fn pointer(app: &App, label: &str) -> Message {
+    let renderer = iced::Renderer::new(Font::with_name("Noto Sans"), 15.0.into());
+    let mut view = app.view();
+    let mut tree = Tree::new(view.as_widget());
+    let node = view.as_widget_mut().layout(
+        &mut tree,
+        &renderer,
+        &layout::Limits::new(iced::Size::ZERO, app.size),
+    );
+    let mut labels = Labels::default();
+    view.as_widget_mut()
+        .operate(&mut tree, Layout::new(&node), &renderer, &mut labels);
+    let bounds = labels
+        .0
+        .iter()
+        .find(|(name, _)| name == label)
+        .unwrap_or_else(|| panic!("Missing {label} in {:?}", labels.0))
+        .1;
+    let viewport = iced::Rectangle::with_size(app.size);
+    assert!(
+        bounds.width > 5. && bounds.height > 5. && viewport.contains(bounds.center()),
+        "Unreachable {label} {bounds:?}"
+    );
+    let mut messages = Vec::new();
+    for event in [
+        mouse::Event::ButtonPressed(mouse::Button::Left),
+        mouse::Event::ButtonReleased(mouse::Button::Left),
+    ] {
+        view.as_widget_mut().update(
+            &mut tree,
+            &iced::Event::Mouse(event),
+            Layout::new(&node),
+            mouse::Cursor::Available(bounds.center()),
+            &renderer,
+            &mut clipboard::Null,
+            &mut Shell::new(&mut messages),
+            &viewport,
+        );
+    }
+    assert_eq!(
+        messages.len(),
+        1,
+        "Expected one action for {label} at {bounds:?}"
+    );
+    messages.pop().unwrap()
+}
+
+fn click(app: &mut App, label: &str) {
+    let message = pointer(app, label);
+    // Resolve the same dispatch on this thread without an OS window, a
+    // network request at startup, or a separate executor in the test.
+    if let Message::Job(action @ Action::Start(_)) = message {
+        let work = app.job_action(action).unwrap();
+        let _ = app.update(work.run());
+    } else {
+        let _ = app.update(message);
+    }
+}
+
+#[test]
+fn owner_selects_approves_inspects_and_accepts_exact_rehearsal() {
+    let (root, mut app) = fixture_app();
+    app.size = iced::Size::new(900., 600.);
+    click(&mut app, "Projects");
+    click(&mut app, "Addition fixture");
+    assert!(app.session.selecting());
+    click(&mut app, "Rehearse");
+    assert_eq!(app.session.stage(), Stage::Approved);
+    click(&mut app, "Start rehearsal");
+    assert_eq!(
+        app.session.stage(),
+        Stage::Review,
+        "{:?}",
+        app.session.error
+    );
+    let snapshot = app.session.snapshot.as_ref().unwrap().clone();
+    assert_eq!(snapshot.revision.len(), 64);
+    assert!(snapshot.detail.contains("diff --git"));
+    assert!(snapshot.detail.contains("5/5"));
+    let _ = app.update(Message::Job(Action::Decide(
+        snapshot.id,
+        snapshot.revision.clone(),
+        true,
+    )));
+    assert_eq!(app.session.stage(), Stage::Review);
+    click(&mut app, "Inspect patch");
+    click(&mut app, "Accept");
+    assert_eq!(app.session.stage(), Stage::Accepted);
+    drop(app);
+    let saved = Supervisor::open_in(&root.0).unwrap().snapshot();
+    assert_eq!(saved.revision, snapshot.revision);
+    assert_eq!(saved.stage, Stage::Accepted);
+}
+
+#[test]
+fn imported_proposal_is_separate_from_chat_and_can_be_rejected() {
+    let (_root, mut app) = fixture_app();
+    app.input = "private draft".into();
+    click(&mut app, "Open fixture");
+    let proposal = r#"{"tool":"propose_patch","path":"src/lib.rs","patch":"left + right"}"#;
+    let _ = app.update(Message::Proposal(text_editor::Action::Edit(
+        text_editor::Edit::Paste(Arc::new(proposal.into())),
+    )));
+    let _ = app.update(Message::Send);
+    assert_eq!(app.input, "private draft");
+    assert!(app.active.is_none());
+    click(&mut app, "Approve JSON");
+    click(&mut app, "Start checks");
+    click(&mut app, "Inspect patch");
+    let old = pointer(&app, "Accept");
+    click(&mut app, "Reject");
+    assert_eq!(app.session.stage(), Stage::Rejected);
+    click(&mut app, "New task");
+    let _ = app.update(old);
+    assert_eq!(app.session.stage(), Stage::Selected);
+    assert!(app.session.draft.text().is_empty());
+}
+
+#[test]
+fn local_selection_binds_digest_and_cannot_bypass_isolation() {
+    let (_root, mut app) = fixture_app();
+    let model = LocalModel {
+        name: "synthetic:fixture".into(),
+        digest: "b".repeat(64),
+    };
+    let _ = app.update(Message::ModelsLoaded(Ok(vec![Choice(model.clone())])));
+    click(&mut app, "Open fixture");
+    click(&mut app, "Approve local job");
+    assert_eq!(
+        app.session.snapshot.as_ref().unwrap().mode,
+        Some(Mode::Local(model))
+    );
+    click(&mut app, "Start local job");
+    assert_eq!(app.session.stage(), Stage::Blocked);
+    assert!(app.session.snapshot.as_ref().unwrap().revision.is_empty());
+    assert!(app.session.error.is_some());
+}
+
+#[test]
+fn stop_survives_reopen_and_queued_work_cannot_restart_it() {
+    let (root, mut app) = fixture_app();
+    click(&mut app, "Open fixture");
+    click(&mut app, "Rehearse");
+    let Message::Job(start) = pointer(&app, "Start rehearsal") else {
+        panic!()
+    };
+    let work = app.job_action(start).unwrap();
+    let _ = app.update(Message::ToggleFocus);
+    click(&mut app, "■   Stop All");
+    let _ = app.update(work.run());
+    assert_eq!(app.session.stage(), Stage::Stopped);
+    assert!(!app.focus);
+    drop(app);
+    let (mut reopened, _) = App::with_controller(Supervisor::open_in(&root.0));
+    assert_eq!(reopened.session.stage(), Stage::Stopped);
+    assert!(!reopened.loading);
+    click(&mut reopened, "Acknowledge stop");
+    assert_eq!(reopened.session.stage(), Stage::Idle);
+    assert!(reopened.active.is_none());
+}
+
+#[test]
+fn closing_before_dispatch_revokes_approval_and_missing_controller_denies_work() {
+    let (root, mut app) = fixture_app();
+    click(&mut app, "Open fixture");
+    click(&mut app, "Rehearse");
+    let Message::Job(start) = pointer(&app, "Start rehearsal") else {
+        panic!()
+    };
+    let work = app.job_action(start).unwrap();
+    drop(app);
+    assert!(matches!(
+        work.run(),
+        Message::Job(Action::Returned(_, Err(_)))
+    ));
+    assert_eq!(
+        Supervisor::open_in(&root.0).unwrap().snapshot().stage,
+        Stage::Stopped
+    );
+    let (mut locked, _) = App::with_controller(Err("busy".into()));
+    let _ = locked.update(Message::Job(Action::Open));
+    assert!(locked.session.stopped());
+    assert!(!locked.loading);
+    assert!(locked.job_action(Action::Start(1)).is_none());
+}

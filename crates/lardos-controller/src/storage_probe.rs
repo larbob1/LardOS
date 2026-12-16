@@ -88,7 +88,7 @@ impl StorageCapacity {
     }
 }
 
-fn read_capacity(directory: &File) -> Result<StorageCapacity, StorageError> {
+pub(crate) fn read_capacity(directory: &File) -> Result<StorageCapacity, StorageError> {
     let stats = fstatvfs(directory).map_err(|error| {
         StorageError::CapacityUnavailable(io::Error::from_raw_os_error(error as i32).kind())
     })?;

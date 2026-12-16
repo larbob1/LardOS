@@ -401,7 +401,7 @@ fn request_cancellable(
     Reader::parse(&response_body(&response)?)
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     if name.is_empty() || name.len() > 200 || name.to_ascii_lowercase().contains("cloud") {
         return false;
     }
@@ -419,7 +419,7 @@ fn valid_name(name: &str) -> bool {
     path.split('/').all(valid_part) && tag.is_none_or(valid_part)
 }
 
-fn valid_digest(digest: &str) -> bool {
+pub(crate) fn valid_digest(digest: &str) -> bool {
     digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 

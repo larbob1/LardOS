@@ -1,0 +1,404 @@
+//! Owner-driven, single-project fixture. No integration or activation API.
+//! Only the controller may move the journal between states. A desktop click
+//! records a fixture decision, never authenticated production approval.
+mod isolation;
+mod journal;
+mod repository;
+mod state;
+
+use crate::local_model::{self, LocalModel};
+use journal::Journal;
+use state::{Action, Event, State};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Rehearsal,
+    Imported(String),
+    Local(LocalModel),
+}
+
+impl Mode {
+    fn validated(self) -> Result<Self, &'static str> {
+        match self {
+            Self::Imported(raw) => repository::normalize(&raw).map(Self::Imported),
+            Self::Local(ref m)
+                if !local_model::valid_name(&m.name) || !local_model::valid_digest(&m.digest) =>
+            {
+                Err("Invalid local model identity.")
+            }
+            other => Ok(other),
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    #[default]
+    Idle,
+    Selected,
+    Approved,
+    Running,
+    Review,
+    Accepted,
+    Rejected,
+    Blocked,
+    Stopped,
+    Incident,
+}
+
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub id: u64,
+    pub stage: Stage,
+    pub mode: Option<Mode>,
+    pub summary: String,
+    pub detail: String,
+    pub revision: String,
+}
+
+const STALE: &str = "Revoked or stale job. No result accepted.";
+const LOCKED: &str = "Controller unavailable. Fixture actions locked.";
+const CHANGED: &str = "Fixture changed or no longer verifiable. Locked for incident review.";
+const ABORTED: &str =
+    "Job interrupted. No replay. Check the generated repository and process cleanup.";
+
+struct Controller {
+    journal: Journal,
+    state: State,
+    active: Option<Arc<AtomicBool>>,
+}
+
+fn now() -> Result<u64, &'static str> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|_| "Clock unavailable.")
+}
+
+impl Controller {
+    fn lock_down(&mut self, reason: &'static str) {
+        if let Some(flag) = &self.active {
+            flag.store(true, Ordering::Release);
+        }
+        self.state.stage = Stage::Incident;
+        self.state.reason = reason.into();
+    }
+
+    fn record(&mut self, id: u64, action: Action) -> Result<(), &'static str> {
+        let mut next = self.state.clone();
+        let event = Event {
+            id,
+            at: now()?,
+            action,
+        };
+        next.apply(event.clone())?;
+        if let Err(reason) = self.journal.append(&event) {
+            self.lock_down(reason);
+            return Err(reason);
+        }
+        self.state = next;
+        Ok(())
+    }
+
+    fn validate(&mut self) -> Result<(), &'static str> {
+        if let Err(e) = self.journal.check() {
+            self.lock_down(e);
+            return Err(e);
+        }
+        if self.state.stage == Stage::Incident {
+            return Err(LOCKED);
+        }
+        Ok(())
+    }
+
+    fn check_approval(&mut self, id: u64, stage: Stage, limit: u64) -> Result<(), &'static str> {
+        self.validate()?;
+        if self.state.stage != stage || self.state.id != id {
+            return Err(STALE);
+        }
+        if !now()?
+            .checked_sub(self.state.since)
+            .is_some_and(|age| age < limit)
+        {
+            self.record(
+                id,
+                Action::Block(
+                    "Approval expired or clock changed. Select the project again.".into(),
+                ),
+            )?;
+            return Err(STALE);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct Supervisor(Arc<Mutex<Controller>>);
+
+impl Supervisor {
+    /// Portable, private development data beside this build. No fallback path.
+    pub fn open() -> Result<Self, String> {
+        let exe = std::env::current_exe().map_err(|_| LOCKED)?;
+        Self::open_in(exe.parent().ok_or(LOCKED)?)
+    }
+
+    /// Only the parent of a new fixed-name synthetic store can be selected.
+    /// There is no API to import a repository or select an arbitrary file.
+    pub fn open_in(parent: &Path) -> Result<Self, String> {
+        let (journal, state) = Journal::open(parent)?;
+        let mut c = Controller {
+            journal,
+            state,
+            active: None,
+        };
+        let id = c.state.id;
+        match c.state.stage {
+            Stage::Stopped if c.state.draining => c.record(id, Action::Incident(ABORTED.into()))?,
+            Stage::Running => c.record(id, Action::Incident(ABORTED.into()))?,
+            Stage::Approved => c.record(
+                id,
+                Action::Block("Previous session ended. Approve a fresh task.".into()),
+            )?,
+            Stage::Review | Stage::Accepted => {
+                let evidence = c.state.evidence.as_ref().ok_or(CHANGED)?;
+                if repository::verify(&c.journal.job(id), evidence, &AtomicBool::new(false))
+                    .is_err()
+                {
+                    c.record(id, Action::Incident(CHANGED.into()))?;
+                }
+            }
+            _ => {}
+        }
+        Ok(Self(Arc::new(Mutex::new(c))))
+    }
+
+    fn controller(&self) -> MutexGuard<'_, Controller> {
+        self.0.lock().unwrap_or_else(|e| {
+            let mut c = e.into_inner();
+            c.lock_down(LOCKED);
+            c
+        })
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        let mut c = self.controller();
+        let _ = c.validate();
+        c.state.snapshot()
+    }
+
+    pub fn select(&self) -> Result<(), String> {
+        let mut c = self.controller();
+        c.validate()?;
+        c.journal.headroom()?;
+        let id = c.state.id.checked_add(1).ok_or(LOCKED)?;
+        c.record(id, Action::Select)?;
+        Ok(())
+    }
+
+    pub fn approve(&self, id: u64, mode: Mode) -> Result<(), String> {
+        let mut c = self.controller();
+        c.validate()?;
+        c.journal.headroom()?;
+        c.record(id, Action::Approve(mode.validated()?))?;
+        Ok(())
+    }
+
+    fn begin(&self, id: u64) -> Result<Job, &'static str> {
+        let mut c = self.controller();
+        c.check_approval(id, Stage::Approved, state::APPROVAL_SECONDS)?;
+        if c.active.is_some() {
+            return Err(STALE);
+        }
+        c.journal.headroom()?;
+        let mode = c.state.mode.clone().ok_or(STALE)?;
+        let job = Job {
+            id,
+            mode,
+            root: c.journal.job(id),
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        // Durable intent before preflight, inference, directory creation or Git.
+        c.record(id, Action::Start)?;
+        c.active = Some(job.cancel.clone());
+        Ok(job)
+    }
+
+    /// Blocking by design. GUI dispatches on its worker and independently
+    /// polls authoritative state. No lock is held across inference or tests.
+    pub fn start(&self, id: u64) -> Result<(), String> {
+        let job = self.begin(id)?;
+        let result = job.run(self);
+        self.finish(&job, result).map_err(str::to_owned)
+    }
+
+    fn finish(
+        &self,
+        job: &Job,
+        result: Result<repository::Evidence, &'static str>,
+    ) -> Result<(), &'static str> {
+        let mut c = self.controller();
+        if !c
+            .active
+            .as_ref()
+            .is_some_and(|f| Arc::ptr_eq(f, &job.cancel))
+        {
+            return Err(STALE);
+        }
+        c.active = None;
+        if job.cancel.load(Ordering::Acquire) {
+            if c.state.stage == Stage::Stopped && c.state.draining {
+                c.record(job.id, Action::Drained)?;
+            }
+            return Err(STALE);
+        }
+        c.check_approval(job.id, Stage::Running, state::APPROVAL_SECONDS)?;
+        match result {
+            Ok(e) => {
+                if let Err(reason) = c.record(job.id, Action::Tested(e)) {
+                    if c.state.stage == Stage::Running {
+                        c.record(job.id, Action::Block(reason.into()))?;
+                    }
+                    return Err(reason);
+                }
+                Ok(())
+            }
+            Err(repository::STALE | repository::UNSAFE) => {
+                c.record(job.id, Action::Incident(CHANGED.into()))?;
+                Err(CHANGED)
+            }
+            Err(reason) => {
+                c.record(job.id, Action::Block(reason.into()))?;
+                Err(reason)
+            }
+        }
+    }
+
+    pub fn decide(&self, id: u64, revision: &str, accept: bool) -> Result<(), String> {
+        let mut c = self.controller();
+        c.validate()?;
+        if id != c.state.id || revision != c.state.revision() {
+            return Err(STALE.into());
+        }
+        if !accept {
+            c.record(id, Action::Reject(revision.into()))?;
+            return Ok(());
+        }
+        c.check_approval(id, Stage::Review, state::REVIEW_SECONDS)?;
+        let evidence = c.state.evidence.clone().ok_or(STALE)?;
+        let root = c.journal.job(id);
+        drop(c);
+        // The worker never gets a decision handle. Even an exact SHA must
+        // still correspond to the same private files and actual check record.
+        let verified = repository::verify(&root, &evidence, &AtomicBool::new(false));
+        let mut c = self.controller();
+        c.check_approval(id, Stage::Review, state::REVIEW_SECONDS)?;
+        if verified.is_err() || c.state.evidence.as_ref() != Some(&evidence) {
+            c.record(id, Action::Incident(CHANGED.into()))?;
+            return Err(CHANGED.into());
+        }
+        c.record(id, Action::Accept(revision.into()))?;
+        Ok(())
+    }
+
+    pub fn stop(&self) -> Result<(), String> {
+        let mut c = self.controller();
+        if let Some(cancel) = &c.active {
+            cancel.store(true, Ordering::Release);
+        }
+        c.validate()?;
+        let id = c.state.id;
+        if c.state.stage != Stage::Stopped {
+            if let Err(e) = c.record(id, Action::Stop) {
+                c.lock_down(e);
+                return Err(e.into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn reset(&self, id: u64) -> Result<(), String> {
+        let mut c = self.controller();
+        c.validate()?;
+        if c.active.is_some() {
+            return Err("Wait for the stopped job to exit.".into());
+        }
+        c.journal.headroom()?;
+        c.record(id, Action::Reset)?;
+        Ok(())
+    }
+}
+
+struct Job {
+    id: u64,
+    mode: Mode,
+    root: PathBuf,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Job {
+    fn run(&self, engine: &Supervisor) -> Result<repository::Evidence, &'static str> {
+        let cancel = &*self.cancel;
+        let check = || {
+            if cancel.load(Ordering::Acquire) {
+                Err(STALE)
+            } else {
+                Ok(())
+            }
+        };
+        check()?;
+        let proposal = match &self.mode {
+            Mode::Rehearsal => state::SAMPLE.to_owned(),
+            Mode::Imported(text) => text.clone(),
+            Mode::Local(model) => {
+                isolation::capability_check()?;
+                check()?;
+                require_isolated_inference(model)?;
+                isolation::preflight(cancel)?;
+                local_model::generate_cancellable(model, &repository::prompt(), cancel)
+                    .map_err(|_| "Local inference failed, stopped or model identity changed.")?
+            }
+        };
+        check()?;
+        // Normalize *again* at the effect boundary, independently of approval.
+        let raw = repository::normalize(&proposal)?;
+        let directory = {
+            let mut c = engine.controller();
+            check()?;
+            c.check_approval(self.id, Stage::Running, state::APPROVAL_SECONDS)?;
+            if !c
+                .active
+                .as_ref()
+                .is_some_and(|flag| Arc::ptr_eq(flag, &self.cancel))
+            {
+                return Err(STALE);
+            }
+            c.journal.create_job(self.id)?
+        };
+        let evidence = repository::propose(&self.root, &directory, &raw, cancel)?;
+        check()?;
+        if matches!(self.mode, Mode::Local(_)) {
+            isolation::compile_and_test(&evidence.source, cancel)?;
+        }
+        repository::verify(&self.root, &evidence, cancel)?;
+        check()?;
+        Ok(evidence)
+    }
+}
+
+// A pre-existing loopback server and an installed digest cannot establish
+// outbound network denial, credential isolation, resource limits, artifact
+// provenance or server-side cancellation. No owner or GUI override.
+fn require_isolated_inference(_model: &LocalModel) -> Result<(), &'static str> {
+    Err("Installed server lacks verified inference isolation, artifact provenance and owned cancellation. Local execution disabled.")
+}
+
+#[cfg(test)]
+mod tests;
