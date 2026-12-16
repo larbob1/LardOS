@@ -312,6 +312,31 @@ impl Engine {
         Ok(())
     }
 
+    /// Owner-selected fixture root. The channel caller supplies the directory,
+    /// never the model. This fixture does not authenticate a real user.
+    fn bind_fixture_repository(&self, id: u64, path: &Path) -> Result<(), String> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let mut c = self.controller();
+        c.check_approval(id, Stage::Approved, state::APPROVAL_SECONDS)?;
+        if !path.is_absolute() || path.canonicalize().map_err(|_| LOCKED)? != path {
+            return Err(LOCKED.into());
+        }
+        let root = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags((nix::fcntl::OFlag::O_DIRECTORY | nix::fcntl::OFlag::O_NOFOLLOW).bits())
+            .open(path).map_err(|_| LOCKED)?;
+        let pinned = root.metadata().map_err(|_| LOCKED)?;
+        let visible = std::fs::symlink_metadata(path).map_err(|_| LOCKED)?;
+        if !pinned.is_dir() || pinned.uid() != nix::unistd::geteuid().as_raw()
+            || (pinned.dev(), pinned.ino()) != (visible.dev(), visible.ino())
+        {
+            return Err(LOCKED.into());
+        }
+        let (_, project, _) = c.admission.ok_or(LOCKED)?;
+        c.app.authorize_fixture_repository(MockRole::Owner, project, root)
+            .map_err(|_| LOCKED.to_owned())
+    }
+
     fn begin(&self, id: u64) -> Result<Job, &'static str> {
         let mut c = self.controller();
         c.check_approval(id, Stage::Approved, state::APPROVAL_SECONDS)?;
