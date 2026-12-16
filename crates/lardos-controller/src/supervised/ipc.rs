@@ -341,6 +341,22 @@ impl Supervisor {
         let path = path.to_str().ok_or(BAD)?;
         self.request(&["bind-fixture-repository", &id.to_string(), path]).map(drop)
     }
+    /// Read one request through the private fixture controller channel.
+    pub fn read_fixture_repository(&self, id: u64, request: &str) -> Result<String, String> {
+        let mut conn = self.0.lock().map_err(|_| BAD)?;
+        let seq = conn.seq.checked_add(1).ok_or(BAD)?;
+        conn.seq = seq;
+        let stream = conn.stream.as_mut().ok_or(BAD)?;
+        let fields = send(stream, seq, &["read-fixture-repository", &id.to_string(), request])
+            .and_then(|_| receive(stream, seq, 16384, None))
+            .map_err(|_| BAD.to_owned())?;
+        match fields.as_slice() {
+            [status, data] if status == "ok" => Ok(data.clone()),
+            [status, reason] if status == "error" => Err(reason.clone()),
+            _ => Err(BAD.into()),
+        }
+    }
+
     pub fn start(&self, id: u64) -> Result<(), String> {
         let reply = self.request(&["start", &id.to_string()])?;
         self.await_stage(id, reply, Stage::Running, Stage::Review)
@@ -467,6 +483,24 @@ fn serve(mut stream: Channel, engine: Engine, parent: Option<i32>) -> io::Result
                     .join()
                     .map_err(|_| io::Error::other(LOCKED))?;
             }
+            if let [action, id, request] = fields.as_slice() {
+                if action == "read-fixture-repository" {
+                    let answer = id.parse::<u64>().map_err(|_| BAD.to_owned())
+                        .and_then(|id| engine.read_fixture_repository(id, request))
+                        .and_then(|text| {
+                            if quote(&text).len() > 12000 {
+                                Err("Repository response exceeds channel limit".into())
+                            } else {
+                                Ok(text)
+                            }
+                        });
+                    match answer {
+                        Ok(text) => send(&mut stream, seq, &["ok", &text])?,
+                        Err(reason) => send(&mut stream, seq, &["error", &reason])?,
+                    }
+                    continue;
+                }
+            }
             let error = dispatch(&engine, &fields, &mut worker).err();
             send_report(&mut stream, seq, &engine, error)?;
         }
@@ -567,6 +601,28 @@ mod tests {
         assert!(receive(&mut server, 2, 4096, None).is_err());
         client.tx.write_all(&4097u32.to_be_bytes()).unwrap();
         assert!(receive(&mut server, 3, 4096, None).is_err());
+    }
+
+    #[test]
+    fn repository_read_crosses_channel_and_stop_revokes_access() {
+        let root = std::env::current_exe().unwrap().parent().unwrap()
+            .join(format!("fixture-repository-channel-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        fs::write(root.join("README.md"), "fixture content").unwrap();
+        let client = Supervisor::open_in(&root).unwrap();
+        client.select().unwrap();
+        client.approve(1, Mode::Rehearsal).unwrap();
+        let request = r#"{"tool":"read_file","path":"README.md"}"#;
+        assert!(client.read_fixture_repository(1, request).is_err());
+        client.bind_fixture_repository(1, &root).unwrap();
+        assert_eq!(client.read_fixture_repository(1, request).unwrap(), "fixture content");
+        assert!(client.read_fixture_repository(1,
+            r#"{"tool":"read_file","path":"../outside"}"#).is_err());
+        assert!(client.read_fixture_repository(2, request).is_err());
+        client.stop().unwrap();
+        assert!(client.read_fixture_repository(1, request).is_err());
+        drop(client);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
