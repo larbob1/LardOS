@@ -359,6 +359,15 @@ impl Supervisor {
         }
     }
 
+    /// Route a parsed read request through the fixture controller.
+    pub fn read_fixture_model_request(
+        &self, id: u64, proposal: &crate::tool_proposal::ToolProposal,
+    ) -> Result<String, String> {
+        let encoded = crate::tool_proposal::repository_request_json(proposal)
+            .map_err(|_| "Invalid repository request".to_owned())?;
+        self.read_fixture_repository(id, &encoded)
+    }
+
     pub fn start(&self, id: u64) -> Result<(), String> {
         let reply = self.request(&["start", &id.to_string()])?;
         self.await_stage(id, reply, Stage::Running, Stage::Review)
@@ -632,7 +641,7 @@ mod tests {
                     })
                 }
             },
-            |_| client.read_fixture_repository(1, request).map_err(std::io::Error::other),
+            |proposal| client.read_fixture_model_request(1, proposal).map_err(std::io::Error::other),
         ).unwrap();
         assert!(matches!(terminal, crate::tool_proposal::ToolProposal::ProposePatch { .. }));
         assert_eq!(generated, 2);
