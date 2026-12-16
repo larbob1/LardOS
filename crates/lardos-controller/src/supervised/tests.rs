@@ -578,3 +578,35 @@ fn model_repository_requests_require_binding_and_stop_revokes_them() {
     engine.stop().unwrap();
     assert!(engine.read_model_request(&job, &request).is_err());
 }
+
+#[test]
+fn stop_does_not_wait_for_repository_io_and_late_result_is_rejected() {
+    use std::{sync::mpsc, thread, time::Duration};
+    let root = Temp::new();
+    let engine = root.open();
+    let id = ready(&engine, Mode::Rehearsal);
+    let job = engine.begin(id).unwrap();
+    engine.controller().app.authorize_fixture_repository(
+        MockRole::Owner, job.project, fs::File::open(&root.0).unwrap(),
+    ).unwrap();
+
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let reader = engine.clone();
+    let read_thread = thread::spawn(move || reader.read_model_request_with(&job, |_| {
+        started_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        Ok("late data".into())
+    }));
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (stopped_tx, stopped_rx) = mpsc::channel();
+    let stopper = engine.clone();
+    let stop_thread = thread::spawn(move || {
+        let _ = stopped_tx.send(stopper.stop());
+    });
+    let stopped = stopped_rx.recv_timeout(Duration::from_secs(5));
+    release_tx.send(()).unwrap();
+    assert!(read_thread.join().unwrap().is_err());
+    stop_thread.join().unwrap();
+    assert!(stopped.unwrap().is_ok());
+}
