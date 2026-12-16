@@ -353,11 +353,15 @@ fn foreground_chat_selects_reads_switches_and_stops_repository() {
     assert!(result.contains("file README.md"));
     assert_eq!(calls, 2);
 
-    app.input = format!("/repo {}", second.display());
-    let _ = app.update(Message::Send);
     let request = lardos_controller::tool_proposal::ToolProposal::ReadFile {
         path: "README.md".into(),
     };
+    app.active = Some(Arc::new(AtomicBool::new(false)));
+    app.input = format!("/repo {}", second.display());
+    let _ = app.update(Message::Send);
+    assert_eq!(controller.read_fixture_model_request(id, &request).unwrap(), "first repository");
+    app.active = None;
+    let _ = app.update(Message::Send);
     assert_eq!(controller.read_fixture_model_request(id, &request).unwrap(), "second repository");
     assert!(controller.read_fixture_repository(id,
         r#"{"tool":"read_file","path":"../README.md"}"#).is_err());
