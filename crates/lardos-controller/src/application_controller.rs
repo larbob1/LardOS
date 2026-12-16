@@ -991,3 +991,29 @@ mod checkpoint_tests {
         assert!(ApplicationController::open_disposable_fixture(&other).is_err());
     }
 }
+
+#[cfg(test)]
+mod backlog_pagination_tests {
+    use super::*;
+
+    #[test]
+    fn backlog_pages_preserve_project_authorization() {
+        let mut app = ApplicationController::new_fixture().unwrap();
+        let owner = MockRole::Owner;
+        let lead = MockRole::Lead;
+        let project = app.create_project(owner, "Active", "Fixture").unwrap();
+        let other = app.create_project(owner, "Other", "Fixture").unwrap();
+        for _ in 0..105 {
+            app.create_task(owner, project, "Task", "Acceptance", 50).unwrap();
+        }
+        assert!(app.tasks_after(lead, project, 100).is_err());
+        app.restart_fixture(owner, false).unwrap();
+        app.select_project(owner, project).unwrap();
+        assert_eq!(app.tasks_after(lead, project, 100).unwrap().len(), 5);
+        assert!(app.tasks_after(lead, other, 0).is_err());
+        assert!(app.projects_after(lead, 0).is_err());
+        assert_eq!(app.projects_after(owner, project).unwrap()[0].id, other);
+        app.stop(owner, true).unwrap();
+        assert!(app.tasks_after(lead, project, 100).is_err());
+    }
+}
