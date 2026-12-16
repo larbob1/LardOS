@@ -402,20 +402,33 @@ fn active(cancel: &AtomicBool, end: Instant) -> Check {
 
 fn verify_report(output: &[u8]) -> Check {
     let report = std::str::from_utf8(output).map_err(|_| IO_ERROR)?;
-    for name in [
+    // The fixed harness runs serially. Reject extra or contradictory
+    // results even when both expected success lines are also present.
+    let mut lines = report.lines().filter(|line| !line.is_empty());
+    for expected in [
+        "running 2 tests",
         "test tests::adds_negative ... ok",
         "test tests::adds_positive ... ok",
     ] {
-        if report.lines().filter(|line| *line == name).count() != 1 {
-            return Err("Missing or duplicate isolated test result");
+        if lines.next() != Some(expected) {
+            return Err("Unexpected isolated test output");
         }
     }
-    if !report.lines().any(|line| {
-        line.starts_with(
-            "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;",
-        )
-    }) {
-        return Err("Incomplete isolated test summary");
+    let duration = lines.next()
+        .and_then(|line| line.strip_prefix("test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in "))
+        .and_then(|time| time.strip_suffix('s'))
+        .and_then(|time| time.split_once('.'));
+    if lines.next().is_some()
+        || !duration.is_some_and(|(seconds, fraction)| {
+            !seconds.is_empty()
+                && fraction.len() == 2
+                && seconds
+                    .bytes()
+                    .chain(fraction.bytes())
+                    .all(|b| b.is_ascii_digit())
+        })
+    {
+        return Err("Invalid isolated test summary");
     }
     Ok(())
 }
@@ -573,6 +586,10 @@ mod tests {
         let output = "running 2 tests\ntest tests::adds_negative ... ok\ntest tests::adds_positive ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
         assert!(verify_report(output.as_bytes()).is_ok());
         for invalid in [
+            format!("{output}test unexpected ... FAILED\n"),
+            format!("{output}{output}"),
+            output.replace("running 2", "running 3"),
+            output.replace("0.00s", "0.00s FAILED"),
             output.replace("negative", "positive"),
             output.replace("2 passed", "0 passed"),
             output.replace("0 filtered", "1 filtered"),

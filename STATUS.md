@@ -32,3 +32,9 @@ These are qualitative estimates, never acceptance results. Report all five in de
 | Research and planning | Phase 1 implementation | Phase 1 validation | Minimum usable application | Full application |
 | --- | --- | --- | --- | --- |
 | 90% | 58% | 32% | 43% | 20% |
+
+## Next supervised checkpoint
+
+Keep the controller responsible for approval, cancellation and exact-revision evidence. Next, separate compiled evidence from arithmetic-only records and require verified isolation before any live job. Keep platform launchers behind the isolation boundary, scheduling separate from resource enforcement, and additional providers behind eligibility and cost checks. Keep backup and migration versioning with storage. A future browser must use the same restricted controller protocol as the desktop. These deferred features remain in scope and grant no permissions.
+
+From `d6cde74`, isolation source blob `bf1e2e8e1bf5bd5eb3ec8ee21241771ae39d6bc9` now rejects extra, conflicting or malformed test reports. Same CachyOS x86-64 environment, Rust 1.100.1. `cargo test --offline --locked -p lardos-controller --lib supervised::isolation::` passed five tests with one ignored host probe. `cargo clippy --offline --locked -p lardos-controller --all-targets -- -D warnings` passed. No new full-suite or live isolation result. Estimates unchanged.
