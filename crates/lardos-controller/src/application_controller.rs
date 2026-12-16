@@ -524,6 +524,20 @@ impl ApplicationController {
         Ok(Some(self.store.task_acceptance(project, task)?))
     }
 
+    /// Bounded task context for presentation or manual proposal preparation.
+    /// This snapshot is not an assignment or execution authorization.
+    pub fn peek_ready_context(&self, actor: MockRole) -> Result<Option<(i64, String, String)>> {
+        let Some(task) = self.peek_ready_task(actor)? else {
+            return Ok(None);
+        };
+        let project = self.active_project().ok_or(ControllerError::WrongProject)?;
+        let row = self.store.tasks_after(project, task - 1)?
+            .into_iter().next().filter(|row| row.id == task)
+            .ok_or(ControllerError::InconsistentState)?;
+        let acceptance = self.store.task_acceptance(project, task)?;
+        Ok(Some((task, row.title, acceptance)))
+    }
+
     pub fn claim(&mut self, actor: MockRole, worker: Worker) -> Result<Option<Assignment>> {
         Self::lead(actor)?;
         self.require_ready()?;
