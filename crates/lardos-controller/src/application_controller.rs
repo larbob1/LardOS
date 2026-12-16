@@ -515,6 +515,15 @@ impl ApplicationController {
         }
     }
 
+    /// Read acceptance criteria for the currently eligible fixture task only.
+    pub fn peek_ready_acceptance(&self, actor: MockRole) -> Result<Option<String>> {
+        let Some(task) = self.peek_ready_task(actor)? else {
+            return Ok(None);
+        };
+        let (project, _) = self.active.ok_or(ControllerError::WrongProject)?;
+        Ok(Some(self.store.task_acceptance(project, task)?))
+    }
+
     pub fn claim(&mut self, actor: MockRole, worker: Worker) -> Result<Option<Assignment>> {
         Self::lead(actor)?;
         self.require_ready()?;
