@@ -10,6 +10,10 @@ Owner direction 2026-12-16: the local model should be able to access the active 
 
 The owner also wants the local model to have its own browser for research. This capability remains unimplemented. The browser requires controller supervision, a separate profile and protection for credentials and spending. No live browser access is enabled by this record.
 
+## Structured local-model and repository-read candidates
+
+Candidate development connects cancellable local-model text generation to the existing structured proposal parser and adds a bounded handler for read-file proposals against a controller-supplied directory handle. These helpers do not independently authorize or dispatch work, select an active project, provide isolation, or activate the desktop model path. Verify the exact revision and security boundaries before use.
+
 ## Candidate and branch boundaries
 
 The owner authorized this supervised development pass on `dev`, including native desktop controls, disposable Git, recovery and isolated execution candidates. Only the owner may expand scope. No approval to run unattended, modify installed software, contact live cloud services, change host configuration or promote to another branch. The [previous status index](https://github.com/larbob1/LardOS/blob/d2514623d2a2314b6a96f5eb84ade029c9c57e02/STATUS.md) preserves earlier task reports, authorizations and historical test counts.
