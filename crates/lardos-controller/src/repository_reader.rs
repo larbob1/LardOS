@@ -8,7 +8,7 @@ use nix::{
 use std::{
     fs::File,
     io::{self, Read},
-    os::unix::fs::MetadataExt,
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
 };
 
 const MAX_FILE_BYTES: u64 = 64 * 1024;
@@ -60,12 +60,70 @@ pub fn read_file(root: &File, path: &str) -> io::Result<String> {
     String::from_utf8(data).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Repository file is not UTF-8"))
 }
 
+/// List one directory below the controller-selected handle without following links.
+pub fn list_files(root: &File, path: &str) -> io::Result<String> {
+    let root_info = root.metadata()?;
+    if !root_info.is_dir() || root_info.uid() != geteuid().as_raw() {
+        return Err(denied());
+    }
+    let mut current = root.try_clone()?;
+    if path != "." {
+        if path.is_empty() || path.len() > MAX_PATH_BYTES || path.split('/').any(|part| {
+            part.is_empty() || part.starts_with('.') || !part.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+        }) {
+            return Err(denied());
+        }
+        for part in path.split('/') {
+            let child = File::from(openat(
+                &current, part,
+                OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+                Mode::empty(),
+            ).map_err(|_| denied())?);
+            let info = child.metadata()?;
+            if !info.is_dir() || info.uid() != root_info.uid() || info.dev() != root_info.dev() {
+                return Err(denied());
+            }
+            current = child;
+        }
+    }
+    let mut entries = Vec::new();
+    let mut scanned = 0usize;
+    let directory = format!("/proc/self/fd/{}", current.as_raw_fd());
+    for entry in std::fs::read_dir(directory)? {
+        scanned += 1;
+        if scanned > 512 {
+            return Err(denied());
+        }
+        let entry = entry?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        if name.is_empty() || name.len() > MAX_PATH_BYTES || name.starts_with('.')
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b)) {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        if kind.is_file() || kind.is_dir() {
+            if entries.len() >= 256 {
+                return Err(denied());
+            }
+            entries.push(if kind.is_dir() { format!("{name}/") } else { name });
+        }
+    }
+    entries.sort();
+    let result = entries.join("\n");
+    if result.len() > 16 * 1024 {
+        return Err(denied());
+    }
+    Ok(result)
+}
+
 /// Resolve a single structured read request against the controller-selected root.
 /// The caller must validate the active project and authorization before calling.
 /// All other proposal kinds remain inert.
 pub fn read_proposal(root: &File, response: &str) -> io::Result<String> {
     match crate::tool_proposal::parse(response).map_err(|_| denied())? {
         crate::tool_proposal::ToolProposal::ReadFile { path } => read_file(root, &path),
+        crate::tool_proposal::ToolProposal::ListFiles { path } => list_files(root, &path),
         _ => Err(denied()),
     }
 }
@@ -88,6 +146,15 @@ mod tests {
         symlink("/etc/passwd", dir.join("link")).unwrap();
         symlink("/etc", dir.join("outside")).unwrap();
         let root = File::open(&dir).unwrap();
+        assert!(list_files(&root, ".").unwrap().lines().any(|name| name == "src/"));
+        assert!(!list_files(&root, ".").unwrap().lines().any(|name| name == "link"));
+        assert!(list_files(&root, "outside").is_err());
+        assert!(list_files(&root, "../").is_err());
+        assert_eq!(list_files(&root, "src").unwrap(), "main.rs");
+        assert_eq!(
+            read_proposal(&root, r#"{"tool":"list_files","path":"src"}"#).unwrap(),
+            "main.rs"
+        );
         // A hard-linked file is rejected until the extra link is removed.
         assert!(read_file(&root, "src/main.rs").is_err());
         assert!(read_file(&root, "hardlink").is_err());
