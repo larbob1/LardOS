@@ -1,6 +1,6 @@
 //! Single inherited channel, no listening endpoint. The GUI may ask for
 //! fixture operations, never submit test results, approval evidence, roles,
-//! clocks, commands, paths, recovery records or integration requests.
+//! clocks, commands, recovery records or integration requests. The sole path\n//! input is an owner-selected disposable fixture repository directory.
 use super::{Engine, LocalModel, Mode, Snapshot, Stage, LOCKED};
 use crate::local_model::{quote, Json, Reader};
 use nix::{
@@ -336,6 +336,11 @@ impl Supervisor {
         };
         reply.map(drop)
     }
+    /// Select a directory for the disposable supervised fixture.
+    pub fn bind_fixture_repository(&self, id: u64, path: &Path) -> Result<(), String> {
+        let path = path.to_str().ok_or(BAD)?;
+        self.request(&["bind-fixture-repository", &id.to_string(), path]).map(drop)
+    }
     pub fn start(&self, id: u64) -> Result<(), String> {
         let reply = self.request(&["start", &id.to_string()])?;
         self.await_stage(id, reply, Stage::Running, Stage::Review)
@@ -402,6 +407,8 @@ fn dispatch(
                 digest: digest.into(),
             }),
         ),
+        ["bind-fixture-repository", _, path] if worker.is_none() =>
+            engine.bind_fixture_repository(id()?, Path::new(path)),
         ["reject", _, revision] => engine.reject(id()?, revision),
         ["accept", _, revision] if worker.is_none() => {
             let check = engine.begin_accept(id()?, revision)?;
