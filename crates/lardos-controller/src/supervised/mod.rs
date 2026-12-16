@@ -337,6 +337,14 @@ impl Engine {
             .map_err(|_| LOCKED.to_owned())
     }
 
+    fn read_fixture_repository(&self, id: u64, request: &str) -> Result<String, String> {
+        let mut c = self.controller();
+        c.check_approval(id, Stage::Approved, state::APPROVAL_SECONDS)?;
+        let (_, project, _) = c.admission.ok_or(LOCKED)?;
+        c.app.read_fixture_repository(MockRole::Lead, project, request)
+            .map_err(|_| "Repository request denied".to_owned())
+    }
+
     fn begin(&self, id: u64) -> Result<Job, &'static str> {
         let mut c = self.controller();
         c.check_approval(id, Stage::Approved, state::APPROVAL_SECONDS)?;
