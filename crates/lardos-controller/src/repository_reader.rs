@@ -73,11 +73,17 @@ mod tests {
         fs::create_dir(dir.join("src")).unwrap();
         fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
         fs::write(dir.join("large"), vec![b'x'; MAX_FILE_BYTES as usize + 1]).unwrap();
+        fs::hard_link(dir.join("src/main.rs"), dir.join("hardlink")).unwrap();
+        fs::write(dir.join("binary"), [0xff, 0xfe]).unwrap();
         symlink("/etc/passwd", dir.join("link")).unwrap();
         symlink("/etc", dir.join("outside")).unwrap();
         let root = File::open(&dir).unwrap();
+        // A hard-linked file is rejected until the extra link is removed.
+        assert!(read_file(&root, "src/main.rs").is_err());
+        assert!(read_file(&root, "hardlink").is_err());
+        fs::remove_file(dir.join("hardlink")).unwrap();
         assert_eq!(read_file(&root, "src/main.rs").unwrap(), "fn main() {}");
-        for path in ["../etc/passwd", ".git/config", "link", "outside/passwd", "large"] {
+        for path in ["../etc/passwd", ".git/config", "link", "outside/passwd", "large", "binary"] {
             assert!(read_file(&root, path).is_err(), "{path}");
         }
         fs::remove_dir_all(dir).unwrap();
