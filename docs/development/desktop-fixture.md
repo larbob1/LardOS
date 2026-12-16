@@ -11,7 +11,9 @@ cargo run --offline --locked -p lardos-desktop
 ```
 
 1. Open **Projects** and choose **Addition fixture**. The task is to fix the addition function in `src/lib.rs`. The controller report shows the scope and limits. Decline to record a refusal.
-2. Choose **Rehearse** to approve one mock proposal, or paste a proposal in the fixture editor and press **Approve JSON**. The editor is separate from chat. A valid example follows.
+2. To edit the source directly, choose **Edit src/lib.rs** with an empty proposal box. The editor loads the full pinned base file, including tests. Replace the minus sign in `left - right` with a plus sign, check the changed line in the report and choose **Approve edit**. **Revert** discards the unsaved edit. **Back to JSON** is available on a clean buffer. A changed test, extra code or altered formatting blocks approval. The editor accepts multiplication as a negative example for the checks. Drafts exist only in memory. Only the normalized expression proposal enters the controller journal.
+
+   Alternatively, choose **Rehearse** to approve one mock proposal, or paste a proposal in the fixture editor and press **Approve JSON**. The editor is separate from chat. A valid example follows.
 
    ```json
    {"tool":"propose_patch","path":"src/lib.rs","patch":"left + right"}
@@ -19,6 +21,8 @@ cargo run --offline --locked -p lardos-desktop
 
 3. Choose **Start rehearsal** or **Start checks** within five minutes. The controller generates its own private repository and constructs fixed source from the permitted expression. It never interprets the response as a command, path or Rust program. Multiplication fails the cases. Subtraction leaves the original bug and is rejected. Extra fields, other files and other operations confer no authority.
 4. Choose **Inspect patch**. Check the changed lines, full base and candidate hashes, checks and controller history in the central report. **Accept** revalidates the exact evidence and records the fixture decision. **Reject** closes this attempt. A decision cannot apply to another job, even if it produced the same commit. Acceptance expires after 30 minutes. A new task requires fresh approval.
+
+Before review, the controller compares the base blob with the editor template, checks loose Git objects with strict fsck, compares the staged tree with the pinned candidate and verifies the displayed diff in reverse using Git's check-only mode. These checks run only during construction. The existing manifest pins the branch and detached HEAD and excludes pack indexes and commit graphs. A compatible Git with `fsck --no-references` is required. This avoids external helper dispatch in the restricted Git environment. No request can select a GitHub repository, credential, path, command or branch.
 
 The five checks evaluate the fixed arithmetic grammar against the bytes read from the committed blob. They do not compile or run model-authored code. The only Git branch in the generated repository stays on its base commit. The proposal uses a detached HEAD. No remote is configured. Each attempt retains its own files for inspection.
 
