@@ -151,11 +151,18 @@ impl Session {
     /// User-selected read-only repository for a foreground chat session.
     /// This uses fixture controller roles and is not authenticated production authority.
     pub(super) fn select_repository(&mut self, path: &std::path::Path) -> Result<(), String> {
-        if self.shown || self.pending.is_some() || self.stage() != Stage::Idle {
+        if self.shown || self.pending.is_some() {
             return Err("Stop or finish the current job before selecting a repository.".into());
         }
         if !path.is_absolute() || path.canonicalize().map_err(|_| "Repository unavailable.")? != path {
             return Err("Enter the absolute, canonical repository directory.".into());
+        }
+        if let Some((controller, id)) = self.repository_chat() {
+            controller.bind_fixture_repository(id, path)?;
+            return Ok(());
+        }
+        if self.stage() != Stage::Idle {
+            return Err("Stop or finish the current job before selecting a repository.".into());
         }
         let controller = self.controller.as_ref().ok_or("Controller unavailable.")?.clone();
         controller.select()?;
