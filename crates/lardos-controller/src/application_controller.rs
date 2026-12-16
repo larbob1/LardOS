@@ -1032,3 +1032,27 @@ mod backlog_pagination_tests {
         assert!(app.tasks_after(lead, project, 100).is_err());
     }
 }
+
+#[cfg(test)]
+mod ready_preview_tests {
+    use super::*;
+    #[test]
+    fn preview_is_read_only_and_matches_claim() {
+        let mut app = ApplicationController::new_fixture().unwrap();
+        let owner = MockRole::Owner;
+        let lead = MockRole::Lead;
+        let project = app.create_project(owner, "Preview", "Fixture").unwrap();
+        app.create_task(owner, project, "Low", "Acceptance", 10).unwrap();
+        let high = app.create_task(owner, project, "High", "Acceptance", 90).unwrap();
+        app.restart_fixture(owner, false).unwrap();
+        app.select_project(owner, project).unwrap();
+        assert_eq!(app.peek_ready_task(lead).unwrap(), Some(high));
+        assert_eq!(app.peek_ready_task(lead).unwrap(), Some(high));
+        assert!(app.history(owner, project).unwrap().is_empty());
+        let assignment = app.claim(lead, Worker::FixtureA).unwrap().unwrap();
+        assert_eq!(assignment.task, high);
+        assert_eq!(app.peek_ready_task(lead).unwrap(), None);
+        app.stop(owner, true).unwrap();
+        assert!(app.peek_ready_task(lead).is_err());
+    }
+}
