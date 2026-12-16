@@ -60,6 +60,16 @@ pub fn read_file(root: &File, path: &str) -> io::Result<String> {
     String::from_utf8(data).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Repository file is not UTF-8"))
 }
 
+/// Resolve a single structured read request against the controller-selected root.
+/// The caller must validate the active project and authorization before calling.
+/// All other proposal kinds remain inert.
+pub fn read_proposal(root: &File, response: &str) -> io::Result<String> {
+    match crate::tool_proposal::parse(response).map_err(|_| denied())? {
+        crate::tool_proposal::ToolProposal::ReadFile { path } => read_file(root, &path),
+        _ => Err(denied()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,6 +93,17 @@ mod tests {
         assert!(read_file(&root, "hardlink").is_err());
         fs::remove_file(dir.join("hardlink")).unwrap();
         assert_eq!(read_file(&root, "src/main.rs").unwrap(), "fn main() {}");
+        assert_eq!(
+            read_proposal(&root, r#"{"tool":"read_file","path":"src/main.rs"}"#).unwrap(),
+            "fn main() {}"
+        );
+        for response in [
+            r#"{"tool":"read_file","path":"../etc/passwd"}"#,
+            r#"{"tool":"propose_patch","path":"src/main.rs","patch":"x"}"#,
+            r#"{"tool":"run_checks","suite":"tests"}"#,
+        ] {
+            assert!(read_proposal(&root, response).is_err());
+        }
         for path in ["../etc/passwd", ".git/config", "link", "outside/passwd", "large", "binary"] {
             assert!(read_file(&root, path).is_err(), "{path}");
         }
