@@ -1057,6 +1057,7 @@ mod ready_preview_tests {
         app.select_project(owner, project).unwrap();
         assert_eq!(app.peek_ready_task(lead).unwrap(), Some(high));
         assert_eq!(app.peek_ready_task(lead).unwrap(), Some(high));
+        assert_eq!(app.peek_ready_acceptance(lead).unwrap().as_deref(), Some("Acceptance"));
         assert!(app.history(owner, project).unwrap().is_empty());
         let assignment = app.claim(lead, Worker::FixtureA).unwrap().unwrap();
         assert_eq!(assignment.task, high);
