@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 lardos-controller = { path = "../lardos-controller", version = "=0.1.0" }
-iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia", "x11", "wayland", "thread-pool"] }
+iced = { version = "=0.14.0", default-features = false, features = ["advanced", "tiny-skia", "x11", "wayland", "thread-pool"] }
 
 [lints]
 workspace = true

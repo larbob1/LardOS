@@ -1,6 +1,8 @@
 //! Native Revision 7 development window. Model output is displayed as inert text.
 #![forbid(unsafe_code)]
 
+mod marks;
+
 use iced::{
     font::{Font, Weight},
     widget::{button, column, container, pick_list, row, scrollable, text, text_editor, Space},
@@ -255,21 +257,26 @@ impl App {
                 ..Padding::ZERO
             })
             .height(if compact { 49 } else { 58 });
-        let content = match self.page {
-            Page::Workspace => self.workspace(),
-            Page::Dashboard => self.dashboard(),
-            Page::Projects => self.projects(),
-            Page::Settings => self.settings(),
+        let content: Element<'_, Message> = if self.page == Page::Workspace && self.focus {
+            self.chat().into()
+        } else {
+            let content = match self.page {
+                Page::Workspace => self.workspace(),
+                Page::Dashboard => self.dashboard(),
+                Page::Projects => self.projects(),
+                Page::Settings => self.settings(),
+            };
+            container(content)
+                .padding(Padding {
+                    top: 12.0,
+                    bottom: 8.0,
+                    left: margin,
+                    right: margin,
+                })
+                .width(Fill)
+                .height(Fill)
+                .into()
         };
-        let content = container(content)
-            .padding(Padding {
-                top: 12.0,
-                bottom: 8.0,
-                left: margin,
-                right: margin,
-            })
-            .width(Fill)
-            .height(Fill);
         let stop = button(center_label("■   Stop All", 15))
             .width(146)
             .height(46)
@@ -337,9 +344,7 @@ impl App {
         } else {
             [17, 40, 19]
         };
-        let body: Element<'_, Message> = if self.focus {
-            chat.into()
-        } else {
+        let body: Element<'_, Message> = {
             let right = column![
                 panel(
                     column![
@@ -479,7 +484,7 @@ impl App {
             .spacing(10)
             .align_y(iced::Alignment::Center),
         )
-        .padding([16, 16])
+        .padding(if self.focus { [18, 24] } else { [16, 16] })
         .width(Fill);
         let conversation: Element<'_, Message> = if self.messages.is_empty() {
             container(
@@ -550,16 +555,21 @@ impl App {
         .padding(12)
         .width(Fill)
         .style(compose_style);
-        let composer = container(compose)
-            .padding(Padding {
-                left: 16.0,
-                right: 16.0,
-                bottom: 16.0,
-                top: 0.0,
-            })
-            .width(Fill);
+        let composer = container(container(compose).width(Fill).max_width(if self.focus {
+            1000
+        } else {
+            880
+        }))
+        .center_x(Fill)
+        .padding(Padding {
+            left: 16.0,
+            right: 16.0,
+            bottom: 16.0,
+            top: 0.0,
+        })
+        .width(Fill);
         container(column![chat_head, rule(), conversation, composer].height(Fill))
-            .style(panel_style)
+            .style(if self.focus { background } else { panel_style })
             .width(Fill)
             .height(Fill)
     }
@@ -944,106 +954,16 @@ fn pill<'a>(label: &'a str) -> Element<'a, Message> {
     .into()
 }
 
-// Native scanlines approximate the vector marks used by Revision 7.
-fn segment_distance(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-    let (dx, dy) = (bx - ax, by - ay);
-    let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-    ((x - ax - t * dx).powi(2) + (y - ay - t * dy).powi(2)).sqrt()
-}
-fn vector_shape(size: f32, inside: impl Fn(f32, f32) -> bool) -> Element<'static, Message> {
-    let n = size.round().max(1.0) as usize;
-    const X: usize = 128;
-    let mut lines = column![].spacing(0);
-    for iy in 0..n {
-        let y = (iy as f32 + 0.5) * 32.0 / n as f32;
-        let mut line = row![].spacing(0);
-        let mut cursor = 0;
-        let mut ix = 0;
-        while ix < X {
-            if !inside((ix as f32 + 0.5) * 32.0 / X as f32, y) {
-                ix += 1;
-                continue;
-            }
-            let begin = ix;
-            while ix < X && inside((ix as f32 + 0.5) * 32.0 / X as f32, y) {
-                ix += 1;
-            }
-            let unit = size / X as f32;
-            if begin > cursor {
-                line = line.push(Space::new().width((begin - cursor) as f32 * unit));
-            }
-            line = line.push(
-                container(Space::new())
-                    .width((ix - begin) as f32 * unit)
-                    .height(size / n as f32)
-                    .style(|_| flat(color(220, 224, 227))),
-            );
-            cursor = ix;
-        }
-        lines = lines.push(line.height(size / n as f32));
-    }
-    container(lines).width(size).height(size).into()
-}
 fn mark(size: f32) -> Element<'static, Message> {
-    vector_shape(size, |x, y| {
-        let diamond = (x - 16.0).abs() / 13.0 + (y - 10.0).abs() / 7.0 <= 1.0;
-        let stroke = [
-            (3.0, 16.0, 16.0, 23.0),
-            (16.0, 23.0, 29.0, 16.0),
-            (3.0, 22.0, 16.0, 29.0),
-            (16.0, 29.0, 29.0, 22.0),
-        ]
-        .iter()
-        .any(|&(a, b, c, d)| segment_distance(x, y, a, b, c, d) <= 1.6);
-        diamond || stroke
-    })
+    marks::Mark::new(marks::Kind::Logo, size).into()
 }
 fn symbol_box(settings: bool) -> iced::widget::Container<'static, Message> {
-    let symbol = vector_shape(25.0, move |x, y| {
-        let (x, y) = (x * 0.75, y * 0.75);
-        let folder = [
-            (3.0, 6.0),
-            (10.0, 6.0),
-            (12.0, 8.0),
-            (21.0, 8.0),
-            (21.0, 20.0),
-            (3.0, 20.0),
-            (3.0, 6.0),
-        ];
-        let gear = [
-            (10.0, 3.0),
-            (14.0, 3.0),
-            (14.8, 6.0),
-            (16.8, 6.9),
-            (19.5, 5.4),
-            (21.5, 8.9),
-            (19.5, 11.0),
-            (19.5, 13.0),
-            (21.5, 15.1),
-            (19.5, 18.6),
-            (16.8, 17.1),
-            (14.8, 18.0),
-            (14.0, 21.0),
-            (10.0, 21.0),
-            (9.2, 18.0),
-            (7.2, 17.1),
-            (4.5, 18.6),
-            (2.5, 15.1),
-            (4.5, 13.0),
-            (4.5, 11.0),
-            (2.5, 8.9),
-            (4.5, 5.4),
-            (7.2, 6.9),
-            (9.2, 6.0),
-            (10.0, 3.0),
-        ];
-        let outline = if settings { &gear[..] } else { &folder[..] };
-        outline
-            .windows(2)
-            .any(|p| segment_distance(x, y, p[0].0, p[0].1, p[1].0, p[1].1) <= 0.9)
-            || (settings && (((x - 12.0).powi(2) + (y - 12.0).powi(2)).sqrt() - 4.0).abs() <= 0.9)
-    });
-    container(symbol)
+    let kind = if settings {
+        marks::Kind::Settings
+    } else {
+        marks::Kind::Folder
+    };
+    container(marks::Mark::new(kind, 25.0))
         .width(48)
         .height(48)
         .center(48)
@@ -1203,6 +1123,93 @@ fn model_style(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn layout_for(app: &App, renderer: &mut iced::Renderer) -> iced::advanced::layout::Node {
+        let mut view = app.view();
+        let mut tree = iced::advanced::widget::Tree::new(view.as_widget());
+        view.as_widget_mut().layout(
+            &mut tree,
+            renderer,
+            &iced::advanced::layout::Limits::new(iced::Size::ZERO, app.size),
+        )
+    }
+
+    #[test]
+    fn expanded_chat_uses_entire_content_area() {
+        fn content_child(node: &iced::advanced::layout::Node) -> iced::Rectangle {
+            node.children()[0].children()[1].children()[0].bounds()
+        }
+        let (mut app, _) = App::boot();
+        let mut renderer = iced::Renderer::new(Font::with_name("Noto Sans"), 15.0.into());
+        let normal = content_child(&layout_for(&app, &mut renderer));
+        assert_eq!(normal.width, 1352.0);
+        let _ = app.update(Message::ToggleFocus);
+        let expanded = content_child(&layout_for(&app, &mut renderer));
+        assert_eq!(expanded.width, 1440.0);
+        assert_eq!(expanded.height, 772.0);
+        let _ = app.update(Message::RestoreLayout);
+        assert!(!app.focus);
+    }
+
+    #[test]
+    #[ignore = "manual headless rendering benchmark and snapshots"]
+    fn bench_render_and_snapshot() {
+        use iced::advanced::{
+            layout, mouse, renderer::Headless, widget::Tree, Layout, Renderer as _,
+        };
+        let (mut app, _) = App::boot();
+        let mut renderer = iced::Renderer::new(Font::with_name("Noto Sans"), 15.0.into());
+        for focus in [false, true] {
+            app.focus = focus;
+            let start = std::time::Instant::now();
+            for iteration in 0..10 {
+                let mut view = app.view();
+                let mut tree = Tree::new(view.as_widget());
+                let node = view.as_widget_mut().layout(
+                    &mut tree,
+                    &renderer,
+                    &layout::Limits::new(iced::Size::ZERO, app.size),
+                );
+                renderer.reset(iced::Rectangle::with_size(app.size));
+                view.as_widget().draw(
+                    &tree,
+                    &mut renderer,
+                    &Theme::Dark,
+                    &iced::advanced::renderer::Style { text_color: ink() },
+                    Layout::new(&node),
+                    mouse::Cursor::Unavailable,
+                    &iced::Rectangle::with_size(app.size),
+                );
+                let pixels = renderer.screenshot(iced::Size::new(1440, 900), 1.0, color(8, 9, 10));
+                assert_eq!(pixels.len(), 1440 * 900 * 4);
+                if iteration == 9 {
+                    if let Some(dir) = std::env::var_os("LARDOS_SNAPSHOT_DIR") {
+                        let name = if focus {
+                            "expanded.rgba"
+                        } else {
+                            "workspace.rgba"
+                        };
+                        std::fs::write(std::path::Path::new(&dir).join(name), pixels).unwrap();
+                    }
+                }
+            }
+            eprintln!(
+                "10 headless frames (expanded={focus}): {:?}",
+                start.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "manual view construction timing"]
+    fn bench_view_construction() {
+        let (app, _) = App::boot();
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            std::hint::black_box(app.view());
+        }
+        eprintln!("100 workspace views: {:?}", start.elapsed());
+    }
 
     #[test]
     fn editor_preserves_multiline_input_and_rejects_oversized_paste() {

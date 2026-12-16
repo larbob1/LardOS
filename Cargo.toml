@@ -10,3 +10,7 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# Keep the software renderer and text shaping responsive during development.
+[profile.dev.package."*"]
+opt-level = 2
