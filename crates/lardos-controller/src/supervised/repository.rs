@@ -91,9 +91,12 @@ impl Operation {
         if raw.len() > 1024 {
             return Err(INVALID);
         }
-        let ToolProposal::ProposePatch { path, patch } =
-            tool_proposal::parse(raw).map_err(|_| INVALID)?
-        else {
+        Self::from_proposal(tool_proposal::parse(raw).map_err(|_| INVALID)?)
+    }
+
+    fn from_proposal(value: ToolProposal) -> Result<Self> {
+        const INVALID: &str = "Proposal outside the approved one-expression fixture";
+        let ToolProposal::ProposePatch { path, patch } = value else {
             return Err(INVALID);
         };
         match (path.as_str(), patch.as_str()) {
@@ -137,16 +140,7 @@ pub(super) fn normalize(raw: &str) -> Result<String> {
 /// Reduce an already parsed model proposal to the same fixed fixture grammar.
 /// The caller must still revalidate at the write boundary.
 pub(super) fn normalize_structured(value: ToolProposal) -> Result<String> {
-    let ToolProposal::ProposePatch { path, patch } = value else {
-        return Err("Proposal outside the approved one-expression fixture");
-    };
-    let operation = match (path.as_str(), patch.as_str()) {
-        ("src/lib.rs", "left + right") => Operation::Add,
-        ("src/lib.rs", "left * right") => Operation::Multiply,
-        ("src/lib.rs", "left - right") => return Err("Proposal would leave the fixture unchanged"),
-        _ => return Err("Proposal outside the approved one-expression fixture"),
-    };
-    Ok(proposal(operation))
+    Ok(proposal(Operation::from_proposal(value)?))
 }
 
 pub(super) fn prompt() -> String {
