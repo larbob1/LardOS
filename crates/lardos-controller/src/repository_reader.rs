@@ -1,0 +1,85 @@
+//! Bounded reads relative to a controller-supplied directory handle.
+//! This module does not select repositories or authorize model requests.
+use nix::{
+    fcntl::{openat, OFlag},
+    sys::stat::Mode,
+    unistd::geteuid,
+};
+use std::{
+    fs::File,
+    io::{self, Read},
+    os::unix::fs::MetadataExt,
+};
+
+const MAX_FILE_BYTES: u64 = 64 * 1024;
+const MAX_PATH_BYTES: usize = 240;
+
+fn denied() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, "Repository file unavailable")
+}
+
+/// Read one UTF-8 file under a directory selected by the controller.
+/// The caller must separately authorize the project and control the lifetime
+/// of the root handle. The path is data and does not grant authority.
+pub fn read_file(root: &File, path: &str) -> io::Result<String> {
+    if path.is_empty() || path.len() > MAX_PATH_BYTES || path.split('/').any(|part| {
+        part.is_empty() || part.starts_with('.') || !part.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-. ".contains(&b))
+    }) {
+        return Err(denied());
+    }
+    let root_info = root.metadata()?;
+    if !root_info.is_dir() || root_info.uid() != geteuid().as_raw() {
+        return Err(denied());
+    }
+    let mut current = root.try_clone()?;
+    let parts: Vec<_> = path.split('/').collect();
+    for (index, name) in parts.iter().enumerate() {
+        let is_dir = index + 1 < parts.len();
+        let mut flags = OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+        if is_dir {
+            flags |= OFlag::O_DIRECTORY;
+        }
+        let child = File::from(openat(&current, *name, flags, Mode::empty()).map_err(|_| denied())?);
+        let metadata = child.metadata()?;
+        if metadata.uid() != root_info.uid()
+            || metadata.dev() != root_info.dev()
+            || if is_dir { !metadata.is_dir() } else {
+                !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > MAX_FILE_BYTES
+            }
+        {
+            return Err(denied());
+        }
+        current = child;
+    }
+    let mut data = Vec::new();
+    current.take(MAX_FILE_BYTES + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > MAX_FILE_BYTES {
+        return Err(denied());
+    }
+    String::from_utf8(data).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Repository file is not UTF-8"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink, time::{SystemTime, UNIX_EPOCH}};
+
+    #[test]
+    fn bounded_reads_reject_traversal_symlinks_and_oversized_files() {
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("lardos-reader-{}-{unique}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(dir.join("src")).unwrap();
+        fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
+        fs::write(dir.join("large"), vec![b'x'; MAX_FILE_BYTES as usize + 1]).unwrap();
+        symlink("/etc/passwd", dir.join("link")).unwrap();
+        symlink("/etc", dir.join("outside")).unwrap();
+        let root = File::open(&dir).unwrap();
+        assert_eq!(read_file(&root, "src/main.rs").unwrap(), "fn main() {}");
+        for path in ["../etc/passwd", ".git/config", "link", "outside/passwd", "large"] {
+            assert!(read_file(&root, path).is_err(), "{path}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
