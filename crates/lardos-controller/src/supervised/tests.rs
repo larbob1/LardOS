@@ -544,3 +544,16 @@ fn reset_requires_fresh_admission_on_the_same_fixture() {
     assert_eq!(engine.snapshot().stage, Stage::Review);
     assert!(engine.controller().admission.is_none());
 }
+
+#[test]
+fn scheduled_task_context_is_bound_to_the_started_job() {
+    let root = Temp::new();
+    let engine = root.open();
+    let id = ready(&engine, Mode::Rehearsal);
+    let expected = engine.controller().admission.unwrap().2;
+    let job = engine.begin(id).unwrap();
+    assert!(job.task_context.contains(&format!("Task ID: {expected}")));
+    assert!(job.task_context.contains("Supervised fixture preflight"));
+    assert!(job.task_context.contains("Require current owner approval"));
+    engine.stop().unwrap();
+}
