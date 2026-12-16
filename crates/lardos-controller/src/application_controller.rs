@@ -882,6 +882,8 @@ mod disk_tests {
                 .unwrap();
             app.create_task(owner, project, "Task", "Acceptance", 50)
                 .unwrap();
+            app.create_task(owner, project, "Next", "Acceptance", 10)
+                .unwrap();
             app.remember(
                 owner,
                 project,
@@ -912,6 +914,11 @@ mod disk_tests {
             app.record_result(lead, &assignment, Outcome::Success, "late"),
             Err(ControllerError::StaleAssignment)
         ));
+        // Restart must not replay the interrupted task. A different queued task
+        // can receive a new assignment after explicit incident review.
+        let next = app.claim(lead, Worker::FixtureB).unwrap().unwrap();
+        assert_ne!(next.task, assignment.task);
+        assert_eq!(next.title, "Next");
     }
 }
 
