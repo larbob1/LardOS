@@ -406,7 +406,10 @@ impl ApplicationController {
         &mut self, actor: MockRole, project: i64, root: File,
     ) -> Result<()> {
         Self::owner(actor)?;
-        self.read_scope(actor, project)?;
+        self.require_ready()?;
+        if self.active_project() != Some(project) {
+            return Err(ControllerError::WrongProject);
+        }
         if !root.metadata().map_err(StoreError::from)?.is_dir() {
             return Err(ControllerError::InvalidInput);
         }
@@ -821,6 +824,9 @@ mod remediation_tests {
             MockRole::Lead, project, r#"{"tool":"run_checks","suite":"tests"}"#,
         ).is_err());
         controller.stop(MockRole::Owner, false).unwrap();
+        assert!(controller.authorize_fixture_repository(
+            MockRole::Owner, project, File::open(&dir).unwrap(),
+        ).is_err());
         assert!(controller.read_fixture_repository(MockRole::Lead, project, request).is_err());
         controller.restart_fixture(MockRole::Owner, false).unwrap();
         controller.select_project(MockRole::Owner, project).unwrap();
