@@ -174,10 +174,10 @@ impl App {
             }
             Message::Proposal(edit) => {
                 if self.session.selecting() {
-                    let previous = self.session.draft.text();
-                    self.session.draft.perform(edit);
-                    if self.session.draft.text().len() > MAX_PROMPT {
-                        self.session.draft = text_editor::Content::with_text(&previous);
+                    let previous = self.session.buffer().text();
+                    self.session.buffer_mut().perform(edit);
+                    if self.session.buffer().text().len() > MAX_PROMPT {
+                        *self.session.buffer_mut() = text_editor::Content::with_text(&previous);
                     }
                 }
             }
@@ -586,11 +586,12 @@ impl App {
             .into()
         };
         let (input, send) = if self.session.shown {
-            let draft = text_editor(&self.session.draft).placeholder(if self.session.selecting() {
-                "Optional: paste proposal JSON for offline checks…"
-            } else {
-                "Read-only controller report"
-            });
+            let draft =
+                text_editor(self.session.buffer()).placeholder(if self.session.selecting() {
+                    "Optional: paste proposal JSON for offline checks…"
+                } else {
+                    "Read-only controller report"
+                });
             let draft = if self.session.selecting() {
                 draft.on_action(Message::Proposal)
             } else {
@@ -621,16 +622,35 @@ impl App {
             (input, can_send.then_some(Message::Send))
         };
         let input = input.style(editor_style).size(15).padding(0).height(58);
+        let editing = self.session.source.is_some();
+        let input = if editing {
+            input.font(Font::MONOSPACE)
+        } else {
+            input
+        };
+        let attachment = if self.session.selecting() {
+            button(bold(
+                if editing {
+                    "Back to JSON"
+                } else {
+                    "Edit src/lib.rs"
+                },
+                13,
+            ))
+            .on_press_maybe(self.session.switch_editor())
+        } else {
+            button(bold("+ Attach", 15))
+        };
         let compose = container(
             column![
                 container(input).height(58).align_y(iced::Alignment::Start),
                 row![
-                    button(bold("+ Attach", 15))
-                        .style(ghost_style)
-                        .padding([10, 14]),
+                    attachment.style(ghost_style).padding([10, 14]),
                     Space::new().width(Fill),
                     button(center_label(
-                        if self.session.shown {
+                        if editing {
+                            "Approve edit"
+                        } else if self.session.shown {
                             "Approve JSON"
                         } else {
                             "Send ↑"

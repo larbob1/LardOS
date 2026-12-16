@@ -2,12 +2,16 @@
 //! notifications never become controller evidence or owner decisions.
 use super::*;
 use iced::widget::column;
-use lardos_controller::supervised::{Mode, Snapshot, Stage, Supervisor};
+use lardos_controller::supervised::{
+    fixture_source, source_proposal, Mode, Snapshot, Stage, Supervisor,
+};
 
 #[derive(Clone, Debug)]
 pub(super) enum Action {
     Open,
     Chat,
+    Source(u64, bool),
+    Revert(u64),
     New(u64),
     Approve(u64, Mode),
     Start(u64),
@@ -24,6 +28,7 @@ pub(super) struct Session {
     pending: Option<u64>,
     inspected: Option<(u64, String)>,
     pub(super) shown: bool,
+    pub(super) source: Option<text_editor::Content>,
     pub(super) draft: text_editor::Content,
 }
 
@@ -42,7 +47,35 @@ impl Session {
             pending: None,
             inspected: None,
             shown,
+            source: None,
             draft: text_editor::Content::new(),
+        }
+    }
+
+    pub(super) fn switch_editor(&self) -> Option<Message> {
+        let id = self.snapshot.as_ref()?.id;
+        let clean = match &self.source {
+            Some(source) => source.text() == fixture_source(),
+            None => self.draft.text().is_empty(),
+        };
+        (self.selecting() && clean)
+            .then_some(Message::Job(Action::Source(id, self.source.is_none())))
+    }
+
+    pub(super) fn buffer(&self) -> &text_editor::Content {
+        self.source.as_ref().unwrap_or(&self.draft)
+    }
+
+    pub(super) fn buffer_mut(&mut self) -> &mut text_editor::Content {
+        self.source.as_mut().unwrap_or(&mut self.draft)
+    }
+
+    fn proposal(&self) -> Option<String> {
+        if let Some(source) = &self.source {
+            source_proposal(&source.text()).ok()
+        } else {
+            let draft = self.draft.text();
+            (!draft.trim().is_empty()).then_some(draft)
         }
     }
 
@@ -81,6 +114,7 @@ impl Session {
         self.inspected = None;
         self.shown = self.stage() != Stage::Idle || self.error.is_some();
         if !self.selecting() {
+            self.source = None;
             self.draft = text_editor::Content::new();
         }
     }
@@ -234,19 +268,42 @@ impl App {
                 state.shown = false;
                 return None;
             }
+            Action::Source(id, open) if state.shown && state.selecting() && snapshot.id == id => {
+                if open && state.source.is_none() && state.draft.text().is_empty() {
+                    state.source = Some(text_editor::Content::with_text(&fixture_source()));
+                } else if !open
+                    && state
+                        .source
+                        .as_ref()
+                        .is_some_and(|buf| buf.text() == fixture_source())
+                {
+                    state.source = None;
+                }
+                return None;
+            }
+            Action::Revert(id)
+                if state.shown
+                    && state.selecting()
+                    && snapshot.id == id
+                    && state.source.is_some() =>
+            {
+                state.source = Some(text_editor::Content::with_text(&fixture_source()));
+                return None;
+            }
             Action::Open => controller.select(),
             Action::New(id) if snapshot.id == id && state.shown && state.chat_available() => {
                 controller.select()
             }
             Action::Approve(id, mode) if state.shown && state.selecting() && snapshot.id == id => {
                 match &mode {
-                    Mode::Local(model) => {
+                    Mode::Local(model) if state.source.is_none() => {
                         let choice = self.selected.as_ref()?;
                         if choice.0 != *model || !self.models.contains(choice) {
                             return None;
                         }
                     }
-                    Mode::Imported(raw) if *raw != state.draft.text() => return None,
+                    Mode::Local(_) | Mode::Rehearsal if state.source.is_some() => return None,
+                    Mode::Imported(raw) if state.proposal().as_ref() != Some(raw) => return None,
                     _ => {}
                 }
                 controller.approve(id, mode)
@@ -310,6 +367,11 @@ impl App {
         let id = s.id;
         let decline = || action("Decline", Action::Decide(id, String::new(), false));
         match s.stage {
+            Stage::Selected if state.source.is_some() => {
+                row![action("Revert", Action::Revert(id)), decline()]
+                    .spacing(5)
+                    .into()
+            }
             Stage::Selected => {
                 let local = self
                     .selected
@@ -365,8 +427,9 @@ impl App {
 
     pub(super) fn imported_approval(&self) -> Option<Message> {
         let s = self.session.snapshot.as_ref()?;
-        let draft = self.session.draft.text();
-        (self.session.selecting() && !draft.trim().is_empty())
+        let draft = self.session.proposal()?;
+        self.session
+            .selecting()
             .then_some(Message::Job(Action::Approve(s.id, Mode::Imported(draft))))
     }
 
@@ -385,6 +448,27 @@ impl App {
             history = history.push(block(error.clone()));
         }
         if let Some(s) = &state.snapshot {
+            if let Some(source) = &state.source {
+                let edited = source.text();
+                history = history.push(bold("src/lib.rs • Unsaved preview", 14));
+                match source_proposal(&edited) {
+                    Ok(_) => {
+                        for (sign, content) in [("-", fixture_source()), ("+", edited)] {
+                            history = history.push(
+                                block(format!(
+                                    "{sign}{}",
+                                    content.lines().next().unwrap_or_default()
+                                ))
+                                .font(Font::MONOSPACE),
+                            );
+                        }
+                        history = history.push(block(
+                            "Approve this edit for one offline check. No GitHub write.".into(),
+                        ));
+                    }
+                    Err(reason) => history = history.push(block(reason.into())),
+                }
+            }
             // Keep the full report verbatim. Show the changed lines first
             // when the owner opens a review, including at minimum size.
             if s.stage == Stage::Review && state.inspected.is_some() {

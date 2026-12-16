@@ -353,3 +353,19 @@ fn arithmetic_evidence_cannot_be_attributed_to_a_local_model() {
         .is_err());
     assert_eq!(forged.stage, Stage::Running);
 }
+
+#[test]
+fn source_editor_cannot_change_tests_or_supply_arbitrary_code() {
+    let base = fixture_source();
+    let good = base.replacen("left -", "left +", 1);
+    assert_eq!(source_proposal(&good).unwrap(), state::SAMPLE);
+    for invalid in [
+        base,
+        good.replace("5);", "6);"),
+        format!("{good}fn extra() {{}}"),
+        good.replace("left + right", "unreachable!()"),
+        good.replace('+', "＋"),
+    ] {
+        assert!(source_proposal(&invalid).is_err());
+    }
+}

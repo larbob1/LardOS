@@ -105,13 +105,33 @@ impl Operation {
     }
 }
 
+/// The editor reads the pinned base template, never a caller-supplied path.
+pub fn fixture_source() -> String {
+    Operation::Subtract.source()
+}
+
+/// Reduce a full editor buffer to a fixed proposal. The service independently
+/// validates the resulting JSON and reconstructs the file from its own template.
+pub fn source_proposal(source: &str) -> Result<String> {
+    if source == fixture_source() {
+        return Err("No changes. Replace the subtraction in add.");
+    }
+    let op = [Operation::Add, Operation::Multiply]
+        .into_iter()
+        .find(|op| op.source() == source)
+        .ok_or("Only change the minus sign to + or *. Keep the tests and formatting intact.")?;
+    Ok(proposal(op))
+}
+
+fn proposal(operation: Operation) -> String {
+    let expression = operation.expression();
+    format!(r#"{{"tool":"propose_patch","path":"src/lib.rs","patch":"{expression}"}}"#)
+}
+
 /// Convert an imported response to one of the fixed proposal records. No
 /// model-provided string is passed through to persistent state.
 pub(super) fn normalize(raw: &str) -> Result<String> {
-    let expression = Operation::parse(raw)?.expression();
-    Ok(format!(
-        r#"{{"tool":"propose_patch","path":"src/lib.rs","patch":"{expression}"}}"#
-    ))
+    Ok(proposal(Operation::parse(raw)?))
 }
 
 pub(super) fn prompt() -> String {
@@ -332,6 +352,48 @@ fn commit(dir: &File, op: Operation, candidate: bool, cancel: &AtomicBool) -> Re
     Ok(id.to_owned())
 }
 
+// Only during construction, before handing off the repository. Never invoke
+// Git in an existing project or after reopening a persisted fixture.
+fn check_history(dir: &File, cancel: &AtomicBool) -> Result<()> {
+    let run = |args: &[&str], input: &[u8]| git(Some(dir), args, input, cancel).map_err(|_| STALE);
+    // The manifest pins both refs directly and excludes pack indexes and
+    // commit graphs. Check loose objects without launching Git helper programs.
+    if run(&["cat-file", "blob", &format!("{BASE}:src/lib.rs")], &[])? != fixture_source()
+        || !run(
+            &[
+                "-c",
+                "core.multiPackIndex=false",
+                "-c",
+                "core.commitGraph=false",
+                "fsck",
+                "--no-references",
+                "--strict",
+                "--no-reflogs",
+                "--no-progress",
+            ],
+            &[],
+        )?
+        .is_empty()
+    {
+        return Err(STALE);
+    }
+    // Compare the entire proposed index with the pinned candidate and
+    // check that the exact displayed zero-context diff can undo the edit.
+    run(&["diff-index", "--cached", "--quiet", REVISION, "--"], &[])?;
+    run(
+        &[
+            "apply",
+            "--cached",
+            "--reverse",
+            "--check",
+            "--unidiff-zero",
+            "-",
+        ],
+        DIFF.as_bytes(),
+    )?;
+    Ok(())
+}
+
 pub(super) fn propose(root: &Path, dir: &File, raw: &str, cancel: &AtomicBool) -> Result<Evidence> {
     active(cancel)?;
     let op = Operation::parse(raw)?;
@@ -385,6 +447,7 @@ pub(super) fn propose(root: &Path, dir: &File, raw: &str, cancel: &AtomicBool) -
     active(cancel)?;
     file.write_all(source.as_bytes()).map_err(|_| UNSAFE)?;
     let seal = seal(dir, cancel, true)?;
+    check_history(dir, cancel)?;
     same_root(root, dir)?;
     active(cancel)?;
     Ok(Evidence {
@@ -590,6 +653,26 @@ mod tests {
 
     fn propose(root: &Path, raw: &str, cancel: &AtomicBool) -> Result<Evidence> {
         super::propose(root, &private_root(root)?, raw, cancel)
+    }
+
+    #[test]
+    fn history_check_rejects_a_different_index_or_missing_base_object() {
+        let fixture = Fixture::new();
+        let dir = private_root(&fixture.0).unwrap();
+        propose(&fixture.0, GOOD, &RUN).unwrap();
+        git(Some(&dir), &["read-tree", BASE], &[], &RUN).unwrap();
+        assert_eq!(check_history(&dir, &RUN), Err(STALE));
+        git(Some(&dir), &["read-tree", REVISION], &[], &RUN).unwrap();
+        check_history(&dir, &RUN).unwrap();
+        fs::remove_file(
+            fixture
+                .0
+                .join(".git/objects")
+                .join(&BASE[..2])
+                .join(&BASE[2..]),
+        )
+        .unwrap();
+        assert_eq!(check_history(&dir, &RUN), Err(STALE));
     }
 
     #[test]

@@ -262,3 +262,41 @@ fn malformed_import_remains_unapproved_and_never_enters_a_report() {
     assert_eq!(app.session.stage(), Stage::Rejected);
     assert!(app.session.draft.text().is_empty());
 }
+
+#[test]
+fn edit_source_preview_revert_and_accept_only_the_current_buffer() {
+    let (_root, mut app) = fixture_app();
+    app.size = iced::Size::new(900., 600.);
+    click(&mut app, "Open fixture");
+    let stale = pointer(&app, "Rehearse");
+    click(&mut app, "Edit src/lib.rs");
+    assert_eq!(app.session.buffer().text(), fixture_source());
+    let _ = app.update(stale);
+    assert!(app.session.selecting());
+    assert!(app.imported_approval().is_none());
+    let good = fixture_source().replace("left -", "left +");
+    let paste = |app: &mut App, content: String| {
+        let _ = app.update(Message::Proposal(text_editor::Action::SelectAll));
+        let _ = app.update(Message::Proposal(text_editor::Action::Edit(
+            text_editor::Edit::Paste(Arc::new(content)),
+        )));
+    };
+    paste(&mut app, good.clone());
+    let old = pointer(&app, "Approve edit");
+    paste(&mut app, good.replace("5);", "9);"));
+    assert!(app.imported_approval().is_none());
+    let _ = app.update(old);
+    assert!(app.session.selecting());
+    click(&mut app, "Revert");
+    assert_eq!(app.session.buffer().text(), fixture_source());
+    click(&mut app, "Back to JSON");
+    assert!(app.session.buffer().text().is_empty());
+    click(&mut app, "Edit src/lib.rs");
+    paste(&mut app, good);
+    click(&mut app, "Approve edit");
+    assert!(app.session.source.is_none());
+    click(&mut app, "Start checks");
+    click(&mut app, "Inspect patch");
+    click(&mut app, "Accept");
+    assert_eq!(app.session.stage(), Stage::Accepted);
+}

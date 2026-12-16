@@ -7,6 +7,7 @@ mod isolation;
 mod journal;
 pub mod providers;
 mod repository;
+pub use repository::{fixture_source, source_proposal};
 mod state;
 
 use crate::local_model::{self, LocalModel};
