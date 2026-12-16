@@ -546,7 +546,12 @@ impl Job {
                 check()?;
                 require_isolated_inference(model)?;
                 isolation::preflight(cancel)?;
-                let prompt = format!("{}\n\nScheduled task data:\n{}", repository::prompt(), self.task_context);
+                let prompt = format!(
+                    "Before the final proposal you may request one repository read as JSON: \
+                     {{\"tool\":\"read_file\",\"path\":\"src/lib.rs\"}}, or a directory listing: \
+                     {{\"tool\":\"list_files\",\"path\":\"src\"}}. After receiving data, continue.\n\n{}\n\nScheduled task data:\n{}",
+                    repository::prompt(), self.task_context
+                );
                 if prompt.len() > local_model::MAX_PROMPT {
                     return Err("Scheduled task context exceeds the model prompt limit.");
                 }
