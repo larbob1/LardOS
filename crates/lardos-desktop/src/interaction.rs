@@ -349,7 +349,8 @@ fn foreground_chat_selects_reads_switches_and_stops_repository() {
             Ok("Read complete".into())
         }
     }).unwrap();
-    assert_eq!(result, "Read complete");
+    assert!(result.contains("Read complete"));
+    assert!(result.contains("file README.md"));
     assert_eq!(calls, 2);
 
     app.input = format!("/repo {}", second.display());
@@ -362,4 +363,23 @@ fn foreground_chat_selects_reads_switches_and_stops_repository() {
         r#"{"tool":"read_file","path":"../README.md"}"#).is_err());
     let _ = app.update(Message::Stop);
     assert!(controller.read_fixture_model_request(id, &request).is_err());
+}
+
+#[test]
+fn foreground_repository_chat_rejects_commands_and_observes_cancellation() {
+    use std::sync::atomic::AtomicBool;
+    let (root, mut app) = fixture_app();
+    app.input = format!("/repo {}", root.0.display());
+    let _ = app.update(Message::Send);
+    let (controller, id) = app.session.repository_chat().unwrap();
+    let cancel = AtomicBool::new(false);
+    let result = repository_chat(&controller, id, "run tests", &cancel, |_| {
+        Ok(r#"{"tool":"run_checks","suite":"tests"}"#.into())
+    });
+    assert!(result.is_err());
+    cancel.store(true, Ordering::Release);
+    let stopped = repository_chat(&controller, id, "read", &cancel, |_| {
+        panic!("cancelled chat must not invoke model")
+    });
+    assert!(stopped.is_err());
 }
