@@ -32,7 +32,7 @@ These are qualitative estimates, never acceptance results. Report all five in de
 
 | Research and planning | Phase 1 implementation | Phase 1 validation | Minimum usable application | Full application |
 | --- | --- | --- | --- | --- |
-| 90% | 58% | 32% | 43% | 20% |
+| 90% | 58% | 40% | 43% | 20% |
 
 ## Next supervised checkpoint
 
@@ -44,4 +44,8 @@ From `d6cde74`, isolation source blob `bf1e2e8e1bf5bd5eb3ec8ee21241771ae39d6bc9`
 
 [Remote run 49864512133](https://github.com/larbob1/LardOS/actions/runs/49864512133): workspace compilation passed, 201 tests passed, one failed, three ignored; SQLite candidate 13 passed. The descriptor test fails its initial private-descriptor check; cause unverified. No production isolation acceptance.
 
-Self-development readiness: **25%** (qualitative). Prioritize persistent scheduling, central controller integration, independent authorization, cancellation, recovery and exact-revision review. Unattended execution remains unauthorized. Report this sixth estimate alongside the existing five. Continue independent work while tests run; inspect results before promotion.
+Self-development readiness: **35%** (reduced milestone scope, not new implementation) (qualitative). Prioritize persistent scheduling, central controller integration, independent authorization, cancellation, recovery and exact-revision review. Unattended execution remains unauthorized. Report this sixth estimate alongside the existing five. Continue independent work while tests run; inspect results before promotion.
+
+## Local-first self-development milestone
+
+Owner direction 2026-12-16: prioritize local-model candidate development with restricted read-only internet research; cloud AI is optional for this milestone. Preserve the full product requirements. First integrate controller-owned persistent scheduling, fixture storage, bounded proposal validation, exact-revision testing, cancellation and recovery. Keep the running controller and policy outside candidate write authority. Research access is a future separately reviewed boundary; no live network or unattended execution is enabled by this planning change. Stop at missing permissions, resource limits or uncertain results. No spending, UI changes, installation, or protected branch actions. Validate a complete disposable fixture cycle before requesting authorization for real candidate work.
