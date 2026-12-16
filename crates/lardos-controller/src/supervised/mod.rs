@@ -26,12 +26,14 @@ use std::{
 pub enum Mode {
     Rehearsal,
     Imported(String),
+    BuildCheck(String),
     Local(LocalModel),
 }
 
 impl Mode {
     fn validated(self) -> Result<Self, &'static str> {
         match self {
+            Self::BuildCheck(raw) => repository::normalize(&raw).map(Self::BuildCheck),
             Self::Imported(raw) => repository::normalize(&raw).map(Self::Imported),
             Self::Local(ref m)
                 if !local_model::valid_name(&m.name) || !local_model::valid_digest(&m.digest) =>
@@ -180,7 +182,8 @@ impl Engine {
                 id,
                 Action::Block("Previous session ended. Approve a fresh task.".into()),
             )?,
-            Stage::Review | Stage::Accepted => {
+            Stage::Blocked if c.state.evidence.is_none() => {}
+            Stage::Review | Stage::Accepted | Stage::Blocked => {
                 let evidence = c.state.evidence.as_ref().ok_or(CHANGED)?;
                 if repository::verify(&c.journal.job(id), evidence, &AtomicBool::new(false))
                     .is_err()
@@ -251,21 +254,24 @@ impl Engine {
         self.finish(&job, result).map_err(str::to_owned)
     }
 
-    fn finish(
-        &self,
-        job: &Job,
-        result: Result<repository::Evidence, &'static str>,
-    ) -> Result<(), &'static str> {
+    fn finish(&self, job: &Job, result: Result<Outcome, &'static str>) -> Result<(), &'static str> {
         let mut c = self.controller();
         c.retire(job.id, &job.cancel)?;
         c.check_approval(job.id, Stage::Running, state::APPROVAL_SECONDS)?;
         match result {
-            Ok(e) => {
-                if let Err(reason) = c.record(job.id, Action::Tested(e)) {
+            Ok(outcome) => {
+                let action = match outcome {
+                    Outcome::Arithmetic(e) => Action::Tested(e),
+                    Outcome::Unavailable(e, report) => Action::BuildDenied(e, report),
+                };
+                if let Err(reason) = c.record(job.id, action) {
                     if c.state.stage == Stage::Running {
                         c.record(job.id, Action::Block(reason.into()))?;
                     }
                     return Err(reason);
+                }
+                if c.state.stage == Stage::Blocked {
+                    return Err("Compilation unavailable. See isolation report.");
                 }
                 Ok(())
             }
@@ -387,8 +393,14 @@ struct Job {
     cancel: Arc<AtomicBool>,
 }
 
+#[derive(Clone, Debug)]
+enum Outcome {
+    Arithmetic(repository::Evidence),
+    Unavailable(repository::Evidence, isolation::Readiness),
+}
+
 impl Job {
-    fn run(&self, engine: &Engine) -> Result<repository::Evidence, &'static str> {
+    fn run(&self, engine: &Engine) -> Result<Outcome, &'static str> {
         let cancel = &*self.cancel;
         let check = || {
             if cancel.load(Ordering::Acquire) {
@@ -400,7 +412,7 @@ impl Job {
         check()?;
         let proposal = match &self.mode {
             Mode::Rehearsal => providers::rehearse(self.id)?,
-            Mode::Imported(text) => text.clone(),
+            Mode::BuildCheck(text) | Mode::Imported(text) => text.clone(),
             Mode::Local(model) => {
                 isolation::capability_check()?;
                 check()?;
@@ -428,12 +440,24 @@ impl Job {
         };
         let evidence = repository::propose(&self.root, &directory, &raw, cancel)?;
         check()?;
-        if matches!(self.mode, Mode::Local(_)) {
-            isolation::compile_and_test(&evidence.source, cancel)?;
-        }
+        let report = match self.mode {
+            Mode::BuildCheck(_) => Some(isolation::Readiness::observe()),
+            // A model result must never enter the arithmetic-only review path.
+            Mode::Local(_) => {
+                let compiled = isolation::compile_revision(self.id, &self.root, &evidence, cancel)?;
+                if !compiled.matches(self.id, &evidence) {
+                    return Err(repository::STALE);
+                }
+                return Err("Compiled model evidence requires independent review and storage");
+            }
+            _ => None,
+        };
         repository::verify(&self.root, &evidence, cancel)?;
         check()?;
-        Ok(evidence)
+        Ok(match report {
+            Some(report) => Outcome::Unavailable(evidence, report),
+            None => Outcome::Arithmetic(evidence),
+        })
     }
 }
 

@@ -151,6 +151,7 @@ fn send_report(
     let (kind, data, digest) = match &snap.mode {
         None => ("", "", ""),
         Some(Mode::Rehearsal) => ("rehearse", "", ""),
+        Some(Mode::BuildCheck(raw)) => ("build-check", raw.as_str(), ""),
         Some(Mode::Imported(raw)) => ("import", raw.as_str(), ""),
         Some(Mode::Local(m)) => ("local", m.name.as_str(), m.digest.as_str()),
     };
@@ -191,6 +192,7 @@ fn decode_report(fields: Vec<String>) -> Option<(Snapshot, String)> {
     let mode = match kind.as_str() {
         "" if data.is_empty() && digest.is_empty() => None,
         "rehearse" if data.is_empty() && digest.is_empty() => Some(Mode::Rehearsal),
+        "build-check" if digest.is_empty() => Some(Mode::BuildCheck(data).validated().ok()?),
         "import" if digest.is_empty() => Some(Mode::Imported(data).validated().ok()?),
         "local" => Some(
             Mode::Local(LocalModel { name: data, digest })
@@ -328,6 +330,7 @@ impl Supervisor {
         let id = id.to_string();
         let reply = match mode.validated()? {
             Mode::Rehearsal => self.request(&["rehearse", &id]),
+            Mode::BuildCheck(raw) => self.request(&["build-check", &id, &raw]),
             Mode::Imported(raw) => self.request(&["import", &id, &raw]),
             Mode::Local(model) => self.request(&["local", &id, &model.name, &model.digest]),
         };
@@ -390,6 +393,7 @@ fn dispatch(
         ["status"] => Ok(()),
         ["select"] => engine.select(),
         ["rehearse", _] => engine.approve(id()?, Mode::Rehearsal),
+        ["build-check", _, raw] => engine.approve(id()?, Mode::BuildCheck(raw.into())),
         ["import", _, raw] => engine.approve(id()?, Mode::Imported(raw.into())),
         ["local", _, name, digest] => engine.approve(
             id()?,

@@ -300,3 +300,29 @@ fn edit_source_preview_revert_and_accept_only_the_current_buffer() {
     click(&mut app, "Accept");
     assert_eq!(app.session.stage(), Stage::Accepted);
 }
+
+#[test]
+fn build_preflight_binds_the_edit_and_never_shows_a_pass() {
+    let (root, mut app) = fixture_app();
+    app.size = iced::Size::new(900., 600.);
+    click(&mut app, "Open fixture");
+    click(&mut app, "Edit src/lib.rs");
+    let edit = fixture_source().replace("left -", "left +");
+    *app.session.buffer_mut() = text_editor::Content::with_text(&edit);
+    let old = pointer(&app, "Approve preflight");
+    click(&mut app, "Revert");
+    let _ = app.update(old);
+    assert!(app.session.selecting());
+    *app.session.buffer_mut() = text_editor::Content::with_text(&edit);
+    click(&mut app, "Approve preflight");
+    click(&mut app, "Check isolation");
+    assert_eq!(app.session.stage(), Stage::Blocked);
+    assert_eq!(app.session.test_count(), "0");
+    assert_eq!(app.session.steps()[3], ("Checks", "Blocked"));
+    let snap = app.session.snapshot.clone().unwrap();
+    assert_eq!(snap.revision.len(), 64);
+    assert!(snap.detail.contains("No compiled evidence"));
+    drop(app);
+    let saved = Supervisor::open_in(&root.0).unwrap().snapshot();
+    assert_eq!(saved.detail, snap.detail);
+}

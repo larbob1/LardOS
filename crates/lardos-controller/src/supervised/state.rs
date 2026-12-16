@@ -1,4 +1,4 @@
-use super::{repository::Evidence, Mode, Snapshot, Stage};
+use super::{isolation::Readiness, repository::Evidence, Mode, Snapshot, Stage};
 use crate::local_model::{quote, Json, LocalModel, Reader};
 
 pub(super) const APPROVAL_SECONDS: u64 = 300;
@@ -13,6 +13,7 @@ pub(super) enum Action {
     Approve(Mode),
     Start,
     Tested(Evidence),
+    BuildDenied(Evidence, Readiness),
     Verify(String),
     Accept(String),
     Reject(String),
@@ -39,9 +40,20 @@ impl Event {
         let values: Vec<&str> = match &self.action {
             Select => vec!["select"],
             Approve(Mode::Rehearsal) => vec!["rehearse"],
+            Approve(Mode::BuildCheck(raw)) => vec!["build-check", raw],
             Approve(Mode::Imported(raw)) => vec!["import", raw],
             Approve(Mode::Local(m)) => vec!["local", &m.name, &m.digest],
             Start => vec!["start"],
+            BuildDenied(e, report) => vec![
+                "build-denied-v1",
+                &e.base,
+                &e.revision,
+                &e.diff,
+                &e.source,
+                &e.checks,
+                &e.seal,
+                report.code(),
+            ],
             Tested(e) => vec![
                 "tested",
                 &e.base,
@@ -87,12 +99,24 @@ impl Event {
         let action = match *tail {
             ["select"] => Select,
             ["rehearse"] => Approve(Mode::Rehearsal),
+            ["build-check", raw] => Approve(Mode::BuildCheck(raw.to_owned())),
             ["import", raw] => Approve(Mode::Imported(raw.to_owned())),
             ["local", name, digest] => Approve(Mode::Local(LocalModel {
                 name: name.into(),
                 digest: digest.into(),
             })),
             ["start"] => Start,
+            ["build-denied-v1", base, revision, diff, source, checks, seal, code] => BuildDenied(
+                Evidence {
+                    base: base.into(),
+                    revision: revision.into(),
+                    diff: diff.into(),
+                    source: source.into(),
+                    checks: checks.into(),
+                    seal: seal.into(),
+                },
+                Readiness::decode(code)?,
+            ),
             ["tested", base, revision, diff, source, checks, seal] => Tested(Evidence {
                 base: base.into(),
                 revision: revision.into(),
@@ -167,6 +191,16 @@ impl State {
             }
             Start if self.stage == Stage::Approved && age.is_some_and(|n| n < APPROVAL_SECONDS) => {
                 Stage::Running
+            }
+            BuildDenied(e, report)
+                if self.stage == Stage::Running
+                    && age.is_some_and(|n| n < APPROVAL_SECONDS)
+                    && matches!(&self.mode, Some(Mode::BuildCheck(raw)) if raw == SAMPLE)
+                    && e.valid() =>
+            {
+                reason = report.report();
+                self.evidence = Some(e);
+                Stage::Blocked
             }
             Tested(e)
                 if self.stage == Stage::Running
@@ -267,6 +301,7 @@ impl State {
         match &self.mode {
             Some(Mode::Rehearsal) => detail.push_str("Rehearsal uses a fixed response. In-process arithmetic checks only. No model or compiler.\n"),
             Some(Mode::Local(m)) => detail.push_str(&format!("Local model {}\nDigest {}\n", m.name, m.digest)),
+            Some(Mode::BuildCheck(raw)) => detail.push_str(&format!("One isolated build readiness check for this proposal\n{raw}\nNo model, compiler, integration or fallback.\n")),
             Some(Mode::Imported(raw)) => detail.push_str(&format!("Owner-supplied proposal\n{raw}\nIn-process arithmetic checks only. No model or compiler.\n")),
             None if self.stage == Selected => {
                 detail.push_str(&format!("Rehearse a fixed response or paste a proposal for in-process checks only. Example\n{SAMPLE}\n"));
@@ -281,7 +316,11 @@ impl State {
                 "Base {}\nCandidate {}\n{}\n{}\n",
                 e.base, e.revision, e.diff, e.checks
             ));
-            detail.push_str("Decision applies to this fixture only. Review within 30 min. Independent review pending. No merge, release or installation.\n");
+            if matches!(self.mode, Some(Mode::BuildCheck(_))) {
+                detail.push_str("Diagnostic only. No compiled evidence or decision available.\n");
+            } else {
+                detail.push_str("Decision applies to this fixture only. Review within 30 min. Independent review pending. No merge, release or installation.\n");
+            }
         }
         if self.stage == Incident {
             detail.push_str(

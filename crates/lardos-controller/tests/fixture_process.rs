@@ -26,6 +26,24 @@ fn main() {
         let app = Supervisor::open().unwrap();
         assert_eq!(app.snapshot().stage, Stage::Accepted);
         app.select().unwrap();
+        let check = app.snapshot().id;
+        app.approve(
+            check,
+            Mode::BuildCheck(
+                r#"{"tool":"propose_patch","path":"src/lib.rs","patch":"left + right"}"#.into(),
+            ),
+        )
+        .unwrap();
+        assert!(app.start(check).is_err());
+        let blocked = app.snapshot();
+        assert_eq!(blocked.stage, Stage::Blocked);
+        assert_eq!(blocked.revision, evidence.revision);
+        assert!(blocked.detail.contains("No compiled evidence"));
+        assert!(app.decide(check, &blocked.revision, true).is_err());
+        drop(app);
+        let app = Supervisor::open().unwrap();
+        assert_eq!(app.snapshot().detail, blocked.detail);
+        app.select().unwrap();
         app.approve(app.snapshot().id, Mode::Rehearsal).unwrap();
         // An approved job must lose authority when the GUI channel closes.
         drop(app);
@@ -52,7 +70,7 @@ fn main() {
         .unwrap();
     fs::remove_dir_all(root).unwrap();
     assert!(status.success());
-    println!("fixture_process=passed child handshake, Git job, stale denial, decision, reopen, GUI loss and stop");
+    println!("fixture_process=passed child handshake, Git job, stale denial, decision, blocked build, reopen, GUI loss and stop");
 }
 
 #[cfg(not(target_os = "linux"))]

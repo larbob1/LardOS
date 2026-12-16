@@ -338,7 +338,9 @@ fn arithmetic_evidence_cannot_be_attributed_to_a_local_model() {
     let s = root.open();
     let id = ready(&s, Mode::Rehearsal);
     let job = s.begin(id).unwrap();
-    let evidence = job.run(&s).unwrap();
+    let Outcome::Arithmetic(evidence) = job.run(&s).unwrap() else {
+        panic!()
+    };
     let mut forged = s.controller().state.clone();
     forged.mode = Some(Mode::Local(LocalModel {
         name: "fixture".into(),
@@ -368,4 +370,110 @@ fn source_editor_cannot_change_tests_or_supply_arbitrary_code() {
     ] {
         assert!(source_proposal(&invalid).is_err());
     }
+}
+
+#[test]
+fn build_check_cannot_convert_arithmetic_or_host_observations_to_approval() {
+    let root = Temp::new();
+    let engine = root.open();
+    let id = ready(&engine, Mode::BuildCheck(state::SAMPLE.into()));
+    let job = engine.begin(id).unwrap();
+    let outcome = job.run(&engine).unwrap();
+    let Outcome::Unavailable(ref evidence, _) = outcome else {
+        panic!()
+    };
+    let initial = engine.controller().state.clone();
+    let event = |action| Event {
+        id,
+        at: now().unwrap(),
+        action,
+    };
+    assert!(initial
+        .clone()
+        .apply(event(Action::Tested(evidence.clone())))
+        .is_err());
+    for code in ["00", "10", "01", "11"] {
+        let report = isolation::Readiness::decode(code).unwrap();
+        let record = event(Action::BuildDenied(evidence.clone(), report));
+        let mut replay = initial.clone();
+        replay
+            .apply(Event::decode(&record.encode()).unwrap())
+            .unwrap();
+        assert_eq!(replay.stage, Stage::Blocked);
+        assert!(replay
+            .apply(event(Action::Accept(evidence.revision.clone())))
+            .is_err());
+    }
+    assert!(isolation::Readiness::decode("pass").is_none());
+    assert!(engine.finish(&job, Ok(outcome)).is_err());
+    let snap = engine.snapshot();
+    assert_eq!(snap.stage, Stage::Blocked);
+    assert!(engine.decide(id, &snap.revision, true).is_err());
+    let dir = engine.controller().journal.job(id);
+    drop(engine);
+    assert_eq!(root.open().snapshot().detail, snap.detail);
+    fs::write(dir.join("src/lib.rs"), "changed").unwrap();
+    assert_eq!(root.open().snapshot().stage, Stage::Incident);
+}
+
+#[test]
+fn stopped_build_check_cannot_publish_a_late_report() {
+    let root = Temp::new();
+    let engine = root.open();
+    let id = ready(&engine, Mode::BuildCheck(state::SAMPLE.into()));
+    let job = engine.begin(id).unwrap();
+    let result = job.run(&engine).unwrap();
+    engine.stop().unwrap();
+    assert!(engine.finish(&job, Ok(result)).is_err());
+    drop(engine);
+    let snap = root.open().snapshot();
+    assert_eq!(snap.stage, Stage::Stopped);
+    assert!(snap.revision.is_empty());
+}
+
+// Called only by the explicit, ignored host validation probe.
+pub(super) fn probe_generated_revision() {
+    let root = Temp::new();
+    let engine = root.open();
+    let id = ready(&engine, Mode::BuildCheck(state::SAMPLE.into()));
+    let job = engine.begin(id).unwrap();
+    let Outcome::Unavailable(evidence, report) = job.run(&engine).unwrap() else {
+        panic!()
+    };
+    println!(
+        "isolation probe job {id} base {} candidate {} readiness {}",
+        evidence.base,
+        evidence.revision,
+        report.code()
+    );
+    let result = isolation::compile_revision(id, &job.root, &evidence, &job.cancel).unwrap();
+    assert!(result.matches(id, &evidence));
+    assert!(!result.matches(id + 1, &evidence));
+    let mut other = evidence.clone();
+    other.seal = "0".repeat(40);
+    assert!(!result.matches(id, &other));
+}
+
+#[test]
+fn changed_or_cancelled_revision_never_reaches_the_compiler() {
+    let root = Temp::new();
+    let engine = root.open();
+    let id = ready(&engine, Mode::BuildCheck(state::SAMPLE.into()));
+    let job = engine.begin(id).unwrap();
+    let Outcome::Unavailable(evidence, _) = job.run(&engine).unwrap() else {
+        panic!()
+    };
+    let mut altered = evidence.clone();
+    altered.source.push_str("extra");
+    assert_eq!(
+        isolation::compile_revision(id, &job.root, &altered, &job.cancel).unwrap_err(),
+        repository::STALE
+    );
+    fs::write(job.root.join("src/lib.rs"), "changed").unwrap();
+    assert_eq!(
+        isolation::compile_revision(id, &job.root, &evidence, &job.cancel).unwrap_err(),
+        repository::STALE
+    );
+    engine.stop().unwrap();
+    assert!(isolation::compile_revision(id, &job.root, &evidence, &job.cancel).is_err());
 }

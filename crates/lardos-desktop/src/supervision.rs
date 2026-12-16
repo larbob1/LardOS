@@ -160,10 +160,9 @@ impl Session {
 
     pub(super) fn test_count(&self) -> &'static str {
         if self.shown
-            && self
-                .snapshot
-                .as_ref()
-                .is_some_and(|s| !s.revision.is_empty())
+            && self.snapshot.as_ref().is_some_and(|s| {
+                !s.revision.is_empty() && !matches!(s.mode, Some(Mode::BuildCheck(_)))
+            })
         {
             "1"
         } else {
@@ -175,6 +174,12 @@ impl Session {
         let selected = self.shown && self.snapshot.as_ref().is_some_and(|s| s.id != 0);
         let approved = self.shown && self.snapshot.as_ref().is_some_and(|s| s.mode.is_some());
         let tested = self.test_count() == "1";
+        let denied = self.shown
+            && self.snapshot.as_ref().is_some_and(|s| {
+                s.stage == Stage::Blocked
+                    && !s.revision.is_empty()
+                    && matches!(s.mode, Some(Mode::BuildCheck(_)))
+            });
         let done = |yes| if yes { "Done" } else { "—" };
         [
             ("Task", done(selected)),
@@ -186,8 +191,8 @@ impl Session {
                     done(approved)
                 },
             ),
-            ("Patch", done(tested)),
-            ("Checks", done(tested)),
+            ("Patch", done(tested || denied)),
+            ("Checks", if denied { "Blocked" } else { done(tested) }),
             (
                 "Decision",
                 done(self.shown && matches!(self.stage(), Stage::Accepted | Stage::Rejected)),
@@ -303,7 +308,12 @@ impl App {
                         }
                     }
                     Mode::Local(_) | Mode::Rehearsal if state.source.is_some() => return None,
-                    Mode::Imported(raw) if state.proposal().as_ref() != Some(raw) => return None,
+                    Mode::BuildCheck(_) if state.source.is_none() => return None,
+                    Mode::BuildCheck(raw) | Mode::Imported(raw)
+                        if state.proposal().as_ref() != Some(raw) =>
+                    {
+                        return None
+                    }
                     _ => {}
                 }
                 controller.approve(id, mode)
@@ -368,9 +378,18 @@ impl App {
         let decline = || action("Decline", Action::Decide(id, String::new(), false));
         match s.stage {
             Stage::Selected if state.source.is_some() => {
-                row![action("Revert", Action::Revert(id)), decline()]
-                    .spacing(5)
-                    .into()
+                let build = state
+                    .proposal()
+                    .map(|raw| Message::Job(Action::Approve(id, Mode::BuildCheck(raw))));
+                column![
+                    button(bold("Approve preflight", 12))
+                        .style(secondary_style)
+                        .padding([6, 8])
+                        .on_press_maybe(build),
+                    row![action("Revert", Action::Revert(id)), decline()].spacing(5)
+                ]
+                .spacing(5)
+                .into()
             }
             Stage::Selected => {
                 let local = self
@@ -394,6 +413,7 @@ impl App {
             Stage::Approved => {
                 let label = match s.mode {
                     Some(Mode::Rehearsal) => "Start rehearsal",
+                    Some(Mode::BuildCheck(_)) => "Check isolation",
                     Some(Mode::Imported(_)) => "Start checks",
                     _ => "Start local job",
                 };
@@ -463,7 +483,7 @@ impl App {
                             );
                         }
                         history = history.push(block(
-                            "Approve this edit for one offline check. No GitHub write.".into(),
+                            "Approve edit checks the arithmetic. Approve preflight checks build isolation for this edit. Neither runs a compiler or writes to GitHub.".into(),
                         ));
                     }
                     Err(reason) => history = history.push(block(reason.into())),
@@ -517,6 +537,7 @@ impl App {
                     body = body.push(text(format!("Task {} · Fix add", s.id)).size(13));
                     let mode = match s.mode {
                         Some(Mode::Local(_)) => "Local model",
+                        Some(Mode::BuildCheck(_)) => "Build preflight",
                         Some(Mode::Imported(_)) => "Offline proposal",
                         Some(Mode::Rehearsal) => "Rehearsal",
                         None => "No job approved",

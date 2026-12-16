@@ -433,6 +433,49 @@ fn verify_report(output: &[u8]) -> Check {
     Ok(())
 }
 
+/// Observations only. Even two passing checks cannot authorize a launch.
+/// Persist only stable codes, never host paths or raw operating system errors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Readiness {
+    Neither,
+    GroupOnly,
+    HostOnly,
+    Both,
+}
+
+impl Readiness {
+    pub(super) fn observe() -> Self {
+        match (check_group().is_ok(), check_host().is_ok()) {
+            (false, false) => Self::Neither,
+            (true, false) => Self::GroupOnly,
+            (false, true) => Self::HostOnly,
+            (true, true) => Self::Both,
+        }
+    }
+
+    pub(super) fn code(self) -> &'static str {
+        match self {
+            Self::Neither => "00",
+            Self::GroupOnly => "10",
+            Self::HostOnly => "01",
+            Self::Both => "11",
+        }
+    }
+
+    pub(super) fn decode(code: &str) -> Option<Self> {
+        [Self::Neither, Self::GroupOnly, Self::HostOnly, Self::Both]
+            .into_iter()
+            .find(|value| value.code() == code)
+    }
+
+    pub(super) fn report(self) -> String {
+        let status = |ok| if ok { "observed" } else { "unverified" };
+        let group = status(matches!(self, Self::GroupOnly | Self::Both));
+        let host = status(matches!(self, Self::HostOnly | Self::Both));
+        format!("Build blocked. No compiler or test executable launched.\nCgroup v2 membership and resource ceilings {group}.\nToolchain paths, ownership and private descriptors {host}.\nNamespace containment, toolchain provenance and descendant cleanup still require independent validation.")
+    }
+}
+
 pub(super) fn capability_check() -> Check {
     check_group()?;
     check_host()
@@ -442,7 +485,33 @@ pub(super) fn preflight(cancel: &AtomicBool) -> Check {
     compile_and_test(&repository::passing_source(), cancel)
 }
 
-pub(super) fn compile_and_test(source: &str, cancel: &AtomicBool) -> Check {
+// Only this module can construct a compiled result. It is never decoded
+// from a GUI message or the unauthenticated fixture journal.
+#[derive(Debug)]
+pub(super) struct Compiled<'a> {
+    job: u64,
+    evidence: &'a repository::Evidence,
+}
+
+impl Compiled<'_> {
+    pub(super) fn matches(&self, job: u64, evidence: &repository::Evidence) -> bool {
+        self.job == job && self.evidence == evidence
+    }
+}
+
+pub(super) fn compile_revision<'a>(
+    job: u64,
+    root: &std::path::Path,
+    evidence: &'a repository::Evidence,
+    cancel: &AtomicBool,
+) -> Check<Compiled<'a>> {
+    repository::verify(root, evidence, cancel)?;
+    compile_and_test(&evidence.source, cancel)?;
+    repository::verify(root, evidence, cancel)?;
+    Ok(Compiled { job, evidence })
+}
+
+fn compile_and_test(source: &str, cancel: &AtomicBool) -> Check {
     if source.len() > 4096 || !repository::approved_source(source) {
         return Err("Source differs from the authorized arithmetic fixture");
     }
@@ -602,6 +671,6 @@ mod tests {
     #[test]
     #[ignore = "requires existing validated Linux fixture controls"]
     fn actual_isolated_toolchain_preflight() {
-        preflight(&AtomicBool::new(false)).unwrap();
+        super::super::tests::probe_generated_revision();
     }
 }
