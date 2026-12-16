@@ -99,9 +99,40 @@ pub fn parse(input: &str) -> Result<ToolProposal, ProposalError> {
     }
 }
 
+/// Generate and parse one inert proposal from an existing local model.
+/// This does not authorize or dispatch any action. The caller is responsible
+/// for model isolation, request authorization and cancellation of owned work.
+pub fn generate_proposal(
+    model: &crate::local_model::LocalModel,
+    prompt: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<ToolProposal> {
+    let output = crate::local_model::generate_cancellable(model, prompt, cancel)?;
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "generation stopped"));
+    }
+    parse(&output).map_err(|_| std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "model response is not a valid tool proposal",
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopped_generation_never_contacts_a_model() {
+        let model = crate::local_model::LocalModel {
+            name: "fixture".into(),
+            digest: "a".repeat(64),
+        };
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        assert_eq!(
+            generate_proposal(&model, "fixture task", &cancel).unwrap_err().kind(),
+            std::io::ErrorKind::Interrupted
+        );
+    }
 
     #[test]
     fn accepts_only_declared_shapes() {
