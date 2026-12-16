@@ -477,3 +477,32 @@ fn changed_or_cancelled_revision_never_reaches_the_compiler() {
     engine.stop().unwrap();
     assert!(isolation::compile_revision(id, &job.root, &evidence, &job.cancel).is_err());
 }
+
+#[test]
+fn stopped_session_reopens_with_application_latched_until_current_reset() {
+    let root = Temp::new();
+    let engine = root.open();
+    engine.stop().unwrap();
+    let id = engine.snapshot().id;
+    drop(engine);
+
+    let engine = root.open();
+    assert_eq!(engine.snapshot().stage, Stage::Stopped);
+    assert_eq!(engine.controller().app.mode(), AppMode::EmergencyStopped);
+    assert!(engine.reset(id + 1).is_err());
+    assert_eq!(engine.controller().app.mode(), AppMode::EmergencyStopped);
+    engine.reset(id).unwrap();
+    assert_eq!(engine.controller().app.mode(), AppMode::Operational);
+    assert_eq!(engine.snapshot().stage, Stage::Idle);
+}
+
+#[test]
+fn application_stop_blocks_an_already_approved_job() {
+    let root = Temp::new();
+    let engine = root.open();
+    let id = ready(&engine, Mode::Rehearsal);
+    engine.controller().app.stop(MockRole::Owner, false).unwrap();
+    assert!(engine.begin(id).is_err());
+    assert_eq!(engine.snapshot().stage, Stage::Incident);
+    assert_eq!(engine.controller().app.mode(), AppMode::SecurityLockdown);
+}
