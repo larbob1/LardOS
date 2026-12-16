@@ -8,7 +8,7 @@ The owner approved Iced for the native GUI subject to dependency and security re
 cargo run --locked -p lardos-desktop
 ```
 
-Select an installed local GGUF model in the Workspace chat. Enter a message and press Enter or Send. Each request is independent. Expand chat hides the side panels and Escape restores them. Stop All cancels the active client request and latches this window until restart.
+Select an installed local GGUF model in the Workspace chat. Enter a message and press Enter or Send. Shift+Enter inserts a new line. Each request is independent. Expand chat hides the side panels and Escape restores them. Stop All cancels the active client request and latches this window until restart.
 
 For an explicit live smoke test, run `cargo run --locked -p lardos-desktop -- --smoke-test`. This sends one fixed READY prompt to the first installed local model and prints the result of the check. Close the window afterward.
 
@@ -22,8 +22,8 @@ Iced's upstream license and release documentation are available at https://githu
 
 ## Scope and limitations
 
-The native window has a development workspace, dashboard, project entry and settings navigation. Project storage, task activity and approval controls are still unconnected. Layout is based on Revision 7; full visual, accessibility and resize acceptance remain open. The GUI session's stop latch is not durable. Ollama server-side cancellation and resource cleanup remain unverified. The local service and its metadata are trusted. No generated text is executed.
+The native window has a development workspace, dashboard, project entry and settings navigation. Project storage, task activity and approval controls are still unconnected. The native Dashboard, Projects, Workspace and Settings layouts follow the frozen Revision 7 preview. The Workspace and the other three pages were visually compared with Firefox screenshots at 1440 × 900 on Linux X11. The native mark uses scanlines and the system Noto Sans font when available, so antialiasing and typography can differ from the browser. The model picker and editable composer are native additions. Window resize handling adjusts spacing and panel proportions. Full accessibility and cross-platform visual acceptance remain open. The GUI session's stop latch is not durable. Ollama server-side cancellation and resource cleanup remain unverified. The local service and its metadata are trusted. No generated text is executed.
 
 Linux X11 window rendering and a real local Qwen response were checked. Wayland, other hosts, native packaging and production security acceptance remain unverified. The isolated SQLite candidate remains uncompiled.
 
-The final Linux workspace run passed 137 tests with zero failures. Formatting, all-target checks, strict Clippy, and debug and release builds passed. An explicit native smoke test printed `native_inference_smoke=passed` and the window displayed READY from Qwen. The initial compile exposed Iced API type errors, which were corrected before the final checks.
+The final Linux workspace run passed 139 tests with zero failures. Formatting, all-target checks, strict Clippy, and debug and release builds passed. An explicit native smoke test printed `native_inference_smoke=passed` and the window displayed READY from Qwen. The initial compile exposed Iced API type errors, which were corrected before the final checks.

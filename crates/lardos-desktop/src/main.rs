@@ -2,8 +2,9 @@
 #![forbid(unsafe_code)]
 
 use iced::{
-    widget::{button, column, container, pick_list, row, scrollable, text, text_input, Space},
-    Background, Border, Color, Element, Fill, Task, Theme,
+    font::{Font, Weight},
+    widget::{button, column, container, pick_list, row, scrollable, text, text_editor, Space},
+    Background, Border, Color, Element, Fill, Length, Padding, Task, Theme,
 };
 use lardos_controller::local_model::{self, LocalModel, MAX_PROMPT};
 use std::{
@@ -19,15 +20,19 @@ fn main() -> iced::Result {
     let boot = if smoke { App::boot_smoke } else { App::boot };
     iced::application(boot, App::update, App::view)
         .title("LardOS")
+        .default_font(Font::with_name("Noto Sans"))
         .theme(|_: &App| Theme::Dark)
         .subscription(|_: &App| {
-            iced::keyboard::listen().filter_map(|event| match event {
-                iced::keyboard::Event::KeyPressed {
-                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
-                    ..
-                } => Some(Message::RestoreLayout),
-                _ => None,
-            })
+            iced::Subscription::batch([
+                iced::keyboard::listen().filter_map(|event| match event {
+                    iced::keyboard::Event::KeyPressed {
+                        key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                        ..
+                    } => Some(Message::RestoreLayout),
+                    _ => None,
+                }),
+                iced::window::resize_events().map(|(_, size)| Message::Resized(size)),
+            ])
         })
         .window_size((1440, 900))
         .window(iced::window::Settings {
@@ -60,13 +65,14 @@ enum Message {
     Navigate(Page),
     ModelsLoaded(Result<Vec<Choice>, String>),
     Select(Choice),
-    Input(String),
+    Edit(text_editor::Action),
     Send,
     Finished(Result<String, String>),
     Stop,
     SettingsCategory(usize),
     ToggleFocus,
     RestoreLayout,
+    Resized(iced::Size),
 }
 
 struct App {
@@ -74,6 +80,7 @@ struct App {
     models: Vec<Choice>,
     selected: Option<Choice>,
     input: String,
+    editor: text_editor::Content,
     messages: Vec<(String, String)>,
     active: Option<Arc<AtomicBool>>,
     stopped: bool,
@@ -81,6 +88,7 @@ struct App {
     category: usize,
     smoke: bool,
     focus: bool,
+    size: iced::Size,
 }
 
 impl Drop for App {
@@ -98,6 +106,7 @@ impl App {
             models: Vec::new(),
             selected: None,
             input: String::new(),
+            editor: text_editor::Content::new(),
             messages: Vec::new(),
             active: None,
             stopped: false,
@@ -105,6 +114,7 @@ impl App {
             category: 0,
             smoke: false,
             focus: false,
+            size: iced::Size::new(1440.0, 900.0),
         };
         let task = Task::perform(
             async {
@@ -131,6 +141,7 @@ impl App {
                     self.focus = false;
                 }
             }
+            Message::Resized(size) => self.size = size,
             Message::ToggleFocus => self.focus = !self.focus,
             Message::RestoreLayout => self.focus = false,
             Message::SettingsCategory(category) => self.category = category.min(SETTINGS.len() - 1),
@@ -159,8 +170,16 @@ impl App {
                 }
             }
             Message::Select(_) => {}
-            Message::Input(value) if value.len() <= MAX_PROMPT => self.input = value,
-            Message::Input(_) => {}
+            Message::Edit(action) if !self.stopped && self.active.is_none() => {
+                self.editor.perform(action);
+                let value = self.editor.text();
+                if value.len() <= MAX_PROMPT {
+                    self.input = value;
+                } else {
+                    self.editor = text_editor::Content::with_text(&self.input);
+                }
+            }
+            Message::Edit(_) => {}
             Message::Send => {
                 if self.stopped || self.active.is_some() || self.input.trim().is_empty() {
                     return Task::none();
@@ -172,6 +191,7 @@ impl App {
                     return Task::none();
                 }
                 let prompt = std::mem::take(&mut self.input);
+                self.editor = text_editor::Content::new();
                 self.messages.push(("You".into(), prompt.clone()));
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.active = Some(Arc::clone(&cancel));
@@ -218,47 +238,53 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let top = row![
-            button(text("◆  LardOS").size(22))
-                .style(button::text)
-                .on_press(Message::Navigate(Page::Dashboard)),
-            Space::new().width(Fill),
-            text(if self.stopped {
-                "Stopped"
-            } else {
-                "Development"
+        let logo = button(mark(28.0))
+            .padding(3)
+            .style(logo_style)
+            .on_press(Message::Navigate(Page::Dashboard));
+        let compact = self.size.height <= 650.0;
+        let margin = if self.size.width <= 1200.0 {
+            24.0
+        } else {
+            44.0
+        };
+        let top = container(logo)
+            .padding(Padding {
+                top: if compact { 7.0 } else { 12.0 },
+                left: 36.0,
+                ..Padding::ZERO
             })
-            .size(13),
-        ]
-        .align_y(iced::Alignment::Center);
+            .height(if compact { 49 } else { 58 });
         let content = match self.page {
             Page::Workspace => self.workspace(),
             Page::Dashboard => self.dashboard(),
             Page::Projects => self.projects(),
             Page::Settings => self.settings(),
         };
-        let footer = row![
-            button("Dashboard")
-                .style(secondary_style)
-                .on_press(Message::Navigate(Page::Dashboard)),
-            button("Projects")
-                .style(secondary_style)
-                .on_press(Message::Navigate(Page::Projects)),
-            button("Workspace")
-                .style(secondary_style)
-                .on_press(Message::Navigate(Page::Workspace)),
-            button("Settings")
-                .style(secondary_style)
-                .on_press(Message::Navigate(Page::Settings)),
-            Space::new().width(Fill),
-            button("■  Stop All")
-                .style(stop_style)
-                .on_press(Message::Stop),
-        ]
-        .spacing(8)
-        .align_y(iced::Alignment::Center);
-        container(column![top, content, footer].spacing(18))
-            .padding(24)
+        let content = container(content)
+            .padding(Padding {
+                top: 12.0,
+                bottom: 8.0,
+                left: margin,
+                right: margin,
+            })
+            .width(Fill)
+            .height(Fill);
+        let stop = button(center_label("■   Stop All", 15))
+            .width(146)
+            .height(46)
+            .padding(0)
+            .style(stop_style)
+            .on_press(Message::Stop);
+        let footer = container(row![Space::new().width(Fill), stop])
+            .padding(Padding {
+                bottom: if compact { 8.0 } else { 20.0 },
+                right: 26.0,
+                ..Padding::ZERO
+            })
+            .align_y(iced::Alignment::End)
+            .height(if compact { 55 } else { 70 });
+        container(column![top, content, footer].height(Fill))
             .width(Fill)
             .height(Fill)
             .style(background)
@@ -266,143 +292,337 @@ impl App {
     }
 
     fn workspace(&self) -> Element<'_, Message> {
-        let heading = row![
-            column![
-                text("LardOS").size(30),
-                text("Local model workspace").size(14)
-            ]
-            .spacing(2),
-            Space::new().width(Fill),
-            button("Projects")
+        let actions = row![
+            pill(if self.stopped {
+                "Stopped"
+            } else {
+                "Place holder"
+            }),
+            button(center_label("Projects", 15))
+                .height(42)
+                .padding([0, 16])
                 .style(secondary_style)
                 .on_press(Message::Navigate(Page::Projects)),
+            button(center_label("Pause", 15))
+                .height(42)
+                .padding([0, 16])
+                .style(secondary_style),
+            button(center_label("Stop", 15))
+                .height(42)
+                .padding([0, 16])
+                .style(secondary_style),
         ]
+        .spacing(8)
         .align_y(iced::Alignment::Center);
-        let mut progress = column![
-            text("Project progress").size(18),
-            text("Progress not measured").size(13)
+        let heading = row![
+            column![bold("LardOS", 31), muted("Place holder", 15)].spacing(0),
+            Space::new().width(Fill),
+            actions
         ]
-        .spacing(12);
-        for _ in 0..7 {
-            progress = progress.push(container(Space::new()).width(Fill).height(6).style(track));
+        .align_y(iced::Alignment::Center)
+        .height(60);
+
+        let chat = self.chat();
+        let gap = if self.size.width <= 900.0 {
+            8
+        } else if self.size.width <= 1200.0 {
+            12
+        } else {
+            16
+        };
+        let portions = if self.size.width <= 900.0 {
+            [18, 35, 20]
+        } else if self.size.width <= 1200.0 {
+            [16, 34, 17]
+        } else {
+            [17, 40, 19]
+        };
+        let body: Element<'_, Message> = if self.focus {
+            chat.into()
+        } else {
+            let right = column![
+                panel(
+                    column![
+                        panel_heading("Approvals & blockers"),
+                        muted("Place holder", 13)
+                    ]
+                    .spacing(14)
+                )
+                .padding(self.panel_padding())
+                .width(Fill)
+                .height(Length::FillPortion(1)),
+                panel(
+                    column![
+                        panel_heading("Tasks & activity"),
+                        row![
+                            muted("Task", 11).width(Length::FillPortion(12)),
+                            muted("Assigned AI", 11).width(Length::FillPortion(10)),
+                            muted("Status", 11).width(Length::FillPortion(8))
+                        ],
+                        rule(),
+                        muted("Place holder", 13)
+                    ]
+                    .spacing(14)
+                )
+                .width(Fill)
+                .height(Length::FillPortion(2))
+            ]
+            .spacing(gap)
+            .width(Length::FillPortion(portions[2]))
+            .height(Fill);
+            row![
+                self.progress().width(Length::FillPortion(portions[0])),
+                chat.width(Length::FillPortion(portions[1])),
+                right
+            ]
+            .spacing(gap)
+            .height(Fill)
+            .into()
+        };
+        column![heading, body].spacing(16).height(Fill).into()
+    }
+
+    fn panel_padding(&self) -> f32 {
+        if self.size.width <= 900.0 {
+            10.0
+        } else if self.size.height <= 800.0 {
+            12.0
+        } else if self.size.width <= 1200.0 {
+            14.0
+        } else {
+            18.0
         }
-        let left = panel(progress).width(210).height(Fill);
+    }
+
+    fn progress(&self) -> iced::widget::Container<'_, Message> {
+        let overall = column![
+            row![
+                bold("Overall completion", 14),
+                Space::new().width(Fill),
+                muted("Place holder", 14)
+            ]
+            .align_y(iced::Alignment::Center),
+            bar(12.0),
+            rule()
+        ]
+        .spacing(15);
+        let mut items = column![].spacing(0).height(Fill);
+        for index in 0..7 {
+            let item = column![
+                row![
+                    bold("Place holder", 13),
+                    Space::new().width(Fill),
+                    muted("—", 12)
+                ],
+                bar(6.0)
+            ]
+            .spacing(8);
+            let centered = container(item).center_y(Fill).width(Fill).height(Fill);
+            items = if index < 6 {
+                items.push(column![centered, rule()].height(Fill))
+            } else {
+                items.push(centered)
+            };
+        }
+        panel(
+            column![
+                panel_heading("Project progress"),
+                column![overall, items].spacing(9).height(Fill)
+            ]
+            .spacing(16)
+            .height(Fill),
+        )
+        .padding(Padding {
+            bottom: if self.size.height <= 800.0 {
+                10.0
+            } else {
+                12.0
+            },
+            ..Padding::new(self.panel_padding())
+        })
+        .height(Fill)
+    }
+
+    fn chat(&self) -> iced::widget::Container<'_, Message> {
         let model = pick_list(&self.models[..], self.selected.clone(), Message::Select)
             .placeholder(if self.loading {
                 "Loading models…"
             } else {
-                "Select local model"
-            });
-        let chat_header = row![
-            column![
-                text("Local AI lead").size(17),
-                text("LardOS project conversation").size(12)
-            ]
-            .spacing(2),
-            Space::new().width(Fill),
-            model,
-            button(if self.focus {
-                "Restore layout"
-            } else {
-                "Expand chat"
+                "No local models"
             })
-            .style(secondary_style)
-            .on_press(Message::ToggleFocus),
-        ]
-        .spacing(8)
-        .align_y(iced::Alignment::Center);
-        let mut history = column![].spacing(16);
-        if self.messages.is_empty() {
-            history = history.push(
-                text(if self.loading {
-                    "Checking local models…"
-                } else if self.models.is_empty() {
-                    "No local models available"
-                } else {
-                    "Start a conversation"
-                })
-                .size(20),
-            );
-        }
-        for (speaker, body) in &self.messages {
-            history = history.push(column![text(speaker).size(15), text(body).size(15)].spacing(5));
-        }
-        let conversation = scrollable(history)
-            .id("chat-history")
-            .width(Fill)
-            .height(Fill);
+            .style(model_style)
+            .text_size(12)
+            .padding([6, 8]);
+        let chat_head = container(
+            row![
+                icon_box(37.0),
+                column![
+                    bold("Local AI lead", 14),
+                    muted("LardOS project conversation", 12)
+                ]
+                .spacing(1),
+                Space::new().width(Fill),
+                model,
+                button(bold(
+                    if self.focus {
+                        "Restore layout"
+                    } else {
+                        "⛶  Expand chat"
+                    },
+                    12
+                ))
+                .padding([7, 9])
+                .height(34)
+                .style(secondary_style)
+                .on_press(Message::ToggleFocus)
+            ]
+            .spacing(10)
+            .align_y(iced::Alignment::Center),
+        )
+        .padding([16, 16])
+        .width(Fill);
+        let conversation: Element<'_, Message> = if self.messages.is_empty() {
+            container(
+                column![icon_box(50.0), bold("Place holder", 25)]
+                    .spacing(18)
+                    .align_x(iced::Alignment::Center),
+            )
+            .center(Fill)
+            .into()
+        } else {
+            let mut history = column![].spacing(16);
+            for (speaker, body) in &self.messages {
+                history = history
+                    .push(column![bold(speaker, 15), text(body).size(15).color(ink())].spacing(5));
+            }
+            container(
+                scrollable(history)
+                    .id("chat-history")
+                    .width(Fill)
+                    .height(Fill),
+            )
+            .padding(24)
+            .height(Fill)
+            .into()
+        };
         let can_send = !self.stopped
             && self.active.is_none()
             && self.selected.is_some()
             && !self.input.trim().is_empty();
-        let input = text_input("Message LardOS…", &self.input)
-            .on_input_maybe(if !self.stopped && self.active.is_none() {
-                Some(Message::Input)
-            } else {
-                None
-            })
-            .on_submit_maybe(if can_send { Some(Message::Send) } else { None })
-            .padding(12);
-        let send = button("Send ↑")
-            .style(primary_style)
-            .on_press_maybe(if can_send { Some(Message::Send) } else { None });
-        let composer = row![input, send]
-            .spacing(8)
-            .align_y(iced::Alignment::Center);
-        let chat = panel(
-            column![chat_header, conversation, composer]
-                .spacing(14)
-                .height(Fill),
+        let input = text_editor(&self.editor)
+            .placeholder("Message LardOS…")
+            .style(editor_style)
+            .size(15)
+            .padding(0)
+            .height(58)
+            .key_binding(|key| {
+                if key.key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)
+                    && !key.modifiers.shift()
+                {
+                    Some(text_editor::Binding::Custom(Message::Send))
+                } else {
+                    text_editor::Binding::from_key_press(key)
+                }
+            });
+        let input = if !self.stopped && self.active.is_none() {
+            input.on_action(Message::Edit)
+        } else {
+            input
+        };
+        let compose = container(
+            column![
+                container(input).height(58).align_y(iced::Alignment::Start),
+                row![
+                    button(bold("+ Attach", 15))
+                        .style(ghost_style)
+                        .padding([10, 14]),
+                    Space::new().width(Fill),
+                    button(center_label("Send ↑", 15))
+                        .style(primary_style)
+                        .height(42)
+                        .padding([0, 16])
+                        .on_press_maybe(if can_send { Some(Message::Send) } else { None })
+                ]
+                .align_y(iced::Alignment::Center)
+            ]
+            .spacing(8),
         )
+        .padding(12)
         .width(Fill)
-        .height(Fill);
-        if self.focus {
-            return chat.into();
-        }
-        let right = column![
-            panel(
-                column![
-                    text("Approvals & blockers").size(16),
-                    text("No connected approvals").size(13)
-                ]
-                .spacing(10)
-            )
-            .width(Fill),
-            panel(
-                column![
-                    text("Tasks & activity").size(16),
-                    text("No connected task activity").size(13)
-                ]
-                .spacing(10)
-            )
+        .style(compose_style);
+        let composer = container(compose)
+            .padding(Padding {
+                left: 16.0,
+                right: 16.0,
+                bottom: 16.0,
+                top: 0.0,
+            })
+            .width(Fill);
+        container(column![chat_head, rule(), conversation, composer].height(Fill))
+            .style(panel_style)
             .width(Fill)
-            .height(Fill),
-        ]
-        .spacing(12)
-        .width(235);
-        column![heading, row![left, chat, right].spacing(12).height(Fill)]
-            .spacing(18)
             .height(Fill)
-            .into()
     }
 
     fn dashboard(&self) -> Element<'_, Message> {
-        column![
-            text("Dashboard").size(34),
-            panel(
-                column![
-                    text("Local model workspace").size(22),
-                    text(if self.stopped {
-                        "Stopped"
-                    } else {
-                        "Development session"
-                    }),
-                    button("Open workspace")
-                        .style(primary_style)
-                        .on_press(Message::Navigate(Page::Workspace)),
+        let active = container(
+            column![
+                row![
+                    icon_box(54.0),
+                    column![
+                        kicker("Active project"),
+                        bold("LardOS", 31),
+                        muted("Place holder", 15)
+                    ],
+                    Space::new().width(Fill),
+                    pill("Place holder")
                 ]
                 .spacing(12)
-            ),
+                .align_y(iced::Alignment::Center),
+                Space::new().height(Fill),
+                column![
+                    row![
+                        bold("Overall progress", 14),
+                        Space::new().width(Fill),
+                        muted("Place holder", 15)
+                    ],
+                    bar(10.0)
+                ]
+                .spacing(24),
+                Space::new().height(Fill),
+                row![
+                    muted("Place holder", 15),
+                    Space::new().width(Fill),
+                    button(center_label("Open project  →", 15))
+                        .height(42)
+                        .padding([0, 16])
+                        .style(primary_style)
+                        .on_press(Message::Navigate(Page::Workspace))
+                ]
+                .align_y(iced::Alignment::Center)
+            ]
+            .height(Fill),
+        )
+        .padding([27, 32])
+        .style(panel_style)
+        .width(Fill)
+        .height(Length::FillPortion(165));
+        let approvals =
+            panel(column![bold("Approvals & blockers", 22), muted("Place holder", 14)].spacing(18))
+                .padding(22)
+                .width(Fill)
+                .height(Length::FillPortion(75));
+        let shortcuts = row![
+            shortcut("Projects", "Browse repositories", false, Page::Projects),
+            shortcut("Settings", "System and integrations", true, Page::Settings)
+        ]
+        .spacing(18)
+        .height(Fill);
+        column![
+            page_heading("Dashboard", "Your active project, approvals and blockers."),
+            active,
+            approvals,
+            container(shortcuts).height(Length::FillPortion(72))
         ]
         .spacing(18)
         .height(Fill)
@@ -410,53 +630,98 @@ impl App {
     }
 
     fn projects(&self) -> Element<'_, Message> {
-        column![
-            text("Projects").size(34),
-            text("Select a workspace to open its chat."),
-            button(column![text("LardOS").size(24), text("Open workspace")].spacing(8))
-                .style(secondary_style)
-                .padding(24)
-                .width(220)
-                .height(160)
-                .on_press(Message::Navigate(Page::Workspace)),
+        let heading = row![
+            titled(
+                "Workspace",
+                "Projects",
+                "Select a project to open its workspace and chat."
+            ),
+            Space::new().width(Fill),
+            button(center_label("Sync GitHub", 15))
+                .height(42)
+                .padding([0, 16])
+                .style(secondary_style),
+            button(center_label("+ New project", 15))
+                .height(42)
+                .padding([0, 16])
+                .style(primary_style)
         ]
-        .spacing(18)
-        .height(Fill)
-        .into()
+        .spacing(12)
+        .align_y(iced::Alignment::Start);
+        let tile = button(
+            column![
+                icon_box(48.0),
+                column![bold("LardOS", 22), muted("Place holder", 15)].spacing(3),
+                column![bar(8.0), muted("Place holder", 12)].spacing(6),
+                column![
+                    rule(),
+                    row![
+                        bold("Open project", 15),
+                        Space::new().width(Fill),
+                        bold("→", 15)
+                    ]
+                ]
+                .spacing(14)
+            ]
+            .spacing(12)
+            .height(Fill),
+        )
+        .style(tile_style)
+        .padding(24)
+        .width(254)
+        .height(254)
+        .on_press(Message::Navigate(Page::Workspace));
+        column![heading, tile].spacing(24).height(Fill).into()
     }
 
     fn settings(&self) -> Element<'_, Message> {
-        let mut categories = column![].spacing(4);
+        let mut categories = column![].spacing(5);
         for (index, category) in SETTINGS.iter().enumerate() {
             categories = categories.push(
-                button(text(*category))
-                    .style(secondary_style)
+                button(container(bold(category, 14)).center_y(Fill))
+                    .style(if index == self.category {
+                        selected_tab
+                    } else {
+                        tab_style
+                    })
+                    .padding([0, 14])
+                    .height(44)
                     .width(Fill)
                     .on_press(Message::SettingsCategory(index)),
             );
         }
-        let detail = if self.category == 1 {
-            format!(
-                "Inference runtime  ·  Ollama on 127.0.0.1:11434\nSelected model  ·  {}",
-                self.selected
-                    .as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| "None".into())
-            )
-        } else {
-            "Configuration is not connected in this development build.".into()
-        };
-        column![
-            text("Settings").size(34),
-            row![
-                panel(categories).width(230),
-                panel(column![text(SETTINGS[self.category]).size(22), text(detail)].spacing(14))
-                    .width(Fill)
-            ]
-            .spacing(14)
-            .height(Fill),
+        let mut details = column![
+            container(bold(SETTINGS[self.category], 22)).padding(Padding {
+                bottom: 8.0,
+                ..Padding::ZERO
+            })
         ]
-        .spacing(18)
+        .spacing(0);
+        for (index, label) in SETTING_ROWS[self.category].iter().enumerate() {
+            let value = if self.category == 1 && *label == "Inference runtime" {
+                "Ollama on localhost"
+            } else {
+                "Place holder"
+            };
+            let entry = container(
+                row![bold(label, 14), Space::new().width(Fill), muted(value, 13)]
+                    .align_y(iced::Alignment::Center),
+            )
+            .padding([18, 0]);
+            details = details.push(entry);
+            if index + 1 < SETTING_ROWS[self.category].len() {
+                details = details.push(rule());
+            }
+        }
+        column![
+            titled("Preferences", "Settings", "System, AI and integrations."),
+            row![
+                panel(categories).padding(10).width(235),
+                panel(details).padding(24).width(Fill)
+            ]
+            .spacing(18)
+        ]
+        .spacing(24)
         .height(Fill)
         .into()
     }
@@ -474,86 +739,495 @@ const SETTINGS: [&str; 9] = [
     "Updates",
 ];
 
+const SETTING_ROWS: [&[&str]; 9] = [
+    &[
+        "Active projects",
+        "Startup",
+        "Cloud outage behavior",
+        "Notifications",
+    ],
+    &[
+        "Model routing",
+        "Routine coordinator",
+        "Complex coordinator",
+        "Inference runtime",
+    ],
+    &[
+        "Account connection",
+        "Repository discovery",
+        "Active repository writes",
+        "Main merges and releases",
+    ],
+    &[
+        "OpenAI Codex",
+        "GitHub Copilot",
+        "Other providers",
+        "Provider connector modules",
+        "Browser",
+    ],
+    &[
+        "Gaming Mode",
+        "Model and worker unloading",
+        "CPU / RAM / VRAM limits",
+        "Tray process",
+    ],
+    &["Theme", "Primary navigation", "Chat", "Status colors"],
+    &[
+        "Dedicated-drive isolation",
+        "Zero additional spending",
+        "Host OS modification",
+        "Computer-operation authority",
+        "Emergency stop",
+        "Unattended execution",
+    ],
+    &[
+        "Workspace",
+        "Minimum free space",
+        "Memory cleanup",
+        "Backup / recovery",
+    ],
+    &[
+        "Installed version",
+        "Update source",
+        "Installation approval",
+        "Failed update",
+    ],
+];
+
 fn color(r: u8, g: u8, b: u8) -> Color {
     Color::from_rgb8(r, g, b)
 }
-
+fn ink() -> Color {
+    color(232, 233, 235)
+}
+fn bold<'a>(label: &'a str, size: u16) -> iced::widget::Text<'a> {
+    text(label).size(u32::from(size)).font(Font {
+        weight: Weight::Bold,
+        ..Font::DEFAULT
+    })
+}
+fn center_label(label: &str, size: u16) -> iced::widget::Container<'_, Message> {
+    container(bold(label, size))
+        .center_y(Fill)
+        .center_x(Length::Shrink)
+}
+fn muted<'a>(label: &'a str, size: u16) -> iced::widget::Text<'a> {
+    text(label)
+        .size(u32::from(size))
+        .color(color(150, 157, 165))
+}
+fn page_heading<'a>(title: &'a str, subtitle: &'a str) -> Element<'a, Message> {
+    column![bold(title, 34), muted(subtitle, 15)]
+        .spacing(2)
+        .height(72)
+        .into()
+}
+fn kicker(label: &str) -> iced::widget::Text<'_> {
+    text(label.to_uppercase())
+        .size(11)
+        .font(Font {
+            weight: Weight::Bold,
+            ..Font::DEFAULT
+        })
+        .color(color(150, 157, 165))
+}
+fn titled<'a>(category: &'a str, title: &'a str, subtitle: &'a str) -> Element<'a, Message> {
+    column![kicker(category), bold(title, 34), muted(subtitle, 15)]
+        .spacing(3)
+        .height(88)
+        .into()
+}
+fn shortcut<'a>(
+    title: &'a str,
+    subtitle: &'a str,
+    settings: bool,
+    page: Page,
+) -> Element<'a, Message> {
+    button(
+        container(
+            row![
+                symbol_box(settings),
+                column![bold(title, 21), muted(subtitle, 13)].spacing(3),
+                Space::new().width(Fill),
+                muted("›", 22)
+            ]
+            .spacing(18)
+            .align_y(iced::Alignment::Center),
+        )
+        .center_y(Fill)
+        .width(Fill),
+    )
+    .style(tile_style)
+    .padding([20, 24])
+    .width(Fill)
+    .height(Fill)
+    .on_press(Message::Navigate(page))
+    .into()
+}
+fn panel_heading<'a>(title: &'a str) -> Element<'a, Message> {
+    column![bold(title, 17), rule()].spacing(10).into()
+}
+fn rule<'a>() -> iced::widget::Container<'a, Message> {
+    container(Space::new())
+        .width(Fill)
+        .height(1)
+        .style(|_| flat(color(40, 44, 48)))
+}
+fn bar<'a>(height: f32) -> iced::widget::Container<'a, Message> {
+    container(Space::new())
+        .width(Fill)
+        .height(height)
+        .style(|_| container::Style {
+            background: Some(Background::Color(color(36, 40, 43))),
+            border: Border {
+                radius: 3.0.into(),
+                ..Border::default()
+            },
+            ..Default::default()
+        })
+}
+fn flat(c: Color) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(c)),
+        ..Default::default()
+    }
+}
 fn background(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color(8, 9, 10))),
-        ..Default::default()
+        text_color: Some(ink()),
+        ..flat(color(8, 9, 10))
     }
 }
-
-fn track(_: &Theme) -> container::Style {
+fn panel_style(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color(36, 40, 43))),
-        ..Default::default()
-    }
-}
-
-fn panel<'a>(content: impl Into<Element<'a, Message>>) -> iced::widget::Container<'a, Message> {
-    container(content).padding(16).style(|_| container::Style {
         background: Some(Background::Color(color(16, 18, 20))),
         border: Border {
             color: color(40, 44, 48),
             width: 1.0,
+            radius: 12.0.into(),
+        },
+        ..Default::default()
+    }
+}
+fn panel<'a>(content: impl Into<Element<'a, Message>>) -> iced::widget::Container<'a, Message> {
+    container(content).padding(18).style(panel_style)
+}
+fn compose_style(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color(23, 26, 29))),
+        border: Border {
+            color: color(53, 59, 64),
+            width: 1.0,
             radius: 10.0.into(),
         },
         ..Default::default()
+    }
+}
+fn pill<'a>(label: &'a str) -> Element<'a, Message> {
+    container(
+        row![
+            text("●").size(10).color(color(170, 176, 183)),
+            muted(label, 12)
+        ]
+        .spacing(7)
+        .align_y(iced::Alignment::Center),
+    )
+    .padding([5, 9])
+    .style(|_| container::Style {
+        border: Border {
+            color: color(66, 71, 76),
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        ..Default::default()
     })
+    .into()
 }
 
-fn secondary_style(theme: &Theme, status: button::Status) -> button::Style {
-    let mut style = button::secondary(theme, status);
-    style.background = Some(Background::Color(
-        if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+// Native scanlines approximate the vector marks used by Revision 7.
+fn segment_distance(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let (dx, dy) = (bx - ax, by - ay);
+    let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    ((x - ax - t * dx).powi(2) + (y - ay - t * dy).powi(2)).sqrt()
+}
+fn vector_shape(size: f32, inside: impl Fn(f32, f32) -> bool) -> Element<'static, Message> {
+    let n = size.round().max(1.0) as usize;
+    const X: usize = 128;
+    let mut lines = column![].spacing(0);
+    for iy in 0..n {
+        let y = (iy as f32 + 0.5) * 32.0 / n as f32;
+        let mut line = row![].spacing(0);
+        let mut cursor = 0;
+        let mut ix = 0;
+        while ix < X {
+            if !inside((ix as f32 + 0.5) * 32.0 / X as f32, y) {
+                ix += 1;
+                continue;
+            }
+            let begin = ix;
+            while ix < X && inside((ix as f32 + 0.5) * 32.0 / X as f32, y) {
+                ix += 1;
+            }
+            let unit = size / X as f32;
+            if begin > cursor {
+                line = line.push(Space::new().width((begin - cursor) as f32 * unit));
+            }
+            line = line.push(
+                container(Space::new())
+                    .width((ix - begin) as f32 * unit)
+                    .height(size / n as f32)
+                    .style(|_| flat(color(220, 224, 227))),
+            );
+            cursor = ix;
+        }
+        lines = lines.push(line.height(size / n as f32));
+    }
+    container(lines).width(size).height(size).into()
+}
+fn mark(size: f32) -> Element<'static, Message> {
+    vector_shape(size, |x, y| {
+        let diamond = (x - 16.0).abs() / 13.0 + (y - 10.0).abs() / 7.0 <= 1.0;
+        let stroke = [
+            (3.0, 16.0, 16.0, 23.0),
+            (16.0, 23.0, 29.0, 16.0),
+            (3.0, 22.0, 16.0, 29.0),
+            (16.0, 29.0, 29.0, 22.0),
+        ]
+        .iter()
+        .any(|&(a, b, c, d)| segment_distance(x, y, a, b, c, d) <= 1.6);
+        diamond || stroke
+    })
+}
+fn symbol_box(settings: bool) -> iced::widget::Container<'static, Message> {
+    let symbol = vector_shape(25.0, move |x, y| {
+        let (x, y) = (x * 0.75, y * 0.75);
+        let folder = [
+            (3.0, 6.0),
+            (10.0, 6.0),
+            (12.0, 8.0),
+            (21.0, 8.0),
+            (21.0, 20.0),
+            (3.0, 20.0),
+            (3.0, 6.0),
+        ];
+        let gear = [
+            (10.0, 3.0),
+            (14.0, 3.0),
+            (14.8, 6.0),
+            (16.8, 6.9),
+            (19.5, 5.4),
+            (21.5, 8.9),
+            (19.5, 11.0),
+            (19.5, 13.0),
+            (21.5, 15.1),
+            (19.5, 18.6),
+            (16.8, 17.1),
+            (14.8, 18.0),
+            (14.0, 21.0),
+            (10.0, 21.0),
+            (9.2, 18.0),
+            (7.2, 17.1),
+            (4.5, 18.6),
+            (2.5, 15.1),
+            (4.5, 13.0),
+            (4.5, 11.0),
+            (2.5, 8.9),
+            (4.5, 5.4),
+            (7.2, 6.9),
+            (9.2, 6.0),
+            (10.0, 3.0),
+        ];
+        let outline = if settings { &gear[..] } else { &folder[..] };
+        outline
+            .windows(2)
+            .any(|p| segment_distance(x, y, p[0].0, p[0].1, p[1].0, p[1].1) <= 0.9)
+            || (settings && (((x - 12.0).powi(2) + (y - 12.0).powi(2)).sqrt() - 4.0).abs() <= 0.9)
+    });
+    container(symbol)
+        .width(48)
+        .height(48)
+        .center(48)
+        .style(|_| container::Style {
+            background: Some(Background::Color(color(28, 32, 35))),
+            border: Border {
+                color: color(48, 54, 59),
+                width: 1.0,
+                radius: 9.0.into(),
+            },
+            ..Default::default()
+        })
+}
+fn icon_box(size: f32) -> iced::widget::Container<'static, Message> {
+    container(mark(size * 0.65))
+        .width(size)
+        .height(size)
+        .center(size)
+        .style(|_| container::Style {
+            background: Some(Background::Color(color(28, 32, 35))),
+            border: Border {
+                color: color(48, 54, 59),
+                width: 1.0,
+                radius: 9.0.into(),
+            },
+            ..Default::default()
+        })
+}
+fn logo_style(theme: &Theme, status: button::Status) -> button::Style {
+    if status == button::Status::Hovered {
+        secondary_style(theme, status)
+    } else {
+        button::text(theme, status)
+    }
+}
+fn secondary_style(_: &Theme, status: button::Status) -> button::Style {
+    let disabled = status == button::Status::Disabled;
+    button::Style {
+        background: Some(Background::Color(if disabled {
+            color(23, 26, 29)
+        } else if status == button::Status::Hovered {
             color(41, 45, 49)
         } else {
             color(27, 30, 33)
+        })),
+        text_color: if disabled {
+            color(165, 165, 165)
+        } else {
+            ink()
         },
-    ));
-    style.text_color = color(232, 233, 235);
-    style.border = Border {
-        color: color(54, 59, 64),
-        width: 1.0,
-        radius: 7.0.into(),
-    };
-    style
+        border: Border {
+            color: if disabled {
+                color(40, 44, 48)
+            } else {
+                color(54, 59, 64)
+            },
+            width: 1.0,
+            radius: 7.0.into(),
+        },
+        ..Default::default()
+    }
 }
-
-fn primary_style(theme: &Theme, status: button::Status) -> button::Style {
-    let mut style = button::primary(theme, status);
-    style.background = Some(Background::Color(if status == button::Status::Disabled {
-        color(54, 59, 64)
-    } else if status == button::Status::Hovered {
-        color(233, 235, 237)
+fn tile_style(theme: &Theme, status: button::Status) -> button::Style {
+    let mut style = secondary_style(theme, status);
+    style.background = Some(Background::Color(if status == button::Status::Hovered {
+        color(23, 27, 30)
     } else {
-        color(217, 220, 223)
+        color(16, 18, 20)
     }));
-    style.text_color = if status == button::Status::Disabled {
-        color(150, 157, 165)
-    } else {
-        color(17, 19, 21)
-    };
     style.border = Border {
-        color: color(90, 95, 100),
+        color: color(40, 44, 48),
+        width: 1.0,
+        radius: 12.0.into(),
+    };
+    style
+}
+fn tab_style(theme: &Theme, status: button::Status) -> button::Style {
+    let mut style = button::text(theme, status);
+    style.text_color = ink();
+    if status == button::Status::Hovered {
+        style.background = Some(Background::Color(color(28, 32, 35)));
+    }
+    style
+}
+fn selected_tab(theme: &Theme, status: button::Status) -> button::Style {
+    let mut style = tab_style(theme, status);
+    style.background = Some(Background::Color(color(40, 44, 48)));
+    style.border = Border {
+        color: color(65, 71, 77),
         width: 1.0,
         radius: 7.0.into(),
     };
     style
 }
-
-fn stop_style(theme: &Theme, status: button::Status) -> button::Style {
-    let mut style = button::danger(theme, status);
-    style.background = Some(Background::Color(color(185, 31, 46)));
-    style.text_color = color(240, 233, 233);
+fn ghost_style(theme: &Theme, status: button::Status) -> button::Style {
+    let mut style = button::text(theme, status);
+    style.text_color = color(150, 157, 165);
+    style
+}
+fn primary_style(_: &Theme, status: button::Status) -> button::Style {
+    button::Style {
+        background: Some(Background::Color(if status == button::Status::Disabled {
+            color(145, 148, 151)
+        } else if status == button::Status::Hovered {
+            color(233, 235, 237)
+        } else {
+            color(217, 220, 223)
+        })),
+        text_color: color(17, 19, 21),
+        border: Border {
+            color: color(227, 229, 231),
+            width: 1.0,
+            radius: 7.0.into(),
+        },
+        ..Default::default()
+    }
+}
+fn stop_style(_: &Theme, status: button::Status) -> button::Style {
+    button::Style {
+        background: Some(Background::Color(if status == button::Status::Hovered {
+            color(208, 41, 58)
+        } else {
+            color(185, 31, 46)
+        })),
+        text_color: color(240, 233, 233),
+        border: Border {
+            color: color(209, 43, 59),
+            width: 1.0,
+            radius: 7.0.into(),
+        },
+        ..Default::default()
+    }
+}
+fn editor_style(
+    theme: &Theme,
+    status: iced::widget::text_editor::Status,
+) -> iced::widget::text_editor::Style {
+    let mut style = iced::widget::text_editor::default(theme, status);
+    style.background = Background::Color(Color::TRANSPARENT);
+    style.border = Border::default();
+    style.value = ink();
+    style.placeholder = color(160, 166, 173);
+    style
+}
+fn model_style(
+    theme: &Theme,
+    status: iced::widget::pick_list::Status,
+) -> iced::widget::pick_list::Style {
+    let mut style = iced::widget::pick_list::default(theme, status);
+    style.background = Background::Color(Color::TRANSPARENT);
+    style.text_color = color(150, 157, 165);
+    style.placeholder_color = color(150, 157, 165);
+    style.border = Border::default();
     style
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_preserves_multiline_input_and_rejects_oversized_paste() {
+        let (mut app, _) = App::boot();
+        let paste = |value: &str| {
+            Message::Edit(text_editor::Action::Edit(text_editor::Edit::Paste(
+                Arc::new(value.to_owned()),
+            )))
+        };
+        let _ = app.update(paste("first\nsecond"));
+        assert_eq!(app.input, "first\nsecond");
+        assert_eq!(app.editor.text(), app.input);
+        let _ = app.update(paste(&"x".repeat(MAX_PROMPT + 1)));
+        assert_eq!(app.input, "first\nsecond");
+        assert_eq!(app.editor.text(), app.input);
+    }
+
+    #[test]
+    fn settings_rows_follow_the_preview_categories() {
+        assert_eq!(SETTINGS.len(), SETTING_ROWS.len());
+        assert_eq!(SETTINGS[1], "Local AI");
+        assert!(SETTING_ROWS[1].contains(&"Inference runtime"));
+        assert_eq!(SETTINGS[2], "GitHub");
+        assert!(SETTING_ROWS[2].contains(&"Repository discovery"));
+    }
 
     #[test]
     fn stop_blocks_submission_and_discards_late_results() {
