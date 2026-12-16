@@ -39,3 +39,9 @@ These are qualitative estimates, never acceptance results. Report all five in de
 Keep the controller responsible for approval, cancellation and exact-revision evidence. The diagnostic record and in-memory compiler result are separate from arithmetic review. Next, demonstrate isolated execution on an eligible host and establish authenticated, persistent test and review evidence before any live job. Keep platform launchers behind the isolation boundary, scheduling separate from resource enforcement, and additional providers behind eligibility and cost checks. Keep backup and migration versioning with storage. A future browser must use the same restricted controller protocol as the desktop. These deferred features remain in scope and grant no permissions.
 
 From `d6cde74`, isolation source blob `bf1e2e8e1bf5bd5eb3ec8ee21241771ae39d6bc9` now rejects extra, conflicting or malformed test reports. Same CachyOS x86-64 environment, Rust 1.100.1. `cargo test --offline --locked -p lardos-controller --lib supervised::isolation::` passed five tests with one ignored host probe. `cargo clippy --offline --locked -p lardos-controller --all-targets -- -D warnings` passed. No new full-suite or live isolation result. Estimates unchanged.
+
+## Remote validation and self-development readiness
+
+[Remote run 49864512133](https://github.com/larbob1/LardOS/actions/runs/49864512133): workspace compilation passed, 201 tests passed, one failed, three ignored; SQLite candidate 13 passed. The descriptor test fails its initial private-descriptor check; cause unverified. No production isolation acceptance.
+
+Self-development readiness: **25%** (qualitative). Prioritize persistent scheduling, central controller integration, independent authorization, cancellation, recovery and exact-revision review. Unattended execution remains unauthorized. Report this sixth estimate alongside the existing five. Continue independent work while tests run; inspect results before promotion.
