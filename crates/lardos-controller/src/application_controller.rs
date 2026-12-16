@@ -629,6 +629,13 @@ impl ApplicationController {
         }
     }
 
+    /// Confirm that an assignment still belongs to the active fixture session.
+    /// Expired assignments are parked before a stale result is returned.
+    pub fn validate_assignment(&mut self, actor: MockRole, assignment: &Assignment) -> Result<()> {
+        Self::lead(actor)?;
+        self.check_pending(assignment).map(|_| ())
+    }
+
     /// A manually supplied synthetic draft. Submission is not completion.
     pub fn submit_draft(
         &mut self, actor: MockRole, assignment: &Assignment, note: &str,
@@ -768,7 +775,16 @@ mod remediation_tests {
         let second = controller.create_task(MockRole::Owner, project, "Second", "Check", 10).unwrap();
         let first = controller.claim(MockRole::Lead, Worker::FixtureA).unwrap().unwrap();
         let expiry = controller.pending.as_ref().unwrap().request.expires_at;
+        assert!(controller.validate_assignment(MockRole::Lead, &first).is_ok());
+        assert!(matches!(
+            controller.validate_assignment(MockRole::Owner, &first),
+            Err(ControllerError::WrongRole)
+        ));
         controller.expire_admission(expiry).unwrap();
+        assert!(matches!(
+            controller.validate_assignment(MockRole::Lead, &first),
+            Err(ControllerError::StaleAssignment)
+        ));
         assert!(matches!(controller.submit_draft(MockRole::Lead, &first, "Late"),
             Err(ControllerError::StaleAssignment)));
         let next = controller.claim(MockRole::Lead, Worker::FixtureB).unwrap().unwrap();
