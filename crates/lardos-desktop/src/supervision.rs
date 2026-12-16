@@ -144,6 +144,11 @@ impl Session {
             return false;
         }
         self.snapshot = self.controller.as_ref().map(Supervisor::snapshot);
+        if self.repository_chat.is_some() && self.repository_chat().is_none() {
+            self.repository_chat = None;
+            self.shown = true;
+            return false;
+        }
         self.shown = !self.chat_available();
         !self.shown
     }
