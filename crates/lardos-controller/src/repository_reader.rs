@@ -1,5 +1,6 @@
 //! Bounded reads relative to a controller-supplied directory handle.
 //! This module does not select repositories or authorize model requests.
+pub use crate::tool_proposal::ToolProposal;
 use nix::{
     fcntl::{openat, OFlag},
     sys::stat::Mode,
