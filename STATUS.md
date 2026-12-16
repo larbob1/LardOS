@@ -18,6 +18,12 @@ Repository-read fixture progress: the supervised controller can bind an owner-su
 
 The owner requested local-model access to the active repository and explicitly directed a foreground working connection. Candidate desktop chat accepts `/repo /absolute/canonical/path`, selects a user-owned directory through the fixture controller, and dispatches bounded file reads and listings. Only the user selects the directory. This is read-only and manual, uses synthetic controller roles and the existing Ollama service, and must not be represented as authenticated or isolated execution. Review confidential data exposure and validate cancellation and the model on the target host. The supervised self-development path is not activated.
 
+## Foreground repository chat validation
+
+[Commit 8177224](https://github.com/larbob1/LardOS/commit/8177224fd44998f3c8ad9b1adfca964568d66f59) passed the [GitHub development validation](https://github.com/larbob1/LardOS/actions/runs/49918968099), including workspace checks, workspace tests and SQLite candidate tests. Headless desktop tests selected a temporary directory using the existing chat control, passed its contents through a stand-in model dialogue, switched directories, rejected invalid paths and commands, and checked Stop and cancellation. No live model, target GPU or target-host isolation was tested in that run.
+
+This is foreground read-only chat using the existing local Ollama service. It uses synthetic controller roles and does not authenticate an owner. The Ollama server's network confinement and server-side cancellation remain unverified. The model development and self-update path remains disabled.
+
 ## Candidate and branch boundaries
 
 The owner authorized this supervised development pass on `dev`, including native desktop controls, disposable Git, recovery and isolated execution candidates. Only the owner may expand scope. No approval to run unattended, modify installed software, contact live cloud services, change host configuration or promote to another branch. The [previous status index](https://github.com/larbob1/LardOS/blob/d2514623d2a2314b6a96f5eb84ade029c9c57e02/STATUS.md) preserves earlier task reports, authorizations and historical test counts.
