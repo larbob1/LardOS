@@ -505,4 +505,42 @@ fn application_stop_blocks_an_already_approved_job() {
     assert!(engine.begin(id).is_err());
     assert_eq!(engine.snapshot().stage, Stage::Incident);
     assert_eq!(engine.controller().app.mode(), AppMode::SecurityLockdown);
+    drop(engine);
+    assert_eq!(root.open().snapshot().stage, Stage::Incident);
+}
+
+#[test]
+fn changed_scheduler_head_revokes_admission_across_reopen() {
+    let root = Temp::new();
+    let engine = root.open();
+    let id = ready(&engine, Mode::Rehearsal);
+    {
+        let mut c = engine.controller();
+        let (approved, project, task) = c.admission.unwrap();
+        assert_eq!(approved, id);
+        assert_eq!(c.app.peek_ready_task(MockRole::Lead).unwrap(), Some(task));
+        c.app.create_task(MockRole::Owner, project, "Other", "Other check", 50).unwrap();
+        assert_ne!(c.app.peek_ready_task(MockRole::Lead).unwrap(), Some(task));
+    }
+    assert!(engine.begin(id).is_err());
+    assert!(engine.controller().active.is_none());
+    drop(engine);
+    assert_eq!(root.open().snapshot().stage, Stage::Incident);
+}
+
+#[test]
+fn reset_requires_fresh_admission_on_the_same_fixture() {
+    let root = Temp::new();
+    let engine = root.open();
+    let old = ready(&engine, Mode::Rehearsal);
+    let original = engine.controller().preflight.unwrap();
+    engine.stop().unwrap();
+    assert!(engine.controller().admission.is_none());
+    engine.reset(old).unwrap();
+    let fresh = ready(&engine, Mode::Rehearsal);
+    assert!(engine.begin(old).is_err());
+    assert_eq!(engine.controller().preflight, Some(original));
+    engine.start(fresh).unwrap();
+    assert_eq!(engine.snapshot().stage, Stage::Review);
+    assert!(engine.controller().admission.is_none());
 }
