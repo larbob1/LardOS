@@ -6,6 +6,8 @@ mod fixture_disk;
 mod application_store;
 mod task_proposal;
 
+use lardos_controller::repository_reader;
+
 pub use fixture_disk::DisposableFixture;
 pub use application_controller::{ApplicationController, ControllerError, DraftReview, FixtureStatus, Result, ReviewStage};
 pub use application_store::{
