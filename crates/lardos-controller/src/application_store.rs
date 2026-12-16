@@ -252,10 +252,15 @@ impl ApplicationStore {
     }
 
     pub fn projects(&self) -> Result<Vec<Project>> {
+        self.projects_after(0)
+    }
+
+    pub fn projects_after(&self, after: i64) -> Result<Vec<Project>> {
+        if after < 0 { return Err(StoreError::InvalidInput); }
         let mut statement = self.db.prepare(
-            "SELECT id,name,description FROM projects WHERE archived=0 ORDER BY id LIMIT ?",
+            "SELECT id,name,description FROM projects WHERE archived=0 AND id>? ORDER BY id LIMIT ?",
         )?;
-        let rows = statement.query_map([MAX_ROWS], |r| {
+        let rows = statement.query_map(params![after, MAX_ROWS], |r| {
             Ok(Project { id: r.get(0)?, name: r.get(1)?, description: r.get(2)? })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -297,11 +302,16 @@ impl ApplicationStore {
     }
 
     pub fn tasks(&self, project: i64) -> Result<Vec<Task>> {
+        self.tasks_after(project, 0)
+    }
+
+    pub fn tasks_after(&self, project: i64, after: i64) -> Result<Vec<Task>> {
         validate_id(project)?;
+        if after < 0 { return Err(StoreError::InvalidInput); }
         let mut statement = self.db.prepare(
-            "SELECT id,title,priority,state FROM task_status WHERE project_id=? ORDER BY id LIMIT ?",
+            "SELECT id,title,priority,state FROM task_status WHERE project_id=? AND id>? ORDER BY id LIMIT ?",
         )?;
-        let rows = statement.query_map(params![project, MAX_ROWS], |r| {
+        let rows = statement.query_map(params![project, after, MAX_ROWS], |r| {
             Ok(Task { id: r.get(0)?, title: r.get(1)?, priority: r.get(2)?, state: r.get(3)? })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -692,5 +702,25 @@ impl ApplicationStore {
                 state: r.get(3)?, result: r.get(4)? })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+}
+
+#[cfg(test)]
+mod pagination_tests {
+    use super::*;
+    #[test]
+    fn bounded_pages_reach_entire_fixture_backlog() {
+        let mut store = ApplicationStore::new_fixture().unwrap();
+        let project = store.create_project("fixture", "").unwrap();
+        for _ in 0..105 {
+            store.create_task(project, "task", "acceptance", 50).unwrap();
+        }
+        let first = store.tasks(project).unwrap();
+        assert_eq!(first.len(), 100);
+        let second = store.tasks_after(project, first.last().unwrap().id).unwrap();
+        assert_eq!(second.len(), 5);
+        assert_eq!(second[0].id, 101);
+        assert!(store.tasks_after(project, 105).unwrap().is_empty());
+        assert!(store.tasks_after(project, -1).is_err());
     }
 }
