@@ -1,0 +1,33 @@
+# Supervised desktop fixture
+
+This is a Linux development exercise in a disposable build directory. It can check one narrow Rust patch against a real, generated Git history. It cannot open an existing project, launch a live coding model, merge the result or change the installed application.
+
+## Run a supervised check
+
+Use a private development checkout with an existing Rust toolchain, the reviewed offline Cargo cache and a compatible Git at `/usr/bin/git`. Use a separate disposable build folder for this candidate. Rust and Git versions actually tested are in the [validation record](validation/desktop-fixture.md). The offline path needs no model, account, network access or external service.
+
+```sh
+cargo run --offline --locked -p lardos-desktop
+```
+
+1. Open **Projects** and choose **Addition fixture**. The task is to fix the addition function in `src/lib.rs`. The controller report shows the scope and limits. Decline to record a refusal.
+2. Choose **Rehearse** to approve one mock proposal, or paste a proposal in the fixture editor and press **Approve JSON**. The editor is separate from chat. A valid example follows.
+
+   ```json
+   {"tool":"propose_patch","path":"src/lib.rs","patch":"left + right"}
+   ```
+
+3. Choose **Start rehearsal** or **Start checks** within five minutes. The controller generates its own private repository and constructs fixed source from the permitted expression. It never interprets the response as a command, path or Rust program. Multiplication fails the cases. Subtraction leaves the original bug and is rejected. Extra fields, other files and other operations confer no authority.
+4. Choose **Inspect patch**. Check the changed lines, full base and candidate hashes, checks and controller history in the central report. **Accept** revalidates the exact evidence and records the fixture decision. **Reject** closes this attempt. A decision cannot apply to another job, even if it produced the same commit. Acceptance expires after 30 minutes. A new task requires fresh approval.
+
+The five checks evaluate the fixed arithmetic grammar against the bytes read from the committed blob. They do not compile or run model-authored code. The only Git branch in the generated repository stays on its base commit. The proposal uses a detached HEAD. No remote is configured. Each attempt retains its own files for inspection.
+
+**Approve local job** binds the selected installed model name and digest when a model is listed. **Start local job** checks readiness and reports a blocker. The current fixture cannot establish model artifact trust, isolated inference or owned cancellation. Even a host with finite resource limits cannot activate this route in this build. It never substitutes a mock answer. The previous standalone model run and manual chat do not establish these controls.
+
+## Stop and recovery
+
+**Stop All** cancels pending fixture work and chat requests, revokes approvals and persists a latch. Wait for the worker to exit. **Acknowledge stop** returns a clean stop to idle only. It does not resume work. Losing the GUI connection while approved, running or verifying causes the controller to stop. A crash during an unfinished operation or cancellation leaves an incident on reopening. A stale approval cannot start a job. An incident cannot be cleared through ordinary controls.
+
+The controller creates `.lardos-supervised/` beside the executable and keeps a bounded, synchronized journal and generated repositories there. The report is scoped to the current task. A second cooperating controller is denied. It checks 2 GiB reserve plus 128 MiB of job headroom and locks on ambiguous storage. It never falls back to a different path. The journal is private development data. Do not put it in Git. Keep the same build directory for recovery. A deleted directory, replacement build directory or complete rollback cannot be distinguished reliably without a separate trusted anchor.
+
+The CLI and browser prototypes use other entry points and are outside this fixture controller. Stop All does not prove that a previously running Ollama service, unrelated launcher or remote service has shut down. The [security gates](validation/desktop-fixture.md#remaining-mandatory-gates) prevent unattended use.

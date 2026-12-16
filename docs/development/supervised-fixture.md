@@ -1,7 +1,9 @@
-# Supervised disposable patch fixture
+# Standalone supervised disposable patch fixture
+
+Historical experiment at `d251462`. The [new desktop fixture](desktop-fixture.md) has separate enforcement and evidence. Its installed-model path is blocked before inference.
 
 The isolated SQLite candidate can run one manually invoked local-model proposal
-against a generated Rust fixture. The active desktop does not dispatch this
+against a generated Rust fixture. The desktop at this checkpoint did not dispatch this
 workflow. It does not access user repositories or enable unattended work.
 
 ## Run

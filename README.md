@@ -1,6 +1,6 @@
 # LardOS — Development
 
-Phase 1 secure-core development has begun following explicit owner authorization. This branch contains a frozen UI preview and initial Rust workspace, not a working AI application.
+The Linux development desktop can check a restricted patch in a generated Git project under owner supervision. Live coding models, production repositories, integration and unattended operation remain disabled. [Try the supervised fixture](docs/development/desktop-fixture.md).
 
 [Agent instructions](AGENTS.md) · [Development status](STATUS.md) · [Phase 1 scope and validation](docs/development/phase-1.md) · [Frozen UI preview](ui-preview/LardOS-Dev0.0.01.html) · [UI checkpoint](ui-preview/CHECKPOINT.md)
 
@@ -25,15 +25,13 @@ This is a foreground CLI prototype. The server is trusted to run locally. The ad
 
 ## Native desktop development window
 
-With Rust 1.88 or newer and an existing local Ollama server, run
+Start the native Iced desktop with the reviewed dependencies already cached.
 
 ```sh
-cargo run --locked -p lardos-desktop
+cargo run --offline --locked -p lardos-desktop
 ```
 
-The first build downloads the locked Rust dependencies if they are not cached. The native window opens the Workspace chat. Select an installed local model and send a message. Stop All blocks further requests until the application is restarted.
-
-This is a development window. Project storage, approvals, durable emergency stop and production security acceptance remain unfinished. Each chat message is independent. See [native desktop validation](docs/development/iced-desktop.md) for details and the explicit smoke test.
+Open **Projects** and select **Addition fixture**. Rehearse a mock job or approve an offline JSON proposal, start checks, inspect the exact patch and record a decision. Stop All persists across reopening the same build directory. The separate local text chat uses a previously installed Ollama server. No model is needed for the fixture rehearsal. [Owner workflow and recovery](docs/development/desktop-fixture.md) · [Current evidence and limitations](docs/development/validation/desktop-fixture.md).
 
 ## Graphical local model prototype
 
