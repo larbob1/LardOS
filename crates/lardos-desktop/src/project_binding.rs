@@ -111,11 +111,23 @@ pub(crate) fn fixture_snapshot() -> ProjectSnapshot {
 }
 
 /// Presentation cache for registered projects only. Never grants authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RegistryStatus {
+    #[default]
+    NotConnected,
+    RefreshPending,
+    Unavailable,
+    InvalidSnapshot,
+    Empty,
+    Ready,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct RegisteredProjects {
     latest: Option<ProjectSnapshot>,
     required_revision: u64,
     available: bool,
+    status: RegistryStatus,
 }
 
 impl RegisteredProjects {
@@ -124,8 +136,11 @@ impl RegisteredProjects {
         self.required_revision = self.required_revision.max(revision);
         if self.latest.as_ref().map_or(true, |s| s.revision < self.required_revision) {
             self.available = false;
+            self.status = RegistryStatus::RefreshPending;
         }
     }
+
+    pub(crate) fn status(&self) -> RegistryStatus { self.status }
 
     pub(crate) fn refresh(&mut self, snapshot: ProjectSnapshot) -> bool {
         if snapshot.revision < self.required_revision
@@ -134,19 +149,23 @@ impl RegisteredProjects {
         }
         match &snapshot.projects {
             ProjectList::Unavailable => {
+                self.status = RegistryStatus::Unavailable;
                 self.available = false;
                 false
             }
             ProjectList::Ready(tiles) => {
                 let mut ids = std::collections::HashSet::new();
                 if tiles.iter().any(|tile| !ids.insert(&tile.id)) {
+                    self.status = RegistryStatus::InvalidSnapshot;
                     self.available = false;
                     return false;
                 }
                 if self.latest.as_ref().is_some_and(|s| s.revision == snapshot.revision && s != &snapshot) {
+                    self.status = RegistryStatus::InvalidSnapshot;
                     self.available = false;
                     return false;
                 }
+                self.status = if tiles.is_empty() { RegistryStatus::Empty } else { RegistryStatus::Ready };
                 self.latest = Some(snapshot);
                 self.available = true;
                 true
@@ -253,5 +272,24 @@ mod selection_tests {
         state.registration_committed(1);
         assert_eq!(state.open_confirmed(&mut binding, &id), None);
         assert_eq!(binding.calls, 3);
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    #[test]
+    fn registry_status_distinguishes_empty_pending_and_unavailable() {
+        let mut state = RegisteredProjects::default();
+        assert_eq!(state.status(), RegistryStatus::NotConnected);
+        assert!(state.refresh(ProjectSnapshot { revision: 1, projects: ProjectList::Ready(vec![]) }));
+        assert_eq!(state.status(), RegistryStatus::Empty);
+        state.registration_committed(2);
+        assert_eq!(state.status(), RegistryStatus::RefreshPending);
+        assert!(!state.refresh(ProjectSnapshot { revision: 1, projects: ProjectList::Ready(vec![]) }));
+        assert_eq!(state.status(), RegistryStatus::RefreshPending);
+        assert!(!state.refresh(ProjectSnapshot { revision: 2, projects: ProjectList::Unavailable }));
+        assert_eq!(state.status(), RegistryStatus::Unavailable);
     }
 }
