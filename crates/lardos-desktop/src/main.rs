@@ -977,6 +977,8 @@ impl App {
         for (index, label) in SETTING_ROWS[self.category].iter().enumerate() {
             let value = match (self.category, *label) {
                 (1, "Inference runtime") => "Ollama on localhost",
+                (2, "Account connection") => self.github_status.as_str(),
+                (2, "Repository discovery") => "Read-only sync",
                 (2, _) | (3, _) | (6, "Unattended execution" | "Host OS modification") => {
                     "Disabled"
                 }
@@ -996,6 +998,18 @@ impl App {
             if index + 1 < SETTING_ROWS[self.category].len() {
                 details = details.push(rule());
             }
+        }
+        if self.category == 2 {
+            let actions = row![
+                button(center_label("Connect GitHub", 14))
+                    .style(primary_style).padding([10, 14])
+                    .on_press_maybe((!self.github_connecting && !self.github_loading).then_some(Message::ConnectGithub)),
+                button(center_label("Sync GitHub", 14))
+                    .style(secondary_style).padding([10, 14])
+                    .on_press_maybe((!self.github_connecting && !self.github_loading).then_some(Message::SyncGithub)),
+            ].spacing(12);
+            details = details.push(rule()).push(container(actions).padding([18, 0]));
+            details = details.push(muted("Sign-in opens GitHub CLI in a terminal and your browser.", 13));
         }
         column![
             titled("Preferences", "Settings", "System, AI and integrations."),
