@@ -72,7 +72,6 @@ enum Page {
 #[derive(Debug, Clone)]
 enum Message {
     Navigate(Page),
-    RegistrySnapshot { epoch: u64, revision: u64, complete: bool, records: Vec<(i64, String, String)> },
     RegistryChunk { epoch: u64, request: u64, revision: u64, offset: usize, records: Vec<(i64, String, String)>, last: bool },
     Job(Action),
     Proposal(text_editor::Action),
@@ -202,12 +201,6 @@ impl App {
             Message::RegistryChunk { epoch, request, revision, offset, records, last } => {
                 if !self.session.stopped() {
                     self.registered_projects.registry_chunk(epoch, request, revision, offset, records, last);
-                }
-            }
-            Message::RegistrySnapshot { epoch, revision, complete, records } => {
-                if !self.session.stopped() {
-                    let snapshot = project_binding::registered_snapshot(revision, complete, records);
-                    self.registered_projects.refresh_for_connection(epoch, snapshot);
                 }
             }
             Message::Navigate(page) => {
