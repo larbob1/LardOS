@@ -979,6 +979,18 @@ mod remediation_tests {
         let stale = controller.admit_fixture_repository_request(MockRole::Lead, project, raw).unwrap();
         controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
         assert!(controller.execute_fixture_repository_request(MockRole::Lead, project, stale).is_err());
+        let (_, lease, epoch) = controller.fixture_repository_snapshot(MockRole::Lead, project).unwrap();
+        controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
+        let (_, rebound_lease, rebound_epoch) = controller.fixture_repository_snapshot(MockRole::Lead, project).unwrap();
+        assert_eq!(lease, rebound_lease);
+        assert_ne!(epoch, rebound_epoch);
+        let stale = controller.admit_fixture_repository_request(MockRole::Lead, project, raw).unwrap();
+        controller.select_project(MockRole::Owner, project).unwrap();
+        assert!(controller.fixture_repository_snapshot(MockRole::Lead, project).is_err());
+        controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
+        let (_, new_lease, _) = controller.fixture_repository_snapshot(MockRole::Lead, project).unwrap();
+        assert_ne!(lease, new_lease);
+        assert!(controller.execute_fixture_repository_request(MockRole::Lead, project, stale).is_err());
         let stopped = controller.admit_fixture_repository_request(MockRole::Lead, project, raw).unwrap();
         controller.stop(MockRole::Owner, false).unwrap();
         assert!(controller.execute_fixture_repository_request(MockRole::Lead, project, stopped).is_err());
