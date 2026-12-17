@@ -40,3 +40,17 @@ Added explicit uncertain-outcome latch for admitted mock update, consumes approv
 
 ## Batch 7: candidate knowledge invalidation
 Added KnowledgeState with exact local revision, scope, checked generation, usability and remote freshness. Local reseed, update, interruption and reconciliation rotate generation; dirty/uncertain state is unusable. Controller exposes scoped polling; missing scope must invalidate consumers. Fetch alone does not change local revision generation. Agent 6 handoff at 8533f12313f02f341faf48242ef03a6b71f2cc20 confirms same stated baseline and revision-keyed invalidation intent, but API agreement remains pending; Agent 2 handoff path returned 404. No cross-branch edits. Polling is provisional, session-local and not atomic with index publication; no persistent metadata or actual index integration. Production needs durable identity, transactional invalidation, old/new revision notification and cancellation before publication. Compilation/tests pending. Next Batch 8: review, tests and Codex handoff.
+
+## Batch 8: review and Codex handoff
+Fixed raw snapshot getters exposing uncertain or never-fetched metadata; controller propagates denial. Added three lifecycle regression tests (exact approval/replay/invalidation, interruption/reconciliation, dirty/unknown ancestry), in addition to two existing contract tests. Rust compiler, Cargo and rustfmt unavailable in current runtime; no test execution or compile claim. Static review is partial, not security acceptance.
+
+### Integration checklist for Codex
+- Review feature/repo-sync against pinned dev baseline; coordinate shared controller edits with Agents 1–8 before any integration. No merge authorized by this document.
+- Run cargo fmt --all -- --check, cargo check --workspace --locked, cargo test --workspace --locked from the workspace root, then project-specific fixture tests; fix failures on candidate branch. Review formatting before applying changes.
+- Add controller integration tests for role denial, project switch, Stop, expiry, stale scope and interrupted recovery. Session-local IDs can repeat across restart; replace with durable controller lease/identity before live use.
+- Replace synthetic snapshots with approved Git transport and independently verified refs/ancestry. No arbitrary model commands, URLs or refspecs. Enforce exact approved remote and bounded execution, cancellation and descendant containment.
+- Persist operation intent and uncertain outcome before effects; preserve recovery requirement across Stop/restart. Verify worktree/index/HEAD and protected refs, dirty/conflict state and exact fast-forward evidence before any real update.
+- Integrate Agent 2 metadata and Agent 6 revision index atomically with cancellation and stale publication rejection; current polling token is not sufficient. Agent 8 independent authorization remains mandatory.
+- Validate actual network and local update on approved disposable repositories only after explicit authorization. No production activation or promotion until independent security acceptance and owner approval.
+
+Candidate coding batches 1–8 addressed; final validation incomplete and live synchronization NOT operational. No new dependencies, UI changes or merges.
