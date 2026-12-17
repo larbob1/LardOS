@@ -242,6 +242,23 @@ impl ApplicationStore {
         Ok(())
     }
 
+    /// Synthetic metadata registration only; caller owns authorization.
+    pub(crate) fn register_fixture_repository(
+        &mut self, metadata: &crate::local_projects::RepositoryMetadata, now: i64,
+    ) -> Result<i64> {
+        metadata.validate_syntax().map_err(|_| StoreError::InvalidInput)?;
+        if now < 0 { return Err(StoreError::InvalidInput); }
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("INSERT INTO projects(name) VALUES (?)", params![metadata.name])?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO local_projects(project_id,remote_url,relative_path,branch,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
+            params![id, metadata.remote_url, metadata.relative_path, metadata.branch, metadata.revision, now, now],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
     pub fn create_project(&mut self, name: &str, description: &str) -> Result<i64> {
         if !valid_text(name, 120) || description.len() > 4000 || description.contains('\0') {
             return Err(StoreError::InvalidInput);
