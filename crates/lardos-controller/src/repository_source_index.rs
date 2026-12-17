@@ -21,6 +21,14 @@ impl<'a> SourceIndex<'a> {
         Ok(Self { db })
     }
     pub(crate) fn ingest(&mut self, source: &SourceRef, body: &str) -> Result<()> {
+        self.ingest_scoped(source.snapshot(), source, body, || true)
+    }
+    /// Fixture candidate; caller verifies bytes and serializes lease retirement.
+    pub(crate) fn ingest_scoped(&mut self, active: &Snapshot, source: &SourceRef,
+        body: &str, lease_current: impl Fn() -> bool) -> Result<()> {
+        if source.snapshot() != active || !lease_current() {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
         if body.len()>65536 || body.contains('\0') { return Err(rusqlite::Error::InvalidQuery); }
         let s=source.snapshot();
         let tx=self.db.transaction()?;
@@ -54,6 +62,9 @@ impl<'a> SourceIndex<'a> {
                 tx.execute("INSERT INTO repo_symbol_fixture VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
                     params![s.project(),s.repository(),s.revision().as_str(),source.path(),source.blob().as_str(),line,kind,name])?;
             }
+        }
+        if !lease_current() {
+            return Err(rusqlite::Error::InvalidQuery);
         }
         tx.commit()
     }
