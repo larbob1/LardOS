@@ -229,6 +229,15 @@ mod tests {
         for path in ["../etc/passwd", ".git/config", "link", "outside/passwd", "large", "binary"] {
             assert!(read_file(&root, path).is_err(), "{path}");
         }
+        // Reject a result if cancellation arrives during bounded reading.
+        let checks = std::cell::Cell::new(0);
+        let proposal = ToolProposal::ReadFile { path: "src/main.rs".into() };
+        let result = read_structured_checked(&root, &proposal, &|| {
+            checks.set(checks.get() + 1);
+            if checks.get() >= 5 { Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled")) }
+            else { Ok(()) }
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
         fs::remove_dir_all(dir).unwrap();
     }
 }
