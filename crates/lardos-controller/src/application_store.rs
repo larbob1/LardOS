@@ -12,6 +12,7 @@ const SCHEMA_4: &str = include_str!("../migrations/0004_fixture_controller.sql")
 const SCHEMA_5: &str = include_str!("../migrations/0005_fixture_review.sql");
 const SCHEMA_7: &str = include_str!("../migrations/0007_local_projects.sql");
 const SCHEMA_6: &str = include_str!("../migrations/0006_fixture_proposals.sql");
+const SCHEMA_8: &str = include_str!("../migrations/0008_sync_recovery.sql");
 const MAX_ROWS: i64 = 100;
 
 #[derive(Debug)]
@@ -189,6 +190,7 @@ impl ApplicationStore {
                 (4, SCHEMA_5),
                 (5, SCHEMA_6),
                 (6, SCHEMA_7),
+                (7, SCHEMA_8),
             ] {
                 let actual: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
                 if actual != version {
@@ -206,7 +208,7 @@ impl ApplicationStore {
         }
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         let foreign_keys: i64 = db.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
-        if version != 7 || foreign_keys != 1 {
+        if version != 8 || foreign_keys != 1 {
             return Err(StoreError::InvalidSchema);
         }
         let store = Self { db };
@@ -242,6 +244,102 @@ impl ApplicationStore {
             return Err(StoreError::InvalidSchema);
         }
         Ok(())
+    }
+
+    /// Candidate storage interface; requires integrated migrations 0007 and 0008.
+    /// The controller must independently authorize the operation before calling.
+    pub(crate) fn begin_sync_recovery(
+        &mut self, record: &crate::repository_sync::RecoveryRecord,
+    ) -> Result<()> {
+        use crate::repository_sync::Operation;
+        let request = record.request();
+        let project = i64::try_from(request.scope.project).map_err(|_| StoreError::InvalidInput)?;
+        let Operation::UpdateLocal { branch, expected, target } = &request.operation else {
+            return Err(StoreError::InvalidInput);
+        };
+        let expected = expected.to_hex().map_err(|_| StoreError::InvalidInput)?;
+        let target = target.to_hex().map_err(|_| StoreError::InvalidInput)?;
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let count = tx.execute(
+            "INSERT INTO sync_recovery(singleton,project_id,remote_url,repository_id,expires_at,request_id,lease_generation,branch,expected_revision,target_revision)
+             SELECT 1,project_id,remote_url,?,?,?,?,?,?,? FROM local_projects
+             WHERE project_id=? AND branch=? AND lower(revision)=?",
+            params![request.scope.repository.to_string(), request.expires_at.to_string(),
+                request.id.to_string(), request.scope.lease_generation.to_string(),
+                branch.as_str(), expected, target, project, branch.as_str(), expected],
+        )?;
+        if count != 1 { return Err(StoreError::NotAvailable); }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Restore correlation data only; expired requests remain non-authoritative.
+    pub(crate) fn load_sync_recovery(&self)
+        -> Result<Option<(String, crate::repository_sync::RecoveryRecord)>>
+    {
+        use crate::repository_sync::{Branch, Operation, RecoveryRecord, Request, Revision, Scope, VERSION};
+        let row = self.db.query_row(
+            "SELECT project_id,remote_url,repository_id,expires_at,request_id,lease_generation,branch,expected_revision,target_revision FROM sync_recovery WHERE singleton=1",
+            [], |r| Ok((r.get::<_,i64>(0)?, r.get::<_,String>(1)?, r.get::<_,String>(2)?,
+                r.get::<_,String>(3)?, r.get::<_,String>(4)?, r.get::<_,String>(5)?,
+                r.get::<_,String>(6)?, r.get::<_,String>(7)?, r.get::<_,String>(8)?)),
+        ).optional()?;
+        let Some((project, remote, repository, expiry, id, generation, branch, expected, target)) = row else {
+            return Ok(None);
+        };
+        let number = |s: &str| -> Result<u64> {
+            let n = s.parse::<u64>().map_err(|_| StoreError::InvalidSchema)?;
+            if n == 0 || n.to_string() != s { return Err(StoreError::InvalidSchema); }
+            Ok(n)
+        };
+        let request = Request {
+            version: VERSION, id: number(&id)?, expires_at: number(&expiry)?,
+            scope: Scope { project: u64::try_from(project).map_err(|_| StoreError::InvalidSchema)?,
+                repository: number(&repository)?, lease_generation: number(&generation)? },
+            operation: Operation::UpdateLocal {
+                branch: Branch::parse(&branch).map_err(|_| StoreError::InvalidSchema)?,
+                expected: Revision::parse(&expected).map_err(|_| StoreError::InvalidSchema)?,
+                target: Revision::parse(&target).map_err(|_| StoreError::InvalidSchema)?,
+            },
+        };
+        let record = RecoveryRecord::from_interrupted(&request).map_err(|_| StoreError::InvalidSchema)?;
+        Ok(Some((remote, record)))
+    }
+
+    /// Caller must independently verify the observation and authorize reconciliation.
+    /// No restart or execution permission is granted by this transaction.
+    pub(crate) fn resolve_sync_recovery(
+        &mut self, remote: &str, record: &crate::repository_sync::RecoveryRecord,
+        observed: &crate::repository_sync::FixtureRef, dirty: bool,
+    ) -> Result<crate::repository_sync::Status> {
+        let status = record.classify(observed, dirty).map_err(|_| StoreError::InvalidInput)?;
+        if self.load_sync_recovery()?.as_ref() != Some(&(remote.to_owned(), record.clone())) {
+            return Err(StoreError::NotAvailable);
+        }
+        let project = i64::try_from(record.request().scope.project).map_err(|_| StoreError::InvalidInput)?;
+        let revision = observed.revision.to_hex().map_err(|_| StoreError::InvalidInput)?;
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let count = tx.execute(
+            "UPDATE local_projects SET revision=?, sync_status='unknown'
+             WHERE project_id=? AND remote_url=? AND branch=? AND lower(revision) IN
+             (SELECT expected_revision FROM sync_recovery UNION SELECT target_revision FROM sync_recovery)",
+            params![revision, project, remote, observed.branch.as_str()],
+        )?;
+        if count != 1 { return Err(StoreError::NotAvailable); }
+        if tx.execute("DELETE FROM sync_recovery WHERE singleton=1 AND project_id=? AND remote_url=?",
+            params![project, remote])? != 1 { return Err(StoreError::NotAvailable); }
+        tx.commit()?;
+        Ok(status)
+    }
+
+    pub(crate) fn has_unresolved_sync(&self) -> Result<bool> {
+        let version: i64 = self.db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        match version {
+            // Existing disposable fixtures cannot perform durable synchronization.
+            6 => Ok(false),
+            8 => Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM sync_recovery)", [], |r| r.get(0))?),
+            _ => Err(StoreError::InvalidSchema),
+        }
     }
 
     /// Synthetic metadata registration only; caller owns authorization.
