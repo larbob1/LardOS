@@ -12,7 +12,7 @@ mod repository_summaries;
 mod repository_retrieval;
 mod repository_invalidation;
 
-use lardos_controller::repository_reader;
+use lardos_controller::{repository_reader, tool_proposal};
 
 pub use fixture_disk::DisposableFixture;
 pub use application_controller::{ApplicationController, ControllerError, DraftReview, FixtureStatus, Result, ReviewStage};
