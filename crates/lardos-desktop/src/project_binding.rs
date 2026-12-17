@@ -197,6 +197,7 @@ impl RegisteredProjects {
                 if tiles.len() > 256 || tiles.iter().any(|tile| {
                     !ids.insert(&tile.id)
                         || tile.id.0.is_empty() || tile.id.0.len() > 256
+                        || (tile.id.0.starts_with("registered:") && tile.id.registered_id().is_none())
                         || tile.name.is_empty() || tile.name.len() > 256
                         || tile.scope.len() > 256 || tile.status.len() > 256
                         || tile.progress_percent.is_some_and(|p| p > 100)
@@ -429,7 +430,7 @@ impl ProjectId {
 
     pub(crate) fn registered_id(&self) -> Option<i64> {
         let id: i64 = self.0.strip_prefix("registered:")?.parse().ok()?;
-        (Self::from_registered(id) == *self).then_some(id)
+        (id > 0 && Self::from_registered(id) == *self).then_some(id)
     }
 }
 
@@ -438,9 +439,29 @@ mod identity_contract_tests {
     use super::*;
 
     #[test]
+    fn invalid_registered_id_blocks_snapshot_and_selection() {
+        for bad in ["registered:0", "registered:-1", "registered:01", "registered:+1"] {
+            let mut state = RegisteredProjects::default();
+            let snapshot = ProjectSnapshot {
+                revision: 1,
+                projects: ProjectList::Ready(vec![ProjectTile {
+                    id: ProjectId(bad.into()),
+                    name: "invalid registration".into(),
+                    scope: "Local".into(),
+                    status: "Registered".into(),
+                    progress_percent: None,
+                }]),
+            };
+            assert!(!state.refresh(snapshot));
+            assert_eq!(state.status(), RegistryStatus::InvalidSnapshot);
+            assert!(state.visible().is_empty());
+        }
+    }
+
+    #[test]
     fn registered_ids_round_trip_without_fixture_aliases() {
         for id in [i64::MIN, -1, 0, 1, i64::MAX] {
-            assert_eq!(ProjectId::from_registered(id).registered_id(), Some(id));
+            assert_eq!(ProjectId::from_registered(id).registered_id(), (id > 0).then_some(id));
         }
         for value in ["fixture:lardos", "registered:01", "registered:+1", "registered:"] {
             assert_eq!(ProjectId(value.into()).registered_id(), None);
