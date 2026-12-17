@@ -228,6 +228,20 @@ impl Session {
         self.pending.is_none() && self.stage() == Stage::Selected
     }
 
+    pub(super) fn sample_inspected(&self) -> bool { self.inspected.is_some() }
+
+    pub(super) fn sample_help(&self) -> &'static str {
+        match self.stage() {
+            Stage::Selected => "Prepare the example to see a small change and its checks.",
+            Stage::Approved => "The example is ready. Run it to see the result.",
+            Stage::Review => "The example is finished. View its result, then choose whether to keep or discard it.",
+            Stage::Accepted | Stage::Rejected => "The example is finished. You can return to chat.",
+            Stage::Stopped => "The task was stopped. Acknowledge the stop before continuing.",
+            Stage::Blocked => "The example could not continue. Open technical options for details.",
+            _ => "Check the task status or return to chat when available.",
+        }
+    }
+
     fn refresh(&mut self, result: Result<(), String>) {
         self.snapshot = self.controller.as_ref().map(Supervisor::snapshot);
         self.error = result.err();
@@ -365,6 +379,32 @@ impl Dispatch {
 }
 
 impl App {
+    pub(super) fn simple_sample_controls(&self) -> Element<'_, Message> {
+        let Some(snapshot) = &self.session.snapshot else { return muted("Task unavailable.", 13).into(); };
+        if self.session.pending.is_some() || self.active.is_some() { return muted("Working on the example…", 13).into(); }
+        let id = snapshot.id;
+        let action = |label, operation| button(bold(label, 13)).style(secondary_style)
+            .padding([8, 10]).on_press(Message::Job(operation));
+        match snapshot.stage {
+            Stage::Selected => column![
+                action("Prepare example", Action::Approve(id, Mode::Rehearsal)),
+                action("Cancel sample", Action::Decide(id, String::new(), false))
+            ].spacing(8).into(),
+            Stage::Approved if matches!(snapshot.mode, Some(Mode::Rehearsal)) => column![
+                action("Run example", Action::Start(id)),
+                action("Cancel sample", Action::Decide(id, String::new(), false))
+            ].spacing(8).into(),
+            Stage::Review if self.session.inspected.as_ref().is_some_and(|(job, revision)| *job == id && *revision == snapshot.revision) => column![
+                action("Keep example result", Action::Decide(id, snapshot.revision.clone(), true)),
+                action("Discard example result", Action::Decide(id, snapshot.revision.clone(), false))
+            ].spacing(8).into(),
+            Stage::Review => action("View example result", Action::Inspect(id, snapshot.revision.clone())).into(),
+            Stage::Stopped => action("Acknowledge stop", Action::Reset(id)).into(),
+            Stage::Accepted | Stage::Rejected => action("Back to chat", Action::Chat).into(),
+            _ => self.approvals(),
+        }
+    }
+
     pub(super) fn job_action(&mut self, action: Action) -> Option<Dispatch> {
         let state = &mut self.session;
         let Some(controller) = state.controller.as_ref() else {

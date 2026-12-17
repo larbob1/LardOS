@@ -78,6 +78,7 @@ fn chat_shows_thinking_while_response_is_pending() {
 #[test]
 fn sample_task_has_its_own_screen_instead_of_chat() {
     let (_root, mut app) = fixture_app();
+    app.sample_advanced = false;
     click(&mut app, "Open sample task");
     let renderer = iced::Renderer::new(Font::with_name("Noto Sans"), 15.0.into());
     let mut view = app.view();
@@ -86,8 +87,21 @@ fn sample_task_has_its_own_screen_instead_of_chat() {
     let mut labels = Labels::default();
     view.as_widget_mut().operate(&mut tree, Layout::new(&node), &renderer, &mut labels);
     assert!(labels.0.iter().any(|(text, _)| text == "Sample task"));
-    assert!(labels.0.iter().any(|(text, _)| text == "Sample controls"));
+    assert!(labels.0.iter().any(|(text, _)| text == "What would you like to do?"));
     assert!(!labels.0.iter().any(|(text, _)| text == "Local AI lead"));
+}
+
+#[test]
+fn simplified_sample_can_be_run_and_reviewed() {
+    let (_root, mut app) = fixture_app();
+    app.sample_advanced = false;
+    click(&mut app, "Open sample task");
+    click(&mut app, "Prepare example");
+    click(&mut app, "Run example");
+    assert_eq!(app.session.stage(), Stage::Review);
+    click(&mut app, "View example result");
+    click(&mut app, "Keep example result");
+    assert_eq!(app.session.stage(), Stage::Accepted);
 }
 
 impl Operation for Labels {

@@ -69,6 +69,7 @@ enum Page {
 
 #[derive(Debug, Clone)]
 enum Message {
+    ToggleSampleAdvanced,
     PersonalityName(String),
     AddPersonality,
     SelectPersonality(String),
@@ -96,6 +97,7 @@ enum Message {
 }
 
 struct App {
+    sample_advanced: bool,
     personality_profiles: Vec<(String, String)>,
     selected_personality: String,
     new_personality_name: String,
@@ -143,6 +145,7 @@ impl App {
         let session = Session::new(result);
         let loading = !session.stopped();
         let app = Self {
+            sample_advanced: false,
             personality_profiles: vec![("Default".into(), String::new())],
             selected_personality: "Default".into(),
             new_personality_name: String::new(),
@@ -198,6 +201,7 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::ToggleSampleAdvanced => self.sample_advanced = !self.sample_advanced,
             Message::PersonalityName(name) => {
                 if name.len() <= 64 { self.new_personality_name = name; }
             }
@@ -647,12 +651,14 @@ impl App {
             button(center_label("Back to chat", 14)).style(secondary_style).height(42).padding([0, 14])
                 .on_press_maybe(self.session.chat_available().then_some(Message::Job(Action::Chat)))
         ].spacing(10).align_y(iced::Alignment::Center);
-        let mut details = column![bold("Task details", 19)].spacing(10).height(Fill);
+        let mut details = column![bold("About this example", 19),
+            muted("Try the workflow on a small sample. It does not change your projects.", 14),
+            muted(self.session.sample_help(), 14)].spacing(10).height(Fill);
         if let Some(problem) = &self.project_open_problem {
             details = details.push(muted(problem, 14));
         }
-        details = details.push(self.report());
-        if self.session.selecting() {
+        if self.sample_advanced || self.session.sample_inspected() { details = details.push(self.report()); }
+        if self.sample_advanced && self.session.selecting() {
             let editing = self.session.source.is_some();
             let proposal = text_editor(self.session.buffer())
                 .placeholder("Optional sample proposal JSON")
@@ -671,10 +677,13 @@ impl App {
         let model = pick_list(&self.models[..], self.selected.clone(), Message::Select)
             .placeholder(if self.loading { "Loading models…" } else { "No local models" })
             .style(model_style).text_size(12).padding([6, 8]);
-        let side = column![
-            panel(column![bold("Sample controls", 18), self.approvals(), model].spacing(10)).padding(14),
-            panel(self.activity()).padding(14).height(Fill)
-        ].spacing(12).width(Length::FillPortion(2)).height(Fill);
+        let mut controls = column![bold("What would you like to do?", 18),
+            if self.sample_advanced { self.approvals() } else { self.simple_sample_controls() }].spacing(10);
+        if self.sample_advanced { controls = controls.push(model); }
+        controls = controls.push(button(bold(if self.sample_advanced { "Hide technical options" } else { "Show technical options" }, 12))
+            .style(ghost_style).padding([6, 8]).on_press(Message::ToggleSampleAdvanced));
+        let side = column![panel(controls).padding(14), panel(self.activity()).padding(14).height(Fill)]
+            .spacing(12).width(Length::FillPortion(2)).height(Fill);
         column![heading, row![panel(details).padding(16).width(Length::FillPortion(5)).height(Fill), side]
             .spacing(12).height(Fill)].spacing(16).height(Fill).into()
     }
@@ -1692,6 +1701,7 @@ mod tests {
         let root = Root(path);
         let (mut app, _) = App::with_controller(Ok(Supervisor::open_in(&root.0).unwrap()));
         app.page = Page::Workspace;
+        app.sample_advanced = true;
         (root, app)
     }
 
