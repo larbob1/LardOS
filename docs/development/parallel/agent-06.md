@@ -28,3 +28,6 @@ Source index (fa3a268), heuristic Rust declarations (8ab77ad), module inclusion 
 
 ## Batch 5 — generated summaries
 Summary storage f610bab, module inclusion 2dbcf68, regression tests 95586a9. Transactional topic replacement, exact revision and inventory provenance, 1024 summaries, 16 KiB each, 32 references. Generated interpretations remain distinct from source facts. Tests authored but not executed; generation and controller authorization not connected. Candidate authoring complete. Batch 6: bounded unified retrieval.
+
+## Batch 6 — bounded retrieval
+Unified fixture query and response types (e6cd8a9), module inclusion (60c4c9f), tests (471dfc0), inventory lookahead (24b8483). Payload budgets and cancellation checkpoints only; no mid-query interruption or serialized envelope bound. Literal/symbol truncation conservative. Tests not executed. Candidate authoring complete. Batch 7: transactional invalidation and bounded cleanup, with controller revision notifications still required.
