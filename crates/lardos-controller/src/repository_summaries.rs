@@ -18,7 +18,7 @@ impl<'a> Summaries<'a> {
         Ok(Self { db })
     }
     pub(crate) fn put(&mut self,s:&Snapshot,topic:&str,body:&str,sources:&[SourceRef])->Result<()> {
-        if topic.is_empty() || topic.len()>128 || body.is_empty() || body.len()>16384 ||
+        if topic.is_empty() || topic.len()>128 || topic.contains('\0') || body.contains('\0') || body.is_empty() || body.len()>16384 ||
             sources.is_empty() || sources.len()>32 || sources.iter().any(|r|r.snapshot()!=s) {
             return Err(rusqlite::Error::InvalidQuery);
         }
@@ -44,7 +44,7 @@ impl<'a> Summaries<'a> {
         tx.commit()
     }
     pub(crate) fn get(&self,s:&Snapshot,topic:&str,limits:Limits)->Result<KnowledgeRecord> {
-        if topic.is_empty() || topic.len()>128 { return Err(rusqlite::Error::InvalidQuery); }
+        if topic.is_empty() || topic.len()>128 || topic.contains('\0') { return Err(rusqlite::Error::InvalidQuery); }
         let body:String=self.db.query_row("SELECT body FROM repo_summary_fixture
             WHERE project=?1 AND repository=?2 AND revision=?3 AND topic=?4",
             params![s.project(),s.repository(),s.revision().as_str(),topic],|r|r.get(0))?;
