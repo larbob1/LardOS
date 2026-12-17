@@ -83,6 +83,8 @@ struct Controller {
     app: ApplicationController,
     // Session-only admission. The journal owns execution and review.
     admission: Option<(u64, i64, i64)>,
+    foreground_context: Option<(u64, u64, lardos_core::project_context::ProjectContext)>,
+    foreground_sequence: u64,
     preflight: Option<(i64, i64)>,
     journal: Journal,
     state: State,
@@ -116,6 +118,7 @@ impl Controller {
             flag.store(true, Ordering::Release);
         }
         let _ = self.app.stop(MockRole::Owner, true);
+        self.foreground_context = None;
         self.state.stage = Stage::Incident;
         self.state.reason = reason.into();
     }
@@ -154,6 +157,7 @@ impl Controller {
         }
         if next.stage != Stage::Approved {
             self.admission = None;
+            self.foreground_context = None;
         }
         self.state = next;
         Ok(())
@@ -189,6 +193,7 @@ impl Controller {
         if self.app.active_project() != Some(project) {
             self.app.select_project(owner, project)?;
         }
+        self.foreground_context = None;
         self.admission = Some((id, project, task));
         Ok(())
     }
@@ -250,6 +255,8 @@ impl Engine {
         let mut c = Controller {
             app,
             admission: None,
+            foreground_context: None,
+            foreground_sequence: 0,
             preflight: None,
             journal,
             state,
@@ -335,6 +342,50 @@ impl Engine {
         let (_, project, _) = c.admission.ok_or(LOCKED)?;
         c.app.authorize_fixture_repository(MockRole::Owner, project, root)
             .map_err(|_| LOCKED.to_owned())
+    }
+
+    /// Read descriptive context only for an already bound candidate activation.
+    /// This endpoint cannot select, register or authorize a repository.
+    fn fixture_context_description(&self, id: u64) -> Result<String, String> {
+        let mut c = self.controller();
+        c.check_approval(id, Stage::Approved, state::APPROVAL_SECONDS)?;
+        let (_, project, _) = c.admission.ok_or(LOCKED)?;
+        let context = c.app.fixture_project_context(MockRole::Lead, project)
+            .map_err(|_| "Project context unavailable".to_owned())?;
+        if c.foreground_context.is_some() {
+            return Err("Foreground context already issued".into());
+        }
+        let description = context.model_description();
+        let session = c.foreground_sequence.checked_add(1).ok_or(LOCKED)?;
+        c.foreground_sequence = session;
+        c.foreground_context = Some((id, session, context));
+        Ok(format!("{session}\n{description}"))
+    }
+
+    /// Read only against the context retained when the foreground session began.
+    fn read_fixture_context(&self, id: u64, session: u64, request: &str) -> Result<String, String> {
+        let mut c = self.controller();
+        c.check_approval(id, Stage::Approved, state::APPROVAL_SECONDS)?;
+        let (issued_id, issued_session, issued) = c.foreground_context.clone().ok_or(LOCKED)?;
+        if issued_id != id || issued_session != session {
+            return Err(STALE.into());
+        }
+        c.app.read_fixture_context_request(MockRole::Lead, &issued, request)
+            .map_err(|_| "Scoped repository request denied".to_owned())
+    }
+
+    /// Consume the foreground session on completion; stale results are denied.
+    fn finish_fixture_context(&self, id: u64, session: u64) -> Result<String, String> {
+        let mut c = self.controller();
+        c.check_approval(id, Stage::Approved, state::APPROVAL_SECONDS)?;
+        let (issued_id, issued_session, issued) = c.foreground_context.as_ref().ok_or(LOCKED)?;
+        if *issued_id != id || *issued_session != session {
+            return Err(STALE.into());
+        }
+        c.app.validate_fixture_context(MockRole::Lead, issued)
+            .map_err(|_| LOCKED.to_owned())?;
+        c.foreground_context = None;
+        Ok(String::new())
     }
 
     fn read_fixture_repository(&self, id: u64, request: &str) -> Result<String, String> {
