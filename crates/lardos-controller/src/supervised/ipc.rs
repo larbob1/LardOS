@@ -730,6 +730,12 @@ mod tests {
         assert!(client.read_fixture_context(1, first, request).is_err());
         assert!(client.finish_fixture_context(1, first).is_err());
         assert_eq!(client.read_fixture_context(1, second, request).unwrap(), "scoped fixture");
+        for _ in 0..6 {
+            assert!(client.read_fixture_context(1, second,
+                r#"{"tool":"read_file","path":"../outside"}"#).is_err());
+        }
+        assert_eq!(client.read_fixture_context(1, second, request).unwrap(), "scoped fixture");
+        assert!(client.read_fixture_context(1, second, request).is_err());
         client.stop().unwrap();
         assert!(client.read_fixture_context(1, second, request).is_err());
         assert!(client.finish_fixture_context(1, second).is_err());
