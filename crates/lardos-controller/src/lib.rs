@@ -26,6 +26,7 @@ pub mod application {
     pub use lardos_core::{authorization::MockRole, lifecycle::Mode};
 }
 
+pub mod local_projects;
 pub mod development_loop;
 pub mod local_model;
 #[cfg(target_os = "linux")]
