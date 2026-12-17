@@ -15,6 +15,10 @@ use std::{
 const MAX_FILE_BYTES: u64 = 64 * 1024;
 const MAX_PATH_BYTES: usize = 240;
 
+fn same_mount(root: &File, child: &File) -> io::Result<bool> {
+    crate::storage_probe::same_mount(root, child).map_err(|_| denied())
+}
+
 fn denied() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "Repository file unavailable")
 }
@@ -45,6 +49,7 @@ pub fn read_file(root: &File, path: &str) -> io::Result<String> {
         let metadata = child.metadata()?;
         if metadata.uid() != root_info.uid()
             || metadata.dev() != root_info.dev()
+            || !same_mount(root, &child)?
             || if is_dir { !metadata.is_dir() } else {
                 !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > MAX_FILE_BYTES
             }
@@ -53,8 +58,15 @@ pub fn read_file(root: &File, path: &str) -> io::Result<String> {
         }
         current = child;
     }
+    let before = current.metadata()?;
+    if before.nlink() != 1 || !same_mount(root, &current)? { return Err(denied()); }
     let mut data = Vec::new();
-    current.take(MAX_FILE_BYTES + 1).read_to_end(&mut data)?;
+    (&current).take(MAX_FILE_BYTES + 1).read_to_end(&mut data)?;
+    let after = current.metadata()?;
+    if after.nlink() != 1 || before.len() != after.len()
+        || before.mtime() != after.mtime() || before.mtime_nsec() != after.mtime_nsec()
+        || before.ctime() != after.ctime() || before.ctime_nsec() != after.ctime_nsec()
+        || !same_mount(root, &current)? { return Err(denied()); }
     if data.len() as u64 > MAX_FILE_BYTES {
         return Err(denied());
     }
@@ -82,7 +94,8 @@ pub fn list_files(root: &File, path: &str) -> io::Result<String> {
                 Mode::empty(),
             ).map_err(|_| denied())?);
             let info = child.metadata()?;
-            if !info.is_dir() || info.uid() != root_info.uid() || info.dev() != root_info.dev() {
+            if !info.is_dir() || info.uid() != root_info.uid() || info.dev() != root_info.dev()
+                || !same_mount(root, &child)? {
                 return Err(denied());
             }
             current = child;
