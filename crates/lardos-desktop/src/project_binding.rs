@@ -191,3 +191,67 @@ mod refresh_tests {
         assert!(state.visible().is_empty());
     }
 }
+
+impl RegisteredProjects {
+    /// Synchronous presentation adapter. Only an independently authorized
+    /// controller implementation may be supplied in the desktop integration.
+    /// The returned ID is for navigation, not a lease or authorization grant.
+    pub(crate) fn open_confirmed(
+        &self,
+        binding: &mut impl ProjectBinding,
+        id: &ProjectId,
+    ) -> Option<ProjectId> {
+        if !self.available {
+            return None;
+        }
+        let request = self.latest.as_ref()?.request_open(id)?;
+        match binding.open(request) {
+            OpenOutcome::Confirmed(confirmed) if &confirmed == id => Some(confirmed),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    struct FixtureBinding {
+        outcome: OpenOutcome,
+        calls: usize,
+    }
+
+    impl ProjectBinding for FixtureBinding {
+        fn snapshot(&mut self) -> ProjectSnapshot {
+            fixture_snapshot()
+        }
+
+        fn open(&mut self, _: OpenProject) -> OpenOutcome {
+            self.calls += 1;
+            self.outcome.clone()
+        }
+    }
+
+    #[test]
+    fn selection_requires_matching_confirmation_and_current_snapshot() {
+        let mut state = RegisteredProjects::default();
+        let snapshot = fixture_snapshot();
+        let id = match &snapshot.projects {
+            ProjectList::Ready(tiles) => tiles[0].id.clone(),
+            _ => unreachable!(),
+        };
+        assert!(state.refresh(snapshot));
+        let mut binding = FixtureBinding {
+            outcome: OpenOutcome::Confirmed(ProjectId("different".into())),
+            calls: 0,
+        };
+        assert_eq!(state.open_confirmed(&mut binding, &id), None);
+        binding.outcome = OpenOutcome::Rejected;
+        assert_eq!(state.open_confirmed(&mut binding, &id), None);
+        binding.outcome = OpenOutcome::Confirmed(id.clone());
+        assert_eq!(state.open_confirmed(&mut binding, &id), Some(id.clone()));
+        state.registration_committed(1);
+        assert_eq!(state.open_confirmed(&mut binding, &id), None);
+        assert_eq!(binding.calls, 3);
+    }
+}
