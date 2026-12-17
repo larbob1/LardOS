@@ -70,3 +70,6 @@ Added resolved_fixture_selection_switches_roots_and_fails_closed, with separate 
 
 ## Follow-up: positive supervisor IPC fixture
 Added scoped_context_crosses_channel_and_rejects_retired_sessions. Test-only direct controller binding precedes service startup; real bounded private pipe protocol then exercises context description, duplicate issuance, successful scoped read, legacy bypass denial, session retirement, monotonic next session, stale read/finish rejection and Stop. Commit c07a691dacbaac17de8470b8e140ee1804dab11d. Test authored, not executed; no production binding endpoint or live inference. Run cargo test --locked -p lardos-controller scoped_context_crosses_channel_and_rejects_retired_sessions in authorized validation environment. Next: compile/static defect review and reconcile agent contracts; do not mark operational until evidence exists.
+
+## Static review follow-up
+Commits 20d8f3ab371998661820d40dceb3c16d0cb351c2 and 13b4bf416c537051e9fc6dedff226fbaedfb870a bound desktop task/response sizes, retain request provenance and enforce eight controller read attempts including denials. Regression a8fdc2f51b99dab2752d1c40e6fc1efd6a783fb0 checks exhaustion. Uncompiled and unexecuted; Agent 8 tickets and cumulative budgets remain required.
