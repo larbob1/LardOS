@@ -927,23 +927,29 @@ impl App {
         ]
         .spacing(12)
         .align_y(iced::Alignment::Start);
-        let mut github = column![muted(&self.github_status, 14)].spacing(18);
+        let mut github = column![bold("GitHub projects", 21), muted(&self.github_status, 14)].spacing(18);
         for group in self.github_repositories.chunks(3) {
             let mut tiles = row![].spacing(18);
             for repo in group {
                 let tile = button(column![
                     icon_box(48.0),
-                    column![bold(&repo.full_name, 20), muted(if repo.private { "Private repository" } else { "Public repository" }, 14)].spacing(4),
+                    container(text(project_tile_name(&repo.full_name)).size(20).font(Font { weight: Weight::Bold, ..Font::DEFAULT })
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph).width(Fill))
+                        .width(Fill).height(52).clip(true),
+                    muted(if repo.private { "Private repository" } else { "Public repository" }, 14),
                     Space::new().height(Fill),
                     rule(),
                     row![bold("Open project", 15), Space::new().width(Fill), bold("→", 15)]
                 ].spacing(12).height(Fill))
-                    .style(tile_style).padding(24).width(254).height(220)
+                    .style(tile_style).padding(24).width(254).height(254)
                     .on_press_maybe((self.github_opening.is_none() && self.active.is_none()).then_some(Message::OpenGithub(repo.id)));
                 tiles = tiles.push(tile);
             }
             github = github.push(tiles);
         }
+        github = github.push(rule());
+        github = github.push(bold("Local projects", 21));
+        github = github.push(muted("No saved local projects.", 14));
         column![heading, scrollable(github).height(Fill)].spacing(24).height(Fill).into()
     }
 
@@ -1028,6 +1034,14 @@ impl App {
         .height(Fill)
         .into()
     }
+}
+
+fn project_tile_name(name: &str) -> String {
+    const MAX_CHARS: usize = 36;
+    let mut chars = name.chars();
+    let mut result: String = chars.by_ref().take(MAX_CHARS).collect();
+    if chars.next().is_some() { result.push('…'); }
+    result
 }
 
 fn personality_prompt(personality: &str, prompt: &str) -> Result<String, String> {
@@ -1426,6 +1440,14 @@ fn model_style(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_project_names_are_bounded_for_tiles() {
+        assert_eq!(project_tile_name("owner/repo"), "owner/repo");
+        let name = project_tile_name("owner/this-is-a-really-long-repository-name-that-needs-room");
+        assert_eq!(name.chars().count(), 37);
+        assert!(name.ends_with('…'));
+    }
 
     #[test]
     fn personality_is_added_to_chat_and_bounded() {
