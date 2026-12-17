@@ -43,3 +43,45 @@ pub(crate) fn transition(db:&mut Connection,old:&Snapshot,new:&Snapshot)->Result
         params![old.project(),old.repository(),old.revision().as_str()])?;
     tx.commit()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repository_inventory::{Inventory,FileKind};
+    use crate::repository_knowledge::{Revision,SourceRef};
+    use crate::repository_source_index::SourceIndex;
+    use crate::repository_summaries::Summaries;
+    #[test]
+    fn transition_and_resumable_cleanup() {
+        let mut db=Connection::open_in_memory().unwrap();
+        let old=Snapshot::new(1,"repo",Revision::parse(&"a".repeat(40)).unwrap()).unwrap();
+        let new=Snapshot::new(1,"repo",Revision::parse(&"b".repeat(40)).unwrap()).unwrap();
+        let blob=Revision::parse(&"c".repeat(40)).unwrap();
+        let a=SourceRef::new(old.clone(),"lib.rs",blob.clone()).unwrap();
+        let b=SourceRef::new(new.clone(),"lib.rs",blob).unwrap();
+        let body="fn example() {}";
+        Inventory::fixture(&mut db).unwrap().publish(&old,&[(a.clone(),body.len() as i64,FileKind::Regular)]).unwrap();
+        assert!(transition(&mut db,&old,&new).is_err());
+        assert!(reclaim(&mut db,&old,1).is_err());
+        Inventory::fixture(&mut db).unwrap().publish(&new,&[(b.clone(),body.len() as i64,FileKind::Regular)]).unwrap();
+        {
+            let mut index=SourceIndex::fixture(&mut db).unwrap();
+            index.ingest(&a,body).unwrap();
+            assert!(index.reuse_unchanged(&old,&b).unwrap());
+        }
+        Summaries::fixture(&mut db).unwrap().put(&old,"architecture","generated",&[a]).unwrap();
+        transition(&mut db,&old,&new).unwrap();
+        assert!(Inventory::fixture(&mut db).unwrap().page(&old,"",10).unwrap().is_empty());
+        assert_eq!(reclaim(&mut db,&old,1).unwrap(),1);
+        let mut total=1;
+        for _ in 0..10 {
+            let n=reclaim(&mut db,&old,1).unwrap();
+            total+=n;
+            if n==0 { break; }
+        }
+        assert_eq!(total,5);
+        assert_eq!(reclaim(&mut db,&old,1).unwrap(),0);
+        assert!(reclaim(&mut db,&new,1).is_err());
+        assert_eq!(Inventory::fixture(&mut db).unwrap().page(&new,"",10).unwrap().len(),1);
+    }
+}
