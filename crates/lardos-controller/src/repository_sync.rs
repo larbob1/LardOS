@@ -28,6 +28,23 @@ pub enum Revision {
 }
 
 impl Revision {
+    /// Canonical full object ID for registration and index adapters.
+    /// Syntax conversion only, not proof of object existence.
+    pub fn to_hex(&self) -> Result<String, SyncError> {
+        if !valid_revision(self) { return Err(SyncError::InvalidRevision); }
+        let bytes: &[u8] = match self {
+            Self::Sha1(bytes) => bytes,
+            Self::Sha256(bytes) => bytes,
+        };
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for &byte in bytes {
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 15) as usize] as char);
+        }
+        Ok(out)
+    }
+
     pub fn parse(hex: &str) -> Result<Self, SyncError> {
         fn decode<const N: usize>(hex: &str) -> Result<[u8; N], SyncError> {
             let mut bytes = [0; N];
@@ -551,5 +568,32 @@ mod lifecycle_tests {
         assert_eq!(f.approve_update(&update, 2), Err(SyncError::DirtyWorktree));
         f.seed_local(old, false, None).unwrap();
         assert_eq!(f.approve_update(&update, 2), Err(SyncError::ReconciliationRequired));
+    }
+}
+
+impl Scope {
+    /// Convert the fixture project identifier to the shared SQLite ID domain.
+    pub fn project_id(&self) -> Result<i64, SyncError> {
+        if self.project == 0 { return Err(SyncError::InvalidIdentity); }
+        i64::try_from(self.project).map_err(|_| SyncError::InvalidIdentity)
+    }
+}
+
+#[cfg(test)]
+mod adapter_tests {
+    use super::*;
+    #[test]
+    fn canonical_revision_roundtrip() {
+        for input in ["ab".repeat(20), "cd".repeat(32)] {
+            assert_eq!(Revision::parse(&input).unwrap().to_hex().unwrap(), input);
+        }
+        assert!(Revision::Sha1([0; 20]).to_hex().is_err());
+    }
+    #[test]
+    fn project_id_conversion_rejects_invalid_range() {
+        let scope = Scope { project: 1, repository: 2, lease_generation: 3 };
+        assert_eq!(scope.project_id(), Ok(1));
+        assert!((Scope { project: 0, ..scope }).project_id().is_err());
+        assert!((Scope { project: u64::MAX, ..scope }).project_id().is_err());
     }
 }
