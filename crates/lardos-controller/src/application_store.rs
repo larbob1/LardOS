@@ -22,6 +22,8 @@ pub enum StoreError {
     InvalidSchema,
     NotAvailable,
     StaleAssignment,
+    DuplicateRepository,
+    DuplicateLocation,
 }
 
 impl From<std::io::Error> for StoreError {
@@ -248,12 +250,24 @@ impl ApplicationStore {
     ) -> Result<i64> {
         metadata.validate_syntax().map_err(|_| StoreError::InvalidInput)?;
         if now < 0 { return Err(StoreError::InvalidInput); }
+        let remote = crate::local_projects::canonical_remote(&metadata.remote_url)
+            .map_err(|_| StoreError::InvalidInput)?;
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let duplicate_remote: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_projects WHERE remote_url=?)",
+            params![remote], |r| r.get(0),
+        )?;
+        if duplicate_remote { return Err(StoreError::DuplicateRepository); }
+        let duplicate_path: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_projects WHERE relative_path=?)",
+            params![metadata.relative_path], |r| r.get(0),
+        )?;
+        if duplicate_path { return Err(StoreError::DuplicateLocation); }
         tx.execute("INSERT INTO projects(name) VALUES (?)", params![metadata.name])?;
         let id = tx.last_insert_rowid();
         tx.execute(
             "INSERT INTO local_projects(project_id,remote_url,relative_path,branch,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
-            params![id, metadata.remote_url, metadata.relative_path, metadata.branch, metadata.revision, now, now],
+            params![id, remote, metadata.relative_path, metadata.branch, metadata.revision.to_ascii_lowercase(), now, now],
         )?;
         tx.commit()?;
         Ok(id)
