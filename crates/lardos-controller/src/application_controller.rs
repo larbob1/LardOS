@@ -585,7 +585,31 @@ impl ApplicationController {
         let now = self.clock.elapsed().as_secs();
         let fixture = self.sync_fixture.as_mut().filter(|f| f.scope() == request.scope)
             .ok_or(ControllerError::WrongProject)?;
-        Ok(fixture.update(request, now))
+        let record = match fixture.prepare_recovery(request, now) {
+            Ok(record) => record,
+            Err(_) => return Err(ControllerError::InvalidInput),
+        };
+        if let Err(error) = self.store.begin_sync_recovery(&record) {
+            return Err(self.fail_closed(error.into()));
+        }
+        let report = fixture.update(request, now);
+        let observed = match fixture.local() {
+            Ok(Some(value)) => value.clone(),
+            _ => return Err(self.fail_closed(ControllerError::InvalidInput)),
+        };
+        let (remote, persisted) = match self.store.load_sync_recovery() {
+            Ok(Some(value)) => value,
+            Ok(None) => return Err(self.fail_closed(ControllerError::InvalidInput)),
+            Err(error) => return Err(self.fail_closed(error.into())),
+        };
+        if persisted != record || record.classify(&observed, false).ok() != Some(crate::repository_sync::Status::Completed)
+            || report.status != crate::repository_sync::Status::Completed {
+            return Err(self.fail_closed(ControllerError::InvalidInput));
+        }
+        if let Err(error) = self.store.resolve_sync_recovery(&remote, &record, &observed, false) {
+            return Err(self.fail_closed(error.into()));
+        }
+        Ok(report)
     }
 
     pub fn fixture_local_revision(
