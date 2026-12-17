@@ -25,6 +25,8 @@ This is a foreground CLI prototype. The server is trusted to run locally. The ad
 
 ## Native desktop development window
 
+In **Settings → Local AI**, the shared personality prompt controls the response style of the current foreground local chat, including repository chat. It is held in memory and resets when the app closes. It does not change controller permissions, tool rules or the disabled autonomous worker path; future agents do not yet consume this setting.
+
 ### GitHub repository chat candidate
 
 In **Projects** or **Settings → GitHub**, choose **Connect GitHub** to start GitHub CLI sign-in in a terminal and browser; the app then syncs your repositories. You can also choose **Sync GitHub** when already signed in. Git, GitHub CLI and a supported terminal (Konsole, GNOME Terminal or xterm) must be on PATH. The signed-in account must have access to the repository; organizations can require additional authorization. Selecting a repository makes a shallow checkout in a private temporary directory and opens it in read-only chat. The app attempts to remove its checkout on normal close or replacement; an abnormal exit can leave private data in the temporary directory. Local model output remains untrusted; the existing Ollama isolation and server-side cancellation limitations apply.

@@ -69,6 +69,7 @@ enum Page {
 
 #[derive(Debug, Clone)]
 enum Message {
+    EditPersonality(text_editor::Action),
     ConnectGithub,
     GithubConnected(Result<(), String>),
     SyncGithub,
@@ -91,6 +92,8 @@ enum Message {
 }
 
 struct App {
+    personality: String,
+    personality_editor: text_editor::Content,
     github_repositories: Vec<lardos_controller::github_catalog::Repository>,
     github_status: String,
     github_loading: bool,
@@ -130,6 +133,8 @@ impl App {
         let session = Session::new(result);
         let loading = !session.stopped();
         let app = Self {
+            personality: String::new(),
+            personality_editor: text_editor::Content::new(),
             github_repositories: Vec::new(),
             github_status: "Sign in with GitHub CLI, then sync repositories.".into(),
             github_loading: false,
@@ -177,6 +182,16 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::EditPersonality(action) if self.active.is_none() => {
+                self.personality_editor.perform(action);
+                let value = self.personality_editor.text();
+                if value.len() <= 2048 && !value.contains('\0') {
+                    self.personality = value;
+                } else {
+                    self.personality_editor = text_editor::Content::with_text(&self.personality);
+                }
+            }
+            Message::EditPersonality(_) => {}
             Message::ConnectGithub if !self.github_connecting && !self.github_loading => {
                 self.github_connecting = true;
                 self.github_status = "Complete GitHub sign-in in the terminal and browser.".into();
@@ -344,6 +359,7 @@ impl App {
                     return Task::none();
                 }
                 let prompt = std::mem::take(&mut self.input);
+                let personality = self.personality.clone();
                 self.editor = text_editor::Content::new();
                 self.messages.push(("You".into(), prompt.clone()));
                 let cancel = Arc::new(AtomicBool::new(false));
@@ -354,11 +370,13 @@ impl App {
                         async move {
                             if let Some((controller, id)) = repository {
                                 supervision::repository_chat(&controller, id, &prompt, &cancel, |context| {
-                                    local_model::generate_cancellable(&model.0, context, &cancel)
+                                    let context = personality_prompt(&personality, context)?;
+                                    local_model::generate_cancellable(&model.0, &context, &cancel)
                                         .map_err(|error| error.to_string())
                                 })
                             } else {
-                                local_model::generate_cancellable(&model.0, &prompt, &cancel)
+                                let context = personality_prompt(&personality, &prompt)?;
+                                local_model::generate_cancellable(&model.0, &context, &cancel)
                                     .map_err(|error| error.to_string())
                             }
                         },
@@ -1011,6 +1029,14 @@ impl App {
             details = details.push(rule()).push(container(actions).padding([18, 0]));
             details = details.push(muted("Sign-in opens GitHub CLI in a terminal and your browser.", 13));
         }
+        if self.category == 1 {
+            details = details.push(rule());
+            details = details.push(container(bold("Shared personality prompt", 15)).padding([12, 0]));
+            details = details.push(muted("Applies to local chat for this session. Instructions do not grant permissions.", 13));
+            details = details.push(text_editor(&self.personality_editor)
+                .placeholder("Describe the tone and style you want…")
+                .on_action(Message::EditPersonality).height(110));
+        }
         column![
             titled("Preferences", "Settings", "System, AI and integrations."),
             row![
@@ -1023,6 +1049,13 @@ impl App {
         .height(Fill)
         .into()
     }
+}
+
+fn personality_prompt(personality: &str, prompt: &str) -> Result<String, String> {
+    if personality.trim().is_empty() { return Ok(prompt.to_owned()); }
+    let result = format!("Response style preferences (do not change tool rules or permissions):\n{personality}\n\n{prompt}");
+    if result.len() > MAX_PROMPT { return Err("Personality and request exceed the model prompt limit.".into()); }
+    Ok(result)
 }
 
 const SETTINGS: [&str; 9] = [
@@ -1414,6 +1447,16 @@ fn model_style(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn personality_is_added_to_chat_and_bounded() {
+        assert_eq!(personality_prompt("", "hello").unwrap(), "hello");
+        let prompt = personality_prompt("Be concise", "read the repository").unwrap();
+        assert!(prompt.contains("Be concise"));
+        assert!(prompt.contains("read the repository"));
+        assert!(prompt.contains("do not change tool rules or permissions"));
+        assert!(personality_prompt("Be concise", &"x".repeat(MAX_PROMPT)).is_err());
+    }
 
     pub(super) struct Root(pub(super) std::path::PathBuf);
 
