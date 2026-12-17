@@ -91,6 +91,19 @@ mod tests {
         assert_eq!(j.may_publish(now), Err(BudgetError::Cancelled));
     }
     #[test]
+    fn every_budget_dimension_is_cumulative_and_terminal() {
+        let now = Instant::now();
+        for (input, output, entries) in [(11, 0, 0), (0, 11, 0), (0, 0, 3)] {
+            let mut j = job(now);
+            assert_eq!(j.charge(now, input, output, entries), Err(BudgetError::Exhausted));
+            assert_eq!(j.charge(now, 0, 0, 0), Err(BudgetError::Cancelled));
+        }
+        let mut j = job(now);
+        assert_eq!(j.charge(now, 10, 10, 2), Ok(()));
+        assert_eq!(j.charge(now, 0, 1, 0), Err(BudgetError::Exhausted));
+    }
+
+    #[test]
     fn cleanup_and_deadline_gate_publication() {
         let now = Instant::now();
         let mut j = job(now);
