@@ -1,0 +1,23 @@
+# Agent 04: Active project and AI connection
+
+## Batch 1: inspection complete
+Pinned development baseline: 5a5c7ae094d54b8b94d9296aa7f11787adbe3788.
+Verified common merge base with feature/project-ui, feature/repo-security and feature/repo-acquisition. Registration and exploration branches were not present at inspection; their agreement remains pending.
+Canonical planning revision: b3adfbd7f1d299b759d25f5402f6604f1128d54c. Reviewed AGENTS.md, STATUS.md, Phase 1 specification, final planning specification, backlog and mandatory security acceptance criteria.
+
+## Existing path
+- Desktop main.rs: /repo selects a user-provided directory; foreground chat calls supervision::repository_chat and local_model::generate_cancellable. Projects tiles are static at baseline.
+- Desktop supervision.rs: Session tracks repository_chat fixture ID; selection, stage refresh and Stop govern its availability. Chat checks cancellation around generation and reads.
+- Controller supervised/ipc.rs: Supervisor exposes bounded private-channel requests, fixture repository binding/read and Stop. Dispatch rejects unknown/stale/unauthorized operations. Existing channel tests cover Stop revocation and malformed frames.
+- Controller application_controller.rs: active project and repository File handle are controller-owned; selection revokes previous handle; fixture read checks project and scope. Do not assume this is already wired to the supervised foreground path.
+- repository_reader.rs: bounded handle-relative read/list; rejects traversal and symlinks; caller must authorize and control lifetime.
+- core authorization.rs: synthetic ProjectLease and MockPolicy invalidate old generations; not authenticated production authorization.
+- supervised/state.rs and supervised/repository.rs: fixture workflow, not registered repository identity.
+- local_model.rs: client cancellation exists; server-side cancellation and isolation remain unverified.
+
+## Integration direction for batch 2 (proposed, not implemented)
+Reuse existing UI and foreground chat. Agent 2 supplies stable registered identity and controller-resolved handle metadata; Agent 3 sends selected identity, not arbitrary path. Controller owns active lease, revision and permitted tool scope; model receives descriptive context only. Agent 5 consumes scoped read requests; Agent 8 supplies independent authorization and resource enforcement. Bind requests and replies to activation generation, reject stale results including same-project reactivation, revoke on switch/Stop, and fail closed on missing authorization or storage. No production activation through fixture roles. Keep manual fixture path separate.
+
+## Evidence and limitations
+Source inspection only; no new compilation or runtime tests. STATUS records previous candidate validation, not evidence for this branch. No UI, dependency, storage or functional source changes in batch 1. No live providers, unattended execution, merges or host modifications.
+Next: batch 2, define candidate typed context interface and focused synthetic tests, coordinating shared contracts before integration.
