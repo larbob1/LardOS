@@ -7,6 +7,7 @@ mod application_store;
 mod task_proposal;
 
 use lardos_controller::repository_reader;
+pub use lardos_controller::local_projects;
 
 pub use fixture_disk::DisposableFixture;
 pub use application_controller::{ApplicationController, ControllerError, DraftReview, FixtureStatus, Result, ReviewStage};
