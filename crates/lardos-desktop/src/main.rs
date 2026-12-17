@@ -73,6 +73,8 @@ enum Page {
 enum Message {
     Navigate(Page),
     RegistrySnapshot { epoch: u64, revision: u64, complete: bool, records: Vec<(i64, String, String)> },
+    RegistryAssemblyStart { epoch: u64, revision: u64 },
+    RegistryChunk { epoch: u64, request: u64, revision: u64, offset: usize, records: Vec<(i64, String, String)>, last: bool },
     Job(Action),
     Proposal(text_editor::Action),
     ModelsLoaded(Result<Vec<Choice>, String>),
@@ -189,6 +191,17 @@ impl App {
                     if self.session.buffer().text().len() > MAX_PROMPT {
                         *self.session.buffer_mut() = text_editor::Content::with_text(&previous);
                     }
+                }
+            }
+            Message::RegistryAssemblyStart { epoch, revision } => {
+                if !self.session.stopped() && self.registered_projects.connection_epoch() == Some(epoch) {
+                    // Candidate only: the future transport must correlate the returned request ID.
+                    let _ = self.registered_projects.begin_registry_assembly(revision);
+                }
+            }
+            Message::RegistryChunk { epoch, request, revision, offset, records, last } => {
+                if !self.session.stopped() {
+                    self.registered_projects.registry_chunk(epoch, request, revision, offset, records, last);
                 }
             }
             Message::RegistrySnapshot { epoch, revision, complete, records } => {
