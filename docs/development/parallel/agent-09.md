@@ -34,3 +34,37 @@ CI uses a Python subprocess wrapper with close_fds=True for workspace tests; ret
 Agents 1/2: acquisition publication versus registration atomicity; stable identity and exact revision. Agents 2/6: shared migration numbering and sole writer. Agents 3/4: stable IDs, controller-confirmed selection, frozen tile layout; no path or label authority. Agents 4/5/6/7/8: shared lease/stop generation, revision-bound reads, sync invalidation, bounded cancellation. Shared module exports and controller edits need serialized integration. No agreed API yet. No changes to other agents' code.
 
 No tests executed, no production operations enabled, no protected refs or UI changed. Batch 2 next: shared acceptance matrix with positive/negative outcomes and fixture contracts; then implement integration fixtures in later batches. No tested promotion until exact candidate evidence and required independent approvals.
+
+## Batch 2 — proposed shared acceptance contract
+Reviewed peer handoffs 01, 03, 04, 06, 07, 08; all record baseline 5a5c7ae094d54b8b94d9296aa7f11787adbe3788. Agents 02 and 05 branches not visible in branch listing. Peer acceptance of signatures is pending; this is a semantic contract, not an imposed Rust API.
+
+### Common fixture and interfaces
+Use disposable controller-owned portable root, two generated repositories A and B, nested text files, binary and oversized files, hidden entries, synthetic outside-root sentinel, two revisions A1/A2 with changed/deleted/added files, and mock remote with no external network. Include SHA-1 and SHA-256 object-format cases; never assume equal digest lengths. No actual user data, credentials or production database. Use deterministic barriers/fault injection rather than sleeps for cancellation races.
+- Acquisition -> registry: canonical repository identity, controller-resolved storage handle, object format, verified commit, resolved branch, completed acquisition receipt. Partial staging is never registered.
+- Registry -> desktop/context: stable opaque project ID, bounded snapshot, display metadata and observed revision; unavailable is not empty. Selection by ID, never display name or arbitrary path. Controller confirms selection before navigation.
+- Context -> exploration/index: authenticated caller from trusted transport, operation/request ID, project ID, lease generation, stop generation, exact revision, typed bounded parameters, expiry and budget. Controller independently authorizes before effect and before publication. Same-project reactivation revokes old generation. Model cannot supply authority.
+- Exploration -> index: revision-bound inventory and content provenance, deterministic bounded pagination; cursor scoped to project/revision/operation. Mutable bytes never represented as committed content. Summaries untrusted and separate from source facts.
+- Sync -> registry/context/index: distinct fetch and exact-revision local update; old/new revision, operation receipt and invalidation. Fetch does not change HEAD/index/worktree/local branches. After update no old knowledge served as current; block reads while revision state uncertain. Persist intent, reconcile before retry. Dirty/divergent state blocks update.
+- Security crosscutting: controller sole authority/writer, verified root and storage headroom, no arbitrary commands or general model network, no unapproved dependencies, no spending. Stop revokes generations, cancels owned work, rejects late results, durable latch blocks restart. Unknown capability denies affected operation.
+
+### Acceptance matrix (planned, not run)
+| ID / batch | Positive expected result | Negative / failure expected result |
+| --- | --- | --- |
+| ACQ-01 / 3 | Authorized mock acquisition publishes verified repository in root | malformed identity, denied request, interrupted transfer, invalid object, insufficient space: no published registration |
+| REG-01 / 3 | Register once; restart restores same ID and revision | duplicate aliases, failed transaction, substituted path: no duplicate or phantom record |
+| UI-01 / 4 | Committed project appears in existing tile style, open uses stable ID | unavailable snapshot not empty; failed open does not navigate; frozen HTML blob unchanged and native layout reviewed |
+| CTX-01 / 4 | Open A; scoped model request returns A data | B access, stale lease, same-project reactivation, Stop: deny or quarantine; no cross-project result |
+| EXP-01 / 5 | Paginated nested inventory, text search, history/diff and historical read return known fixture facts | traversal, symlink, hardlink, oversized/binary handling, malformed cursor and revision mismatch: reject or bounded explicit unsupported result |
+| IDX-01 / 5 | Index A1, retrieve source-provenanced facts, reopen and retrieve same revision | interrupted index, cross-project query, untrusted summary, stale revision: no false current results |
+| SYN-01 / 6 | Mock fetch A2 leaves HEAD unchanged; separately approved update advances revision and invalidates A1 | dirty/divergent state, stale approval, unauthorized fetch/update, uncertain effect: no unsafe update/retry |
+| STOP-01 / 6 | Stop during each operation revokes lease, blocks publication and records terminal state | late response, duplicate request, old reset acknowledgement: rejected; no automatic restart |
+| REC-01 / 7 | Restart restores verified registry/index and reconciles staged intent | corrupt DB, root loss, interrupted publication: fail closed; no spillover or blind retry |
+| RES-01 / 7 | Bounded work under verified fixture budget; clean owned process termination | exhausted disk/time/output/process limits, unknown enforcement: deny/cancel; outside sentinel unchanged |
+| E2E-01 / 8 | Full A acquisition -> registry -> tile -> open -> exploration -> index -> restart -> approved sync -> A2 retrieval -> Stop | repeat with injected failure at every effect boundary; no stale/unauthorized effect, no protected ref or real network change |
+
+Every test records candidate SHA/tree, fixture identity, expected/actual result, exit code, skipped checks and cleanup. Failure of any mandatory assertion blocks acceptance; skipped or unimplemented paths are not passes. Keep fixture, compiled, executed and operational evidence distinct. Real network, production authentication, native ext4, target isolation and Ollama server cancellation require separately authorized target validation.
+
+### Integration order and conflicts
+Freeze all agent SHAs before integration; use disposable integration checkout, not dev/tested/main. Resolve shared core module exports and controller dispatch centrally. Agents 2/6 coordinate one migration sequence after existing 1–6; no independent DB writers. Agents 3/4 reconcile ProjectId/revision representations and selection response. Agents 1/7/8 reconcile controlled adapter ownership and object formats. Agents 4/5/6/7/8 reconcile revision/lease/stop semantics. Integrate security contracts first, then acquisition/registry, context/UI, exploration/index, sync, and Agent 9 fixtures; run focused tests after each dependency group, then full offline checks. Do not change peer files from Agent 9 branch.
+
+Batch 2 acceptance specification authored; peer signature agreement remains open. No new tests executed or runtime claims. Next batch 3: implement acquisition/registration fixture tests against available candidate interfaces; keep absent interfaces explicitly blocked.
