@@ -725,7 +725,9 @@ impl ApplicationController {
         Ok(result)
     }
 
-    /// Retire an exact completed fixture job; no authority survives completion.
+    /// Retire an exact fixture job. This is not proof of traversal completeness,
+    /// repository revision consistency, or authorization to publish an index.
+    /// No authority survives retirement.
     pub(crate) fn finish_fixture_inventory(&mut self, actor: MockRole, id: u64) -> Result<()> {
         Self::lead(actor)?;
         let (approval, budget) = self.inventory_active.as_ref().ok_or(ControllerError::InvalidInput)?;

@@ -95,3 +95,6 @@ Any confined listing error now cancels the inventory budget, preventing further 
 
 ## Inventory approval deadline
 Budget construction now uses the remaining original approval lifetime, capped at 30 seconds, rather than granting a fresh 30-second window on consumption. Added deadline regression; unexecuted. No live dispatch.
+
+## Inventory publication boundary
+Retirement is explicitly not completeness evidence or publication authority. B must establish independently verified repository revision, complete bounded traversal and current context at atomic index publication. No production publication interface is authorized. Documentation-only clarification; tests not executed.
