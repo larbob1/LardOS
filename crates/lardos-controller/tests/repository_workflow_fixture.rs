@@ -36,6 +36,7 @@ trait Adapter {
     fn snapshot(&self) -> Vec<(String, u64)>;
     fn restart(&mut self);
     fn staged(&self) -> bool;
+    fn published(&self) -> bool;
 }
 
 // Reference oracle exercises fixture assertions, not LardOS implementation.
@@ -85,6 +86,7 @@ impl Adapter for Oracle {
         }
     }
     fn staged(&self) -> bool { self.scratch.0.join("staged").exists() }
+    fn published(&self) -> bool { self.scratch.0.join("published").is_file() }
 }
 
 fn registration_contract(adapter: &mut impl Adapter) {
@@ -95,6 +97,7 @@ fn registration_contract(adapter: &mut impl Adapter) {
     };
     assert_eq!(adapter.snapshot(), vec![(identity.to_owned(), id)]);
     assert!(!adapter.staged());
+    assert!(adapter.published());
     adapter.restart();
     assert_eq!(adapter.snapshot(), vec![(identity.to_owned(), id)]);
     assert_eq!(adapter.acquire(identity, Fault::None), Outcome::Existing(id));
@@ -104,9 +107,11 @@ fn registration_contract(adapter: &mut impl Adapter) {
 fn failure_contract(adapter: &mut impl Adapter) {
     for fault in [Fault::Denied, Fault::Interrupted, Fault::InvalidRevision, Fault::NoSpace, Fault::Registration] {
         let before = adapter.snapshot();
+        let published_before = adapter.published();
         assert_eq!(adapter.acquire("fixture/other", fault), Outcome::Rejected, "{fault:?}");
         assert_eq!(adapter.snapshot(), before, "{fault:?}");
         assert!(!adapter.staged(), "{fault:?}");
+        assert_eq!(adapter.published(), published_before, "{fault:?}");
         adapter.restart();
         assert_eq!(adapter.snapshot(), before, "{fault:?}");
     }
@@ -121,4 +126,12 @@ fn reference_failure_contract() {
     let mut oracle = Oracle::new();
     registration_contract(&mut oracle);
     failure_contract(&mut oracle);
+}
+
+#[test]
+fn reference_failures_do_not_publish_empty_registry() {
+    let mut oracle = Oracle::new();
+    failure_contract(&mut oracle);
+    assert!(!oracle.published());
+    assert!(oracle.snapshot().is_empty());
 }
