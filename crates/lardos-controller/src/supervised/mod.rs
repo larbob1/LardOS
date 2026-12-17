@@ -337,6 +337,17 @@ impl Engine {
             .map_err(|_| LOCKED.to_owned())
     }
 
+    /// Read descriptive context only for an already bound candidate activation.
+    /// This endpoint cannot select, register or authorize a repository.
+    fn fixture_context_description(&self, id: u64) -> Result<String, String> {
+        let mut c = self.controller();
+        c.check_approval(id, Stage::Approved, state::APPROVAL_SECONDS)?;
+        let (_, project, _) = c.admission.ok_or(LOCKED)?;
+        c.app.fixture_project_context(MockRole::Lead, project)
+            .map(|context| context.model_description())
+            .map_err(|_| "Project context unavailable".to_owned())
+    }
+
     fn read_fixture_repository(&self, id: u64, request: &str) -> Result<String, String> {
         let mut c = self.controller();
         c.check_approval(id, Stage::Approved, state::APPROVAL_SECONDS)?;
