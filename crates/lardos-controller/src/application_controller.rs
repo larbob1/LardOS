@@ -689,6 +689,30 @@ impl ApplicationController {
         Ok(())
     }
 
+    /// Synchronous fixture listing only; no live dispatch or asynchronous worker.
+    pub(crate) fn list_fixture_inventory_directory(
+        &mut self, actor: MockRole, id: u64, path: &str,
+    ) -> Result<String> {
+        Self::lead(actor)?;
+        let (approval, _) = self.inventory_active.as_ref().ok_or(ControllerError::InvalidInput)?;
+        if approval.id != id { return Err(ControllerError::InvalidInput); }
+        let (project, lease, epoch) = (approval.project, approval.lease, approval.epoch);
+        self.validate_inventory_binding(actor, project, &lease, epoch)?;
+        let root = self.fixture_repository_handle(actor, project)?;
+        let (_, budget) = self.inventory_active.as_mut().ok_or(ControllerError::InvalidInput)?;
+        let depth = if path == "." { 0 } else { path.split('/').count() };
+        budget.reserve_directory(Instant::now(), depth, path.len() as u64)
+            .map_err(|_| ControllerError::InvalidInput)?;
+        let proposal = crate::tool_proposal::ToolProposal::ListFiles { path: path.to_owned() };
+        let result = crate::repository_reader::read_structured_limited(&root, &proposal, 16384, 256, &|| {
+            budget.may_publish(Instant::now()).map_err(|_| std::io::Error::other("Inventory expired"))
+        }).map_err(StoreError::from)?;
+        budget.charge_results(Instant::now(), result.len() as u64, result.lines().count() as u64)
+            .map_err(|_| ControllerError::InvalidInput)?;
+        self.validate_inventory_binding(actor, project, &lease, epoch)?;
+        Ok(result)
+    }
+
     pub(crate) fn cancel_fixture_inventory(&mut self, actor: MockRole) -> Result<()> {
         Self::owner(actor)?;
         self.clear_fixture_inventory();
