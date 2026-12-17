@@ -36,11 +36,13 @@ const MAX_BINARY: usize = 16 * 1024 * 1024;
 // A poisoned lock or retained child prevents subsequent fixture launches.
 pub(super) const CLEANUP_UNCONFIRMED: &str = "Isolated launcher cleanup unconfirmed; ownership retained";
 
-/// Only query after the worker has returned; contention/poison fails closed.
+/// A running launcher is not itself evidence of failed cleanup.
+/// Actual cleanup failure or poisoned ownership remains latched.
 pub(super) fn cleanup_unconfirmed() -> bool {
-    OWNED_LAUNCHER.try_lock().map_or(true, |slot| slot.is_some())
+    CLEANUP_FAILED.load(Ordering::Acquire) || OWNED_LAUNCHER.is_poisoned()
 }
 
+static CLEANUP_FAILED: AtomicBool = AtomicBool::new(false);
 static OWNED_LAUNCHER: std::sync::Mutex<Option<Child>> = std::sync::Mutex::new(None);
 
 fn cancel_launcher(child: &mut Child, deadline: Instant) -> Check {
@@ -347,7 +349,10 @@ impl Stage {
         let result = self.exchange(child, input, cancel, end);
         if result.is_err() {
             let cleanup_end = Instant::now() + Duration::from_secs(2);
-            cancel_launcher(child, cleanup_end)?;
+            if let Err(reason) = cancel_launcher(child, cleanup_end) {
+                CLEANUP_FAILED.store(true, Ordering::Release);
+                return Err(reason);
+            }
         }
         // exchange success or explicit cleanup confirms direct child exit.
         *slot = None;
