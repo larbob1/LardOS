@@ -120,6 +120,10 @@ struct FixtureRepositoryRequest {
     proposal: crate::tool_proposal::ToolProposal,
 }
 
+impl Drop for ApplicationController {
+    fn drop(&mut self) { self.revoke_repository_context(); }
+}
+
 impl ApplicationController {
     pub fn new_fixture() -> Result<Self> {
         let store = ApplicationStore::new_fixture()?;
@@ -739,6 +743,7 @@ impl ApplicationController {
     pub fn read_fixture_model_request(
         &self, actor: MockRole, project: i64, proposal: &crate::repository_reader::ToolProposal,
     ) -> Result<String> {
+        if self.repository_context.is_some() { return Err(ControllerError::InvalidInput); }
         Self::lead(actor)?;
         self.read_scope(actor, project)?;
         let (_, root) = self.repository.as_ref()
@@ -1195,6 +1200,85 @@ mod remediation_tests {
         controller.restart_fixture(MockRole::Owner, false).unwrap();
         controller.select_project(MockRole::Owner, project).unwrap();
         assert!(controller.read_fixture_repository(MockRole::Lead, project, request).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fixture_context_binding_is_scoped_and_revoked() {
+        let (mut controller, project) = fixture();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "lardos-context-{}-{stamp}", std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let bind = |app: &mut ApplicationController, actor, id| {
+            app.bind_fixture_project_context(
+                actor, id, File::open(&dir).unwrap(), None, "a".repeat(40),
+            )
+        };
+        assert!(bind(&mut controller, MockRole::Lead, project).is_err());
+        let first = bind(&mut controller, MockRole::Owner, project).unwrap();
+        let first_cancel = controller.fixture_context_cancellation(MockRole::Lead, &first).unwrap();
+        assert_eq!(controller.fixture_project_context(MockRole::Lead, project).unwrap(), first);
+        let (issued, prompt) = controller.fixture_project_prompt(
+            MockRole::Lead, project, "Inspect README",
+        ).unwrap();
+        assert_eq!(issued, first);
+        assert!(prompt.contains("Inspect README"));
+        assert!(prompt.contains(&"a".repeat(40)));
+        assert!(!prompt.contains(dir.to_str().unwrap()));
+        assert!(controller.fixture_project_prompt(MockRole::Owner, project, "Inspect").is_err());
+        assert!(controller.fixture_project_prompt(MockRole::Lead, project, &"x".repeat(8193)).is_err());
+        assert!(bind(&mut controller, MockRole::Owner, project).is_err());
+        assert!(controller.authorize_fixture_repository(
+            MockRole::Owner, project, File::open(&dir).unwrap(),
+        ).is_err());
+        controller.select_project(MockRole::Owner, project).unwrap();
+        assert!(controller.fixture_project_context(MockRole::Lead, project).is_err());
+        let second = bind(&mut controller, MockRole::Owner, project).unwrap();
+        assert!(first_cancel.load(std::sync::atomic::Ordering::Acquire));
+        let second_cancel = controller.fixture_context_cancellation(MockRole::Lead, &second).unwrap();
+        assert!(!second_cancel.load(std::sync::atomic::Ordering::Acquire));
+        assert_ne!(first, second);
+        assert!(controller.finish_fixture_project_chat(
+            MockRole::Lead, &first, "late".into(),
+        ).is_err());
+        assert_eq!(controller.finish_fixture_project_chat(
+            MockRole::Lead, &second, "current".into(),
+        ).unwrap(), "current");
+        assert!(controller.finish_fixture_project_chat(
+            MockRole::Lead, &second, "x".repeat(65537),
+        ).is_err());
+        std::fs::write(dir.join("README.md"), "scoped").unwrap();
+        let request = r#"{"tool":"read_file","path":"README.md"}"#;
+        assert!(controller.read_fixture_context_request(MockRole::Lead, &first, request).is_err());
+        assert_eq!(controller.read_fixture_context_request(MockRole::Lead, &second, request).unwrap(), "scoped");
+        assert!(controller.read_fixture_context_request(MockRole::Owner, &second, request).is_err());
+        assert!(controller.read_fixture_repository(MockRole::Lead, project, request).is_err());
+        assert!(controller.read_fixture_context_request(MockRole::Lead, &second,
+            r#"{"tool":"run_checks","suite":"tests"}"#).is_err());
+        let other = controller.create_project(MockRole::Owner, "Other context", "").unwrap();
+        controller.select_project(MockRole::Owner, other).unwrap();
+        assert!(controller.finish_fixture_project_chat(
+            MockRole::Lead, &second, "late".into(),
+        ).is_err());
+        assert!(second_cancel.load(std::sync::atomic::Ordering::Acquire));
+        let third = bind(&mut controller, MockRole::Owner, other).unwrap();
+        let third_cancel = controller.fixture_context_cancellation(MockRole::Lead, &third).unwrap();
+        controller.stop(MockRole::Owner, false).unwrap();
+        assert!(third_cancel.load(std::sync::atomic::Ordering::Acquire));
+        assert!(controller.finish_fixture_project_chat(
+            MockRole::Lead, &third, "stopped".into(),
+        ).is_err());
+        assert!(controller.fixture_project_context(MockRole::Lead, project).is_err());
+        controller.restart_fixture(MockRole::Owner, false).unwrap();
+        controller.select_project(MockRole::Owner, other).unwrap();
+        let fourth = bind(&mut controller, MockRole::Owner, other).unwrap();
+        let fourth_cancel = controller.fixture_context_cancellation(MockRole::Lead, &fourth).unwrap();
+        assert!(controller.validate_fixture_context(MockRole::Lead, &third).is_err());
+        drop(controller);
+        assert!(fourth_cancel.load(std::sync::atomic::Ordering::Acquire));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
