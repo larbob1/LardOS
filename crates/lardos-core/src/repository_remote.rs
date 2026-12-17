@@ -119,6 +119,18 @@ mod tests {
         assert_eq!(check_remote_intent(&changed, &ctx), Err(RemoteDenial::MissingExactApproval));
         changed.owner = "example@other".into();
         assert_eq!(changed.validate(), Err(RemoteDenial::InvalidTarget));
+        // An exact approval cannot be reused after the request watermark advances.
+        ctx.last_request_id = intent.request_id;
+        assert_eq!(check_remote_intent(&intent, &ctx), Err(RemoteDenial::Stale));
+        ctx.last_request_id = 0;
+        ctx.stop_generation += 1;
+        assert_eq!(check_remote_intent(&intent, &ctx), Err(RemoteDenial::Stale));
+        ctx.stop_generation = intent.stop_generation;
+        for target in ["../fixture", "fixture.git", "fixture?x", "fixture#x", "fixture\\other"] {
+            let mut invalid = intent.clone();
+            invalid.repository = target.into();
+            assert_eq!(invalid.validate(), Err(RemoteDenial::InvalidTarget));
+        }
         ctx.no_additional_cost = Evidence::Unknown;
         assert_eq!(check_remote_intent(&intent, &ctx), Err(RemoteDenial::MissingEvidence));
         ctx.now = 10;
