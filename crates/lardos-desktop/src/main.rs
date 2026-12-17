@@ -166,6 +166,9 @@ impl App {
         match message {
             Message::Job(action) => {
                 let reset = matches!(action, Action::Reset(_));
+                if reset {
+                    self.registered_projects.disconnect();
+                }
                 if let Some(dispatch) = self.job_action(action) {
                     return Task::perform(async move { dispatch.run() }, |message| message);
                 }
@@ -311,6 +314,7 @@ impl App {
                 return iced::widget::operation::snap_to_end("chat-history");
             }
             Message::Stop => {
+                self.registered_projects.disconnect();
                 if let Some(cancel) = &self.active {
                     cancel.store(true, Ordering::Release);
                 }
