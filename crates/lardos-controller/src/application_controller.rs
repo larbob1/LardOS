@@ -341,8 +341,7 @@ impl ApplicationController {
         self.require_ready()?;
         let project = self.active_project().ok_or(ControllerError::Inactive)?;
         self.read_scope(actor, project)?;
-        let records = self.store.local_projects_after(project - 1)?;
-        Ok(records.into_iter().next().filter(|record| record.id == project))
+        Ok(self.store.local_project(project)?)
     }
 
     /// Owner-only fixture metadata; reading records does not activate a project.
