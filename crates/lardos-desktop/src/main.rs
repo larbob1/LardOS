@@ -910,63 +910,17 @@ impl App {
                 .height(42)
                 .padding([0, 16])
                 .style(secondary_style)
-                .on_press_maybe((!self.github_loading && !self.github_connecting).then_some(Message::SyncGithub)),
-            button(center_label("+ New project", 15))
-                .height(42)
-                .padding([0, 16])
-                .style(primary_style)
+                .on_press_maybe((!self.github_loading && !self.github_connecting).then_some(Message::SyncGithub))
         ]
         .spacing(12)
         .align_y(iced::Alignment::Start);
-        let tile = |title, scope, status, action| {
-            button(
-                column![
-                    icon_box(48.0),
-                    column![bold(title, 22), muted(scope, 15)].spacing(3),
-                    column![bar(8.0), muted(status, 12)].spacing(6),
-                    column![
-                        rule(),
-                        row![
-                            bold("Open project", 15),
-                            Space::new().width(Fill),
-                            bold("→", 15)
-                        ]
-                    ]
-                    .spacing(14)
-                ]
-                .spacing(12)
-                .height(Fill),
-            )
-            .style(tile_style)
-            .padding(24)
-            .width(254)
-            .height(254)
-            .on_press_maybe(action)
-        };
-        let projects = row![
-            tile(
-                "LardOS",
-                "Local chat",
-                "Self-development disabled",
-                self.session
-                    .chat_available()
-                    .then_some(Message::Job(Action::Chat))
-            ),
-            tile(
-                "Addition fixture",
-                "Disposable Git project",
-                "One supervised task",
-                self.active.is_none().then_some(Message::Job(Action::Open))
-            )
-        ]
-        .spacing(18);
         let mut github = column![muted(&self.github_status, 14)].spacing(8);
         for repo in &self.github_repositories {
             github = github.push(button(text(format!("{}{}", repo.full_name, if repo.private { " • private" } else { "" })).size(14))
                 .style(secondary_style)
                 .on_press_maybe((self.github_opening.is_none() && self.active.is_none() && self.session.chat_available()).then_some(Message::OpenGithub(repo.id))));
         }
-        column![heading, projects, scrollable(github).height(Fill)].spacing(24).height(Fill).into()
+        column![heading, scrollable(github).height(Fill)].spacing(24).height(Fill).into()
     }
 
     fn settings(&self) -> Element<'_, Message> {
