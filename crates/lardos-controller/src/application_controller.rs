@@ -433,6 +433,8 @@ impl ApplicationController {
         if !root.metadata().map_err(StoreError::from)?.is_dir() {
             return Err(ControllerError::InvalidInput);
         }
+        self.repository_sequence = self.repository_sequence.checked_add(1)
+            .ok_or(ControllerError::InconsistentState)?;
         self.repository_request = None;
         self.repository = Some((project, root));
         Ok(())
@@ -569,6 +571,14 @@ impl ApplicationController {
             .filter(|(selected, _)| *selected == project)
             .ok_or(ControllerError::WrongProject)?;
         root.try_clone().map_err(StoreError::from).map_err(ControllerError::from)
+    }
+
+    /// Snapshot the active lease and binding epoch alongside the authorized handle.
+    pub(crate) fn fixture_repository_snapshot(&self, actor: MockRole, project: i64)
+        -> Result<(File, ProjectLease, u64)> {
+        let root = self.fixture_repository_handle(actor, project)?;
+        let (_, lease) = self.active.ok_or(ControllerError::WrongProject)?;
+        Ok((root, lease, self.repository_sequence))
     }
 
     /// Dispatch an already parsed model request using the same fixture authority.
