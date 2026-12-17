@@ -5,6 +5,8 @@ use crate::repository_knowledge::Snapshot;
 /// Hide a retired snapshot immediately, before reclaiming its records.
 pub(crate) fn retire(db:&mut Connection,s:&Snapshot)->Result<()> {
     let tx=db.transaction()?;
+    tx.execute("INSERT OR IGNORE INTO repo_index_retired VALUES (?1,?2,?3)",
+        params![s.project(),s.repository(),s.revision().as_str()])?;
     tx.execute("DELETE FROM repo_index_ready WHERE project=?1 AND repository=?2 AND revision=?3",
         params![s.project(),s.repository(),s.revision().as_str()])?;
     tx.commit()
@@ -39,6 +41,8 @@ pub(crate) fn transition(db:&mut Connection,old:&Snapshot,new:&Snapshot)->Result
     let ready:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM repo_index_ready WHERE project=?1 AND repository=?2 AND revision=?3)",
         params![new.project(),new.repository(),new.revision().as_str()],|r|r.get(0))?;
     if !ready { return Err(rusqlite::Error::InvalidQuery); }
+    tx.execute("INSERT OR IGNORE INTO repo_index_retired VALUES (?1,?2,?3)",
+        params![old.project(),old.repository(),old.revision().as_str()])?;
     tx.execute("DELETE FROM repo_index_ready WHERE project=?1 AND repository=?2 AND revision=?3",
         params![old.project(),old.repository(),old.revision().as_str()])?;
     tx.commit()
@@ -82,6 +86,7 @@ mod tests {
         assert_eq!(total,5);
         assert_eq!(reclaim(&mut db,&old,1).unwrap(),0);
         assert!(reclaim(&mut db,&new,1).is_err());
+        assert!(Inventory::fixture(&mut db).unwrap().publish(&old,&[]).is_err());
         assert_eq!(Inventory::fixture(&mut db).unwrap().page(&new,"",10).unwrap().len(),1);
     }
 }
