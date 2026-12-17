@@ -240,6 +240,37 @@ impl ApplicationStore {
         Ok(())
     }
 
+    /// Candidate storage interface; requires integrated migrations 0007 and 0008.
+    /// The controller must independently authorize the operation before calling.
+    pub(crate) fn begin_sync_recovery(
+        &mut self, record: &crate::repository_sync::RecoveryRecord,
+    ) -> Result<()> {
+        use crate::repository_sync::Operation;
+        let request = record.request();
+        let project = i64::try_from(request.scope.project).map_err(|_| StoreError::InvalidInput)?;
+        let Operation::UpdateLocal { branch, expected, target } = &request.operation else {
+            return Err(StoreError::InvalidInput);
+        };
+        let expected = expected.to_hex().map_err(|_| StoreError::InvalidInput)?;
+        let target = target.to_hex().map_err(|_| StoreError::InvalidInput)?;
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let count = tx.execute(
+            "INSERT INTO sync_recovery(singleton,project_id,remote_url,repository_id,expires_at,request_id,lease_generation,branch,expected_revision,target_revision)
+             SELECT 1,project_id,remote_url,?,?,?,?,?,?,? FROM local_projects
+             WHERE project_id=? AND branch=? AND lower(revision)=?",
+            params![request.scope.repository.to_string(), request.expires_at.to_string(),
+                request.id.to_string(), request.scope.lease_generation.to_string(),
+                branch.as_str(), expected, target, project, branch.as_str(), expected],
+        )?;
+        if count != 1 { return Err(StoreError::NotAvailable); }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn has_unresolved_sync(&self) -> Result<bool> {
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM sync_recovery)", [], |r| r.get(0))?)
+    }
+
     pub fn create_project(&mut self, name: &str, description: &str) -> Result<i64> {
         if !valid_text(name, 120) || description.len() > 4000 || description.contains('\0') {
             return Err(StoreError::InvalidInput);
