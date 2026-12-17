@@ -16,7 +16,9 @@ fn repository_tile_reports_when_controller_needs_attention() {
     let _ = app.update(Message::Stop);
     app.page = Page::Projects;
     click(&mut app, "Open project");
-    assert!(app.github_status.contains("finish or reset"));
+    assert!(app.github_status.contains("Finish or reset"));
+    assert!(app.project_open_problem.is_some());
+    assert_eq!(app.page, Page::Workspace);
 }
 
 #[test]

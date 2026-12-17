@@ -107,6 +107,7 @@ struct App {
     github_opening: Option<Arc<AtomicBool>>,
     github_checkout: Option<Arc<lardos_controller::github_catalog::ChatCheckout>>,
     github_active_name: Option<String>,
+    project_open_problem: Option<String>,
     page: Page,
     models: Vec<Choice>,
     selected: Option<Choice>,
@@ -152,6 +153,7 @@ impl App {
             github_opening: None,
             github_checkout: None,
             github_active_name: None,
+            project_open_problem: None,
             page: Page::Dashboard,
             models: Vec::new(),
             selected: None,
@@ -264,15 +266,20 @@ impl App {
                 }
             }
             Message::OpenGithub(id) => {
+                let Some(repo) = self.github_repositories.iter().find(|repo| repo.id == id) else { return Task::none(); };
+                let name = repo.full_name.clone();
+                self.page = Page::Workspace;
                 if self.github_opening.is_some() || self.active.is_some() {
+                    self.messages.push(("LardOS".into(), "Finish or stop the current request before opening another project.".into()));
                     return Task::none();
                 }
                 if !self.session.chat_available() {
-                    self.github_status = "Open Workspace to finish or reset the current controller session, then select a repository.".into();
+                    self.github_status = "Finish or reset the current controller session, then select a repository.".into();
+                    self.project_open_problem = Some(self.github_status.clone());
                     return Task::none();
                 }
-                let Some(repo) = self.github_repositories.iter().find(|repo| repo.id == id) else { return Task::none(); };
-                let name = repo.full_name.clone();
+                self.project_open_problem = None;
+                self.job_action(Action::Chat);
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.github_opening = Some(cancel.clone());
                 self.github_status = format!("Opening {name}…");
@@ -754,7 +761,11 @@ impl App {
         .padding(if self.focus { [18, 24] } else { [16, 16] })
         .width(Fill);
         let conversation: Element<'_, Message> = if self.session.shown {
-            self.report()
+            if let Some(problem) = &self.project_open_problem {
+                column![container(muted(problem, 14)).padding([12, 16]), self.report()].height(Fill).into()
+            } else {
+                self.report()
+            }
         } else if self.messages.is_empty() {
             container(
                 column![icon_box(50.0), bold("Local conversation", 22)]
@@ -989,7 +1000,7 @@ impl App {
                     row![bold("Open project", 15), Space::new().width(Fill), bold("→", 15)]
                 ].spacing(12).height(Fill))
                     .style(tile_style).padding(24).width(254).height(254)
-                    .on_press_maybe((self.github_opening.is_none() && self.active.is_none()).then_some(Message::OpenGithub(repo.id)));
+                    .on_press(Message::OpenGithub(repo.id));
                 tiles = tiles.push(tile);
             }
             github = github.push(tiles);
