@@ -217,6 +217,72 @@ impl FixtureFetch {
     }
 
     pub(crate) fn fetched(&self) -> &[FixtureRef] { &self.fetched }
+
+    pub(crate) fn compare(&self, local: &[FixtureRef]) -> Result<Vec<BranchComparison>, SyncError> {
+        if self.last_id == 0 { return Err(SyncError::ReconciliationRequired); }
+        compare_fixture_refs(local, &self.fetched)
+    }
+}
+
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchRelation {
+    Unchanged,
+    RemoteOnly,
+    LocalOnly,
+    ChangedUnknownAncestry,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchComparison {
+    pub branch: Branch,
+    pub local: Option<Revision>,
+    pub remote: Option<Revision>,
+    pub relation: BranchRelation,
+}
+
+/// Compare complete synthetic snapshots, never infer ancestry from unequal IDs.
+pub fn compare_fixture_refs(local: &[FixtureRef], remote: &[FixtureRef])
+    -> Result<Vec<BranchComparison>, SyncError>
+{
+    let mut format = None;
+    for refs in [local, remote] {
+        if refs.len() > MAX_FIXTURE_REFS {
+            return Err(SyncError::ResourceLimit);
+        }
+        for (i, entry) in refs.iter().enumerate() {
+            let kind = std::mem::discriminant(&entry.revision);
+            if !valid_revision(&entry.revision)
+                || format.is_some_and(|previous| previous != kind)
+                || refs[..i].iter().any(|other| other.branch == entry.branch)
+            {
+                return Err(SyncError::InvalidRevision);
+            }
+            format = Some(kind);
+        }
+    }
+    let mut result = Vec::with_capacity(local.len() + remote.len());
+    for entry in local {
+        let other = remote.iter().find(|r| r.branch == entry.branch).map(|r| r.revision);
+        let relation = match other {
+            None => BranchRelation::LocalOnly,
+            Some(revision) if revision == entry.revision => BranchRelation::Unchanged,
+            Some(_) => BranchRelation::ChangedUnknownAncestry,
+        };
+        result.push(BranchComparison {
+            branch: entry.branch.clone(), local: Some(entry.revision), remote: other, relation,
+        });
+    }
+    for entry in remote {
+        if !local.iter().any(|r| r.branch == entry.branch) {
+            result.push(BranchComparison {
+                branch: entry.branch.clone(), local: None, remote: Some(entry.revision),
+                relation: BranchRelation::RemoteOnly,
+            });
+        }
+    }
+    result.sort_by(|a, b| a.branch.as_str().cmp(b.branch.as_str()));
+    Ok(result)
 }
 
 #[cfg(test)]
