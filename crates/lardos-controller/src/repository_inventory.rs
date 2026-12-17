@@ -25,21 +25,17 @@ impl<'a> Inventory<'a> {
         ) STRICT;")?;
         Ok(Self { db })
     }
-    /// Atomically replace a bounded fixture snapshot. Errors roll back all rows.
-    pub(crate) fn publish(&mut self, snapshot: &Snapshot, files: &[(SourceRef, i64, FileKind)]) -> Result<()> {
-        if files.len() > 10000 || files.iter().any(|(s,n,_)| s.snapshot() != snapshot || *n < 0) {
-            return Err(rusqlite::Error::InvalidQuery);
-        }
-        let key = params![snapshot.project(), snapshot.repository(), snapshot.revision().as_str()];
+    /// Begin a fixture-only replacement. Dropping the session rolls back.
+    pub(crate) fn stage(&mut self, snapshot: &Snapshot) -> Result<Staging<'_>> {
         let tx = self.db.transaction()?;
-        tx.execute("DELETE FROM repo_index_fixture WHERE project=?1 AND repository=?2 AND revision=?3", key)?;
-        for (source,size,kind) in files {
-            tx.execute("INSERT INTO repo_index_fixture VALUES (?1,?2,?3,?4,?5,?6,?7)",
-                params![snapshot.project(),snapshot.repository(),snapshot.revision().as_str(),source.path(),source.blob().as_str(),size,kind.as_str()])?;
-        }
-        tx.execute("INSERT OR IGNORE INTO repo_index_ready VALUES (?1,?2,?3)",
+        tx.execute("DELETE FROM repo_index_fixture WHERE project=?1 AND repository=?2 AND revision=?3",
             params![snapshot.project(),snapshot.repository(),snapshot.revision().as_str()])?;
-        tx.commit()
+        Ok(Staging { tx, snapshot: snapshot.clone(), count: 0, failed: false })
+    }
+    pub(crate) fn publish(&mut self, snapshot: &Snapshot, files: &[(SourceRef,i64,FileKind)]) -> Result<()> {
+        let mut stage = self.stage(snapshot)?;
+        for chunk in files.chunks(100) { stage.append(chunk)?; }
+        stage.finish()
     }
     pub(crate) fn page(&self, snapshot: &Snapshot, after: &str, limit: usize) -> Result<Vec<(String,String,i64,String)>> {
         if !(1..=100).contains(&limit) || after.len()>240 { return Err(rusqlite::Error::InvalidQuery); }
@@ -50,6 +46,37 @@ impl<'a> Inventory<'a> {
         let rows = stmt.query_map(params![snapshot.project(),snapshot.repository(),snapshot.revision().as_str(),after,limit as i64],
             |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
         rows.collect()
+    }
+}
+
+pub(crate) struct Staging<'a> {
+    tx: rusqlite::Transaction<'a>,
+    snapshot: Snapshot,
+    count: usize,
+    failed: bool,
+}
+impl Staging<'_> {
+    pub(crate) fn append(&mut self, files: &[(SourceRef,i64,FileKind)]) -> Result<()> {
+        if self.failed || files.len()>100 || self.count.saturating_add(files.len())>100_000 ||
+            files.iter().any(|(s,n,_)| s.snapshot()!=&self.snapshot || *n<0) {
+            self.failed=true;
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        for (source,size,kind) in files {
+            if let Err(e)=self.tx.execute("INSERT INTO repo_index_fixture VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                params![self.snapshot.project(),self.snapshot.repository(),self.snapshot.revision().as_str(),source.path(),source.blob().as_str(),size,kind.as_str()]) {
+                self.failed=true;
+                return Err(e);
+            }
+        }
+        self.count+=files.len();
+        Ok(())
+    }
+    pub(crate) fn finish(self) -> Result<()> {
+        if self.failed { return Err(rusqlite::Error::InvalidQuery); }
+        self.tx.execute("INSERT OR IGNORE INTO repo_index_ready VALUES (?1,?2,?3)",
+            params![self.snapshot.project(),self.snapshot.repository(),self.snapshot.revision().as_str()])?;
+        self.tx.commit()
     }
 }
 
@@ -76,6 +103,23 @@ mod tests {
         assert!(inv.publish(&s,&[file(&s,"c.rs"),file(&s,"c.rs")]).is_err());
         assert_eq!(inv.page(&s,"",100).unwrap().len(),2);
         assert!(inv.page(&s,"",0).is_err());
+    }
+    #[test]
+    fn dropped_stage_preserves_previous_inventory() {
+        let mut db=Connection::open_in_memory().unwrap();
+        let s=snap(1,"a");
+        let mut inv=Inventory::fixture(&mut db).unwrap();
+        inv.publish(&s,&[file(&s,"old.rs")]).unwrap();
+        {
+            let mut stage=inv.stage(&s).unwrap();
+            stage.append(&[file(&s,"new.rs")]).unwrap();
+        }
+        assert_eq!(inv.page(&s,"",100).unwrap()[0].0,"old.rs");
+        let mut stage=inv.stage(&s).unwrap();
+        stage.append(&[file(&s,"a.rs")]).unwrap();
+        stage.append(&[file(&s,"b.rs")]).unwrap();
+        stage.finish().unwrap();
+        assert_eq!(inv.page(&s,"",100).unwrap().len(),2);
     }
     #[test]
     fn isolation_and_reopen() {
