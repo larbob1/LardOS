@@ -342,16 +342,20 @@ impl Supervisor {
         self.request(&["bind-fixture-repository", &id.to_string(), path]).map(drop)
     }
     /// Obtain descriptive context without granting repository access.
-    pub fn fixture_context_description(&self, id: u64) -> Result<String, String> {
-        self.repository_text_request("fixture-context-description", id, "")
+    pub fn fixture_context_description(&self, id: u64) -> Result<(u64, String), String> {
+        let reply = self.repository_text_request("fixture-context-description", id, "")?;
+        let (session, description) = reply.split_once('\n').ok_or(BAD)?;
+        let session = session.parse::<u64>().map_err(|_| BAD)?;
+        if session == 0 { return Err(BAD.into()); }
+        Ok((session, description.to_owned()))
     }
 
-    pub fn read_fixture_context(&self, id: u64, request: &str) -> Result<String, String> {
-        self.repository_text_request("read-fixture-context", id, request)
+    pub fn read_fixture_context(&self, id: u64, session: u64, request: &str) -> Result<String, String> {
+        self.repository_text_request("read-fixture-context", id, &format!("{session}\n{request}"))
     }
 
-    pub fn finish_fixture_context(&self, id: u64) -> Result<(), String> {
-        self.repository_text_request("finish-fixture-context", id, "").map(drop)
+    pub fn finish_fixture_context(&self, id: u64, session: u64) -> Result<(), String> {
+        self.repository_text_request("finish-fixture-context", id, &session.to_string()).map(drop)
     }
 
     /// Read one request through the private fixture controller channel.
@@ -512,16 +516,19 @@ fn serve(mut stream: Channel, engine: Engine, parent: Option<i32>) -> io::Result
                     .map_err(|_| io::Error::other(LOCKED))?;
             }
             if let [action, id, request] = fields.as_slice() {
-                if matches!(action.as_str(), "read-fixture-repository" | "read-fixture-context")
-                    || (matches!(action.as_str(), "fixture-context-description" | "finish-fixture-context") && request.is_empty()) {
+                if matches!(action.as_str(), "read-fixture-repository" | "read-fixture-context" | "finish-fixture-context")
+                    || (action == "fixture-context-description" && request.is_empty()) {
                     let answer = id.parse::<u64>().map_err(|_| BAD.to_owned())
                         .and_then(|id| {
                             if action == "fixture-context-description" {
                                 engine.fixture_context_description(id)
                             } else if action == "read-fixture-context" {
-                                engine.read_fixture_context(id, request)
+                                let (session, proposal) = request.split_once('\n').ok_or(BAD)?;
+                                let session = session.parse::<u64>().map_err(|_| BAD)?;
+                                engine.read_fixture_context(id, session, proposal)
                             } else if action == "finish-fixture-context" {
-                                engine.finish_fixture_context(id)
+                                let session = request.parse::<u64>().map_err(|_| BAD)?;
+                                engine.finish_fixture_context(id, session)
                             } else {
                                 engine.read_fixture_repository(id, request)
                             }
@@ -655,8 +662,8 @@ mod tests {
         assert!(client.read_fixture_repository(1, request).is_err());
         client.bind_fixture_repository(1, &root).unwrap();
         assert!(client.fixture_context_description(1).is_err());
-        assert!(client.read_fixture_context(1, request).is_err());
-        assert!(client.finish_fixture_context(1).is_err());
+        assert!(client.read_fixture_context(1, 1, request).is_err());
+        assert!(client.finish_fixture_context(1, 1).is_err());
         assert_eq!(client.read_fixture_repository(1, request).unwrap(), "fixture content");
         let mut generated = 0;
         let terminal = crate::tool_proposal::repository_dialog(
