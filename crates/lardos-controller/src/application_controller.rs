@@ -610,9 +610,19 @@ impl ApplicationController {
         self.require_ready()?;
         self.require_sync_lease()?;
         let now = self.clock.elapsed().as_secs();
-        let fixture = self.sync_fixture.as_mut().filter(|f| f.scope() == request.scope)
+        let fixture = self.sync_fixture.as_ref().filter(|f| f.scope() == request.scope)
             .ok_or(ControllerError::WrongProject)?;
-        fixture.interrupt_update(request, now).map_err(|_| ControllerError::InvalidInput)
+        let record = fixture.prepare_recovery(request, now)
+            .map_err(|_| ControllerError::InvalidInput)?;
+        if let Err(error) = self.store.begin_sync_recovery(&record) {
+            return Err(self.fail_closed(error.into()));
+        }
+        let result = self.sync_fixture.as_mut().expect("fixture checked above")
+            .interrupt_update(request, now);
+        match result {
+            Ok(report) => Ok(report),
+            Err(_) => Err(self.fail_closed(ControllerError::InvalidInput)),
+        }
     }
 
     pub fn reconcile_fixture_update(
