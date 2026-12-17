@@ -69,3 +69,6 @@ Independent development: reclaim expired/terminal fixture inventory budget at ow
 
 ## Guarded fixture inventory listing
 Added synchronous controller listing method: exact active approval ID, lead and binding checks, directory/depth/input reservation, confined existing reader with 16 KiB/256 entry per-call limits and job deadline checkpoints, cumulative result charging and final binding validation. No live dispatch. Cumulative output limits currently checked after bounded per-call I/O; synchronous lock prevents independent Stop during call. No compilation/tests executed.
+
+## Inventory remaining ceilings and retirement
+Reader now receives remaining cumulative output and entry ceilings capped per call, denies zero before filesystem traversal. Added exact-ID lead completion with binding and deadline checks and retirement. Completion does not certify full inventory or publish an index; B must verify completeness and revision separately. Synchronous fixture only; no tests executed.

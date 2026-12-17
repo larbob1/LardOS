@@ -108,6 +108,12 @@ impl InventoryBudget {
         Ok(())
     }
 
+    /// Remaining output ceilings for the next bounded reader call.
+    pub fn output_limits(&self, now: Instant) -> Result<(u64, u64), BudgetError> {
+        self.job.check(now)?;
+        Ok((self.job.remaining.output_bytes.min(16384), self.job.remaining.entries.min(256)))
+    }
+
     pub fn charge_results(&mut self, now: Instant, bytes: u64, entries: u64)
         -> Result<(), BudgetError> {
         self.job.charge(now, 0, bytes, entries)

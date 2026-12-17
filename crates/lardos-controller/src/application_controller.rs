@@ -704,13 +704,30 @@ impl ApplicationController {
         budget.reserve_directory(Instant::now(), depth, path.len() as u64)
             .map_err(|_| ControllerError::InvalidInput)?;
         let proposal = crate::tool_proposal::ToolProposal::ListFiles { path: path.to_owned() };
-        let result = crate::repository_reader::read_structured_limited(&root, &proposal, 16384, 256, &|| {
+        let (bytes, entries) = budget.output_limits(Instant::now())
+            .map_err(|_| ControllerError::InvalidInput)?;
+        if bytes == 0 || entries == 0 {
+            budget.cancel();
+            return Err(ControllerError::InvalidInput);
+        }
+        let result = crate::repository_reader::read_structured_limited(&root, &proposal, bytes, entries, &|| {
             budget.may_publish(Instant::now()).map_err(|_| std::io::Error::other("Inventory expired"))
         }).map_err(StoreError::from)?;
         budget.charge_results(Instant::now(), result.len() as u64, result.lines().count() as u64)
             .map_err(|_| ControllerError::InvalidInput)?;
         self.validate_inventory_binding(actor, project, &lease, epoch)?;
         Ok(result)
+    }
+
+    /// Retire an exact completed fixture job; no authority survives completion.
+    pub(crate) fn finish_fixture_inventory(&mut self, actor: MockRole, id: u64) -> Result<()> {
+        Self::lead(actor)?;
+        let (approval, budget) = self.inventory_active.as_ref().ok_or(ControllerError::InvalidInput)?;
+        if approval.id != id { return Err(ControllerError::InvalidInput); }
+        self.validate_inventory_binding(actor, approval.project, &approval.lease, approval.epoch)?;
+        budget.may_publish(Instant::now()).map_err(|_| ControllerError::InvalidInput)?;
+        self.clear_fixture_inventory();
+        Ok(())
     }
 
     pub(crate) fn cancel_fixture_inventory(&mut self, actor: MockRole) -> Result<()> {
