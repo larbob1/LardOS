@@ -75,6 +75,51 @@ impl RepositoryJob {
     }
 }
 
+/// Candidate inventory accounting only. Construction is not authorization.
+/// Controller must bind this job to an independently approved project snapshot.
+pub struct InventoryBudget {
+    job: RepositoryJob,
+    directories_remaining: u16,
+}
+
+impl InventoryBudget {
+    pub fn new(now: Instant) -> Result<Self, BudgetError> {
+        Ok(Self {
+            job: RepositoryJob::new(RepositoryBudget {
+                wall_time: Duration::from_secs(30),
+                input_bytes: 1024 * 1024,
+                output_bytes: 1024 * 1024,
+                entries: 4096,
+            }, now)?,
+            directories_remaining: 256,
+        })
+    }
+
+    /// Reserve a directory operation before I/O, including failed attempts.
+    pub fn reserve_directory(&mut self, now: Instant, depth: usize, path_bytes: u64)
+        -> Result<(), BudgetError> {
+        self.job.check(now)?;
+        if depth > 16 || self.directories_remaining == 0 {
+            self.job.cancel();
+            return Err(BudgetError::Exhausted);
+        }
+        self.job.charge(now, path_bytes, 0, 0)?;
+        self.directories_remaining -= 1;
+        Ok(())
+    }
+
+    pub fn charge_results(&mut self, now: Instant, bytes: u64, entries: u64)
+        -> Result<(), BudgetError> {
+        self.job.charge(now, 0, bytes, entries)
+    }
+
+    pub fn cancel(&mut self) { self.job.cancel(); }
+
+    pub fn may_publish(&self, now: Instant) -> Result<(), BudgetError> {
+        self.job.may_publish(now)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,6 +127,28 @@ mod tests {
         RepositoryJob::new(RepositoryBudget { wall_time: Duration::from_secs(2),
             input_bytes: 10, output_bytes: 10, entries: 2 }, now).unwrap()
     }
+    #[test]
+    fn inventory_directory_exhaustion_is_terminal() {
+        let now = Instant::now();
+        let mut inventory = InventoryBudget::new(now).unwrap();
+        for _ in 0..256 {
+            assert_eq!(inventory.reserve_directory(now, 1, 10), Ok(()));
+        }
+        assert_eq!(inventory.reserve_directory(now, 1, 10), Err(BudgetError::Exhausted));
+        assert_eq!(inventory.may_publish(now), Err(BudgetError::Cancelled));
+    }
+
+    #[test]
+    fn inventory_depth_and_results_are_bounded() {
+        let now = Instant::now();
+        let mut inventory = InventoryBudget::new(now).unwrap();
+        assert_eq!(inventory.reserve_directory(now, 17, 1), Err(BudgetError::Exhausted));
+        let mut inventory = InventoryBudget::new(now).unwrap();
+        assert_eq!(inventory.charge_results(now, 10, 4096), Ok(()));
+        assert_eq!(inventory.charge_results(now, 1, 1), Err(BudgetError::Exhausted));
+        assert_eq!(inventory.may_publish(now), Err(BudgetError::Cancelled));
+    }
+
     #[test]
     fn cumulative_budget_failure_is_terminal() {
         let now = Instant::now();

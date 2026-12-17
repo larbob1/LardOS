@@ -40,3 +40,6 @@ Added 30-second elapsed-time checks to typed legacy and supervised reads at trav
 
 ## Traversal revocation checks
 Supervised read checkpoints now revalidate active job approval and captured lease/epoch in addition to cancellation and deadline. Final snapshot identity validation retained. Short controller lock and descriptor duplication at each checkpoint add overhead; blocked kernel calls remain cooperative only. No compilation/tests executed.
+
+## Inventory budget candidate
+Added separate InventoryBudget with 256 directory admissions, depth 16, 4096 returned entries, 1 MiB each input/output, 30 seconds, terminal exhaustion and cancellation. Two regression tests authored. No controller authorization or dispatch wiring yet; not a grant of authority. Limits provisional; no compilation/tests executed.
