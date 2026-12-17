@@ -65,3 +65,6 @@ All eight batches have candidate work or review artifacts; Batch 8 validation in
 
 ### Extended Batch 8 review
 Reviewed storage mount helper and inert remote intent source. Connected existing supervised job AtomicBool to cooperative repository read checkpoints, preserving pre/post controller authority checks. This closes a cancellation integration gap in the supervised fixture path only; synchronous ticketed API and blocked syscalls still lack independent interruption. No live inference enabled. Compilation and tests remain pending.
+
+### Binding epoch regression review
+Commits 5cbecd33e6d0d2c0f40592a0a0fc475694c3c23a and 1b4a5f936c0cf33ed2d866ae74e0225a4d9190db bind unlocked supervised read results to lease and monotonic epoch in addition to device/inode. Epoch shares request sequence, so unrelated admissions may conservatively invalidate a read. Added regression assertions for same-directory rebind, same-project reselection, handle revocation and stale ticket rejection. Tests authored only, not run. No production authorization or live execution enabled.
