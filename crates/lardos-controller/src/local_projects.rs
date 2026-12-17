@@ -45,7 +45,9 @@ pub fn canonical_remote(url: &str) -> Result<String, RegistrationError> {
     let invalid = RegistrationError::InvalidMetadata;
     let path = url.strip_prefix("https://github.com/").ok_or(invalid)?;
     let (owner, repo) = path.split_once('/').ok_or(invalid)?;
-    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    let repo = repo.to_ascii_lowercase();
+    let repo = repo.strip_suffix(".git").unwrap_or(&repo);
+    if repo.ends_with(".git") { return Err(invalid); }
     let valid = |s: &str| !s.is_empty() && s != "." && s != ".."
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
     if !valid(owner) || !valid(repo) || url.len() > 2048 {
@@ -86,7 +88,7 @@ mod tests {
     use super::*;
     #[test]
     fn canonical_identity_collapses_case_and_git_suffix() {
-        assert_eq!(canonical_remote("https://github.com/Owner/Repo.git").unwrap(),
+        assert_eq!(canonical_remote("https://github.com/Owner/Repo.GIT").unwrap(),
                    canonical_remote("https://github.com/owner/repo").unwrap());
     }
     #[test]
