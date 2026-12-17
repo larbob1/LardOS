@@ -128,6 +128,8 @@ pub(crate) struct RegisteredProjects {
     required_revision: u64,
     available: bool,
     status: RegistryStatus,
+    connection_epoch: u64,
+    epoch_exhausted: bool,
 }
 
 impl RegisteredProjects {
@@ -142,7 +144,42 @@ impl RegisteredProjects {
 
     pub(crate) fn status(&self) -> RegistryStatus { self.status }
 
+    /// Invalidate all presentation state on disconnect or controller replacement.
+    /// Epochs are local correlation tokens, not controller authorization.
+    pub(crate) fn disconnect(&mut self) {
+        self.latest = None;
+        self.required_revision = 0;
+        self.available = false;
+        self.status = RegistryStatus::NotConnected;
+        match self.connection_epoch.checked_add(1) {
+            Some(epoch) => self.connection_epoch = epoch,
+            None => self.epoch_exhausted = true,
+        }
+    }
+
+    pub(crate) fn connection_epoch(&self) -> Option<u64> {
+        (!self.epoch_exhausted).then_some(self.connection_epoch)
+    }
+
+    pub(crate) fn refresh_for_connection(&mut self, epoch: u64, snapshot: ProjectSnapshot) -> bool {
+        if self.connection_epoch() != Some(epoch) {
+            return false;
+        }
+        self.refresh(snapshot)
+    }
+
+    pub(crate) fn registration_for_connection(&mut self, epoch: u64, revision: u64) -> bool {
+        if self.connection_epoch() != Some(epoch) {
+            return false;
+        }
+        self.registration_committed(revision);
+        true
+    }
+
     pub(crate) fn refresh(&mut self, snapshot: ProjectSnapshot) -> bool {
+        if self.epoch_exhausted {
+            return false;
+        }
         if snapshot.revision < self.required_revision
             || self.latest.as_ref().is_some_and(|s| snapshot.revision < s.revision) {
             return false;
@@ -316,5 +353,28 @@ mod status_tests {
         assert_eq!(state.status(), RegistryStatus::RefreshPending);
         assert!(!state.refresh(ProjectSnapshot { revision: 2, projects: ProjectList::Unavailable }));
         assert_eq!(state.status(), RegistryStatus::Unavailable);
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[test]
+    fn reconnect_discards_old_records_and_late_events() {
+        let mut state = RegisteredProjects::default();
+        let old = state.connection_epoch().unwrap();
+        let mut snapshot = fixture_snapshot();
+        snapshot.revision = 9;
+        assert!(state.refresh_for_connection(old, snapshot.clone()));
+        state.disconnect();
+        assert!(state.visible().is_empty());
+        assert_eq!(state.status(), RegistryStatus::NotConnected);
+        let new = state.connection_epoch().unwrap();
+        assert_ne!(old, new);
+        assert!(!state.refresh_for_connection(old, snapshot));
+        assert!(!state.registration_for_connection(old, 99));
+        assert!(state.refresh_for_connection(new, fixture_snapshot()));
+        assert_eq!(state.visible().len(), 2);
     }
 }
