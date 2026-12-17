@@ -80,6 +80,9 @@ impl Staging<'_> {
     }
     pub(crate) fn finish(self) -> Result<()> {
         if self.failed { return Err(rusqlite::Error::InvalidQuery); }
+        let ready_count:i64=self.tx.query_row("SELECT count(*) FROM repo_index_ready WHERE NOT (project=?1 AND repository=?2 AND revision=?3)",
+            params![self.snapshot.project(),self.snapshot.repository(),self.snapshot.revision().as_str()],|r|r.get(0))?;
+        if ready_count>=2048 { return Err(rusqlite::Error::InvalidQuery); }
         self.tx.execute("INSERT OR IGNORE INTO repo_index_ready VALUES (?1,?2,?3)",
             params![self.snapshot.project(),self.snapshot.repository(),self.snapshot.revision().as_str()])?;
         self.tx.commit()
