@@ -10,6 +10,7 @@ const SCHEMA_2: &str = include_str!("../migrations/0002_scheduler.sql");
 const SCHEMA_3: &str = include_str!("../migrations/0003_scheduler_integrity.sql");
 const SCHEMA_4: &str = include_str!("../migrations/0004_fixture_controller.sql");
 const SCHEMA_5: &str = include_str!("../migrations/0005_fixture_review.sql");
+const SCHEMA_7: &str = include_str!("../migrations/0007_local_projects.sql");
 const SCHEMA_6: &str = include_str!("../migrations/0006_fixture_proposals.sql");
 const MAX_ROWS: i64 = 100;
 
@@ -185,6 +186,7 @@ impl ApplicationStore {
                 (3, SCHEMA_4),
                 (4, SCHEMA_5),
                 (5, SCHEMA_6),
+                (6, SCHEMA_7),
             ] {
                 let actual: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
                 if actual != version {
@@ -202,7 +204,7 @@ impl ApplicationStore {
         }
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         let foreign_keys: i64 = db.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
-        if version != 6 || foreign_keys != 1 {
+        if version != 7 || foreign_keys != 1 {
             return Err(StoreError::InvalidSchema);
         }
         let store = Self { db };
