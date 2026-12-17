@@ -88,6 +88,8 @@ mod tests {
         }
         let mut store=Summaries::fixture(&mut db).unwrap();
         store.put(&s,"architecture","generated description",&[source.clone()]).unwrap();
+        assert!(store.put(&s,"bad\0topic","description",&[source.clone()]).is_err());
+        assert!(store.put(&s,"architecture","bad\0body",&[source.clone()]).is_err());
         assert!(store.put(&s,"architecture","replacement",&[source.clone(),source.clone()]).is_err());
         let limits=Limits::new(32,4096).unwrap();
         assert_eq!(store.get(&s,"architecture",limits).unwrap(),KnowledgeRecord::GeneratedSummary {
