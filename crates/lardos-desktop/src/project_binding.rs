@@ -16,6 +16,7 @@ pub(crate) struct ProjectTile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProjectList {
     Unavailable,
+    Invalid,
     Ready(Vec<ProjectTile>),
 }
 
@@ -184,10 +185,14 @@ impl RegisteredProjects {
             || self.latest.as_ref().is_some_and(|s| snapshot.revision < s.revision) {
             return false;
         }
-        // Even unavailable or invalid newer responses advance the revision floor.
-        self.required_revision = self.required_revision.max(snapshot.revision);
         match &snapshot.projects {
+            ProjectList::Invalid => {
+                self.status = RegistryStatus::InvalidSnapshot;
+                self.available = false;
+                false
+            }
             ProjectList::Unavailable => {
+                self.required_revision = self.required_revision.max(snapshot.revision);
                 self.status = RegistryStatus::Unavailable;
                 self.available = false;
                 false
@@ -212,6 +217,7 @@ impl RegisteredProjects {
                     self.available = false;
                     return false;
                 }
+                self.required_revision = self.required_revision.max(snapshot.revision);
                 self.status = if tiles.is_empty() { RegistryStatus::Empty } else { RegistryStatus::Ready };
                 self.latest = Some(snapshot);
                 self.available = true;
@@ -495,19 +501,37 @@ pub(crate) fn registered_snapshot(
     records: Vec<(i64, String, String)>,
 ) -> ProjectSnapshot {
     let unavailable = || ProjectSnapshot { revision, projects: ProjectList::Unavailable };
-    if !complete || records.len() > 256 {
+    let invalid = || ProjectSnapshot { revision, projects: ProjectList::Invalid };
+    if records.len() > 256 || revision > i64::MAX as u64 {
+        return invalid();
+    }
+    if !complete {
         return unavailable();
     }
     let mut ids = std::collections::HashSet::new();
     let mut tiles = Vec::with_capacity(records.len());
     for (id, name, status) in records {
         if !ids.insert(id) {
-            return unavailable();
+            return invalid();
         }
         let Some(tile) = registered_tile(id, name, &status) else {
-            return unavailable();
+            return invalid();
         };
         tiles.push(tile);
     }
     ProjectSnapshot { revision, projects: ProjectList::Ready(tiles) }
+}
+
+#[cfg(test)]
+mod malformed_registry_tests {
+    use super::*;
+    #[test]
+    fn malformed_newer_response_does_not_poison_revision_floor() {
+        let mut state = RegisteredProjects::default();
+        assert!(state.refresh(registered_snapshot(1, true, vec![])));
+        assert!(!state.refresh(registered_snapshot(99, true, vec![(0, "bad".into(), "Registered".into())])));
+        assert_eq!(state.status(), RegistryStatus::InvalidSnapshot);
+        assert!(state.refresh(registered_snapshot(2, true, vec![(1, "valid".into(), "Registered".into())])));
+        assert_eq!(state.visible().len(), 1);
+    }
 }
