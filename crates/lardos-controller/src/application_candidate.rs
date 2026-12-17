@@ -5,6 +5,8 @@ mod application_controller;
 mod fixture_disk;
 mod application_store;
 mod task_proposal;
+pub mod repository_knowledge;
+mod repository_inventory;
 
 use lardos_controller::repository_reader;
 pub use lardos_controller::local_projects;
