@@ -133,6 +133,7 @@ fn list_files_checked(root: &File, path: &str, check: &impl Fn() -> io::Result<(
         }
     }
     let mut entries = Vec::new();
+    let mut output_bytes = 0usize;
     let mut scanned = 0usize;
     let directory = format!("/proc/self/fd/{}", current.as_raw_fd());
     for entry in std::fs::read_dir(directory)? {
@@ -165,6 +166,9 @@ fn list_files_checked(root: &File, path: &str, check: &impl Fn() -> io::Result<(
             if entries.len() >= 256 {
                 return Err(denied());
             }
+            let size = name.len() + usize::from(kind.is_dir()) + usize::from(!entries.is_empty());
+            output_bytes = output_bytes.checked_add(size).ok_or_else(denied)?;
+            if output_bytes > 16 * 1024 { return Err(denied()); }
             entries.push(if kind.is_dir() { format!("{name}/") } else { name });
         }
     }
