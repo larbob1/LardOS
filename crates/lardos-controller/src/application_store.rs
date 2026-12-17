@@ -837,6 +837,23 @@ mod local_project_registration_tests {
         assert_eq!(store.local_projects_after(id).unwrap().len(), 0);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn registration_survives_disposable_reopen() {
+        let fixture = crate::fixture_disk::DisposableFixture::new().unwrap();
+        let lease = fixture.acquire().unwrap();
+        let (path, fresh) = lease.prepare_database().unwrap();
+        assert!(fresh);
+        let mut store = ApplicationStore::open_disposable(&path, fresh).unwrap();
+        let id = store.register_fixture_repository(&metadata(), 1).unwrap();
+        let before = store.local_projects_after(0).unwrap();
+        drop(store);
+        lease.verify_database().unwrap();
+        let reopened = ApplicationStore::open_disposable(&path, false).unwrap();
+        assert_eq!(reopened.local_projects_after(0).unwrap(), before);
+        assert_eq!(before[0].id, id);
+    }
+
     #[test]
     fn invalid_metadata_leaves_no_project() {
         let mut store = ApplicationStore::new_fixture().unwrap();
