@@ -80,3 +80,6 @@ Commits 1469c2228e4c9db1279713e199f4d1db848d9f and a6b5567fc2422beed6c7b21caca43
 
 ### Incident recovery review
 Reviewed state transition guards: Incident cannot select, reset, start or accept; interrupted running/draining sessions already enter incident on reopen. Added synthetic regression covering active cancellation, late worker failure, reset/select denial and persistence across reopen. No new recovery override or runtime verification. Process-global cleanup ownership remains provisional; no descendant proof.
+
+### Final compatibility correction
+Distinguished normal launcher mutex contention from actual failed cleanup using a process-local atomic failure latch and mutex poison detection. Launch serialization and retained Child remain unchanged; no reset of the failure latch is provided. This avoids unrelated fixture completion/reset being classified as an incident merely because another launcher is running. Actual cleanup failure still conservatively affects all fixture engines. Compilation and runtime tests pending.
