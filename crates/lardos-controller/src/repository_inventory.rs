@@ -125,6 +125,30 @@ pub(crate) fn publish_scoped(
     stage.finish()
 }
 
+/// Candidate publication boundary. Traversal paths and source identities must
+/// originate from the same independently verified immutable revision.
+#[allow(dead_code)]
+pub(crate) fn publish_complete_scoped(
+    db: &mut Connection,
+    issued: &Snapshot,
+    active: &Snapshot,
+    paths: &[String],
+    files: &[(SourceRef, i64, FileKind)],
+    lease_current: impl Fn() -> bool,
+) -> Result<()> {
+    if paths.len() != files.len() || paths.len() > 4096 || !lease_current() {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let expected: std::collections::BTreeSet<&str> =
+        paths.iter().map(String::as_str).collect();
+    let actual: std::collections::BTreeSet<&str> =
+        files.iter().map(|(source, _, _)| source.path()).collect();
+    if expected.len() != paths.len() || actual.len() != files.len() || expected != actual {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    publish_scoped(db, issued, active, files, lease_current)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +158,17 @@ mod tests {
     }
     fn file(s: &Snapshot, path: &str) -> (SourceRef, i64, FileKind) {
         (SourceRef::new(s.clone(), path, Revision::parse(&"b".repeat(40)).unwrap()).unwrap(), 42, FileKind::Regular)
+    }
+    #[test]
+    fn complete_publication_rejects_missing_and_duplicate_paths() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let s = snap(1, "a");
+        let files = [file(&s, "a.rs"), file(&s, "b.rs")];
+        assert!(publish_complete_scoped(&mut db, &s, &s, &["a.rs".into()], &files, || true).is_err());
+        assert!(publish_complete_scoped(&mut db, &s, &s, &["a.rs".into(), "a.rs".into()], &files, || true).is_err());
+        assert!(publish_complete_scoped(&mut db, &s, &s, &["a.rs".into(), "b.rs".into()], &files, || false).is_err());
+        publish_complete_scoped(&mut db, &s, &s, &["b.rs".into(), "a.rs".into()], &files, || true).unwrap();
+        assert_eq!(Inventory::fixture(&mut db).unwrap().page(&s, "", 100).unwrap().len(), 2);
     }
     #[test]
     fn publication_rollback_and_pagination() {
