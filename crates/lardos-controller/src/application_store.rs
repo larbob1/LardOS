@@ -868,6 +868,18 @@ mod local_project_registration_tests {
     }
 
     #[test]
+    fn exact_local_project_lookup_does_not_return_neighbor() {
+        let mut store = ApplicationStore::new_fixture().unwrap();
+        let ordinary = store.create_project("Ordinary", "").unwrap();
+        let id = store.register_fixture_repository(&metadata(), 1).unwrap();
+        assert!(store.local_project(ordinary).unwrap().is_none());
+        assert_eq!(store.local_project(id).unwrap().unwrap().id, id);
+        assert!(store.local_project(id + 1).unwrap().is_none());
+        assert!(store.local_project(0).is_err());
+        assert_eq!(store.local_projects_after(0).unwrap().len(), 1);
+    }
+
+    #[test]
     fn invalid_metadata_leaves_no_project() {
         let mut store = ApplicationStore::new_fixture().unwrap();
         let mut m = metadata();
