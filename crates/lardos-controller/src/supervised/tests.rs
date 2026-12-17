@@ -610,3 +610,26 @@ fn stop_does_not_wait_for_repository_io_and_late_result_is_rejected() {
     stop_thread.join().unwrap();
     assert!(stopped.unwrap().is_ok());
 }
+
+#[test]
+fn incident_survives_reopen_and_denies_reset_and_late_completion() {
+    let root = Temp::new();
+    let s = root.open();
+    let id = ready(&s, Mode::Rehearsal);
+    let job = s.begin(id).unwrap();
+    {
+        let mut c = s.controller();
+        c.incident();
+    }
+    assert!(job.cancel.load(Ordering::Acquire));
+    assert_eq!(s.snapshot().stage, Stage::Incident);
+    assert!(s.finish(&job, Err(STALE)).is_err());
+    assert!(s.reset(id).is_err());
+    assert!(s.select().is_err());
+    drop(s);
+    let reopened = root.open();
+    assert_eq!(reopened.snapshot().stage, Stage::Incident);
+    assert!(reopened.reset(id).is_err());
+    assert!(reopened.select().is_err());
+    assert!(reopened.start(id).is_err());
+}
