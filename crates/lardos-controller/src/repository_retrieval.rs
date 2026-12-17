@@ -68,6 +68,29 @@ pub(crate) fn retrieve(db:&mut Connection,s:&Snapshot,q:Query<'_>,limits:Limits,
     Ok(Response{snapshot:s.clone(),hits,possibly_truncated})
 }
 
+
+/// Candidate controller adapter: bind every retrieval to the issued snapshot
+/// and recheck the caller's lease predicate before returning any data.
+/// The predicate must be supplied by the controller, not by model input.
+#[allow(dead_code)]
+pub(crate) fn retrieve_scoped(
+    db: &mut Connection,
+    issued: &Snapshot,
+    active: &Snapshot,
+    query: Query<'_>,
+    limits: Limits,
+    lease_current: impl Fn() -> bool,
+) -> Result<Response> {
+    if issued != active || !lease_current() {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let response = retrieve(db, active, query, limits, || !lease_current())?;
+    if &response.snapshot != issued || !lease_current() {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    Ok(response)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
