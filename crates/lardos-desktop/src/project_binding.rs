@@ -447,3 +447,41 @@ mod identity_contract_tests {
         }
     }
 }
+
+ /// Presentation projection of the fields supplied by Agent 2's LocalProject.
+ /// The integration adapter must extract these from authorized controller replies.
+pub(crate) fn registered_tile(id: i64, name: String, status: &str) -> Option<ProjectTile> {
+    if id <= 0 || name.is_empty() || name.len() > 120 || name.chars().any(char::is_control) {
+        return None;
+    }
+    let status = match status {
+        "Unknown" => "Unknown",
+        "Registered" => "Registered",
+        "UpToDate" => "Up to date",
+        "Behind" => "Behind",
+        "Diverged" => "Diverged",
+        "Unavailable" => "Unavailable",
+        _ => return None,
+    };
+    Some(ProjectTile {
+        id: ProjectId::from_registered(id),
+        name,
+        scope: "Local repository".into(),
+        status: status.into(),
+        progress_percent: None,
+    })
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+    #[test]
+    fn registered_projection_preserves_identity_and_status() {
+        let tile = registered_tile(42, "LardOS".into(), "UpToDate").unwrap();
+        assert_eq!(tile.id.registered_id(), Some(42));
+        assert_eq!(tile.status, "Up to date");
+        assert_eq!(tile.progress_percent, None);
+        assert!(registered_tile(0, "LardOS".into(), "Registered").is_none());
+        assert!(registered_tile(42, "LardOS".into(), "unexpected").is_none());
+    }
+}
