@@ -1,5 +1,5 @@
 //! Fixture-only retrieval. Not an authorization boundary.
-use rusqlite::{Connection, Result};
+use rusqlite::{Connection, Result, params};
 use crate::repository_knowledge::{Snapshot, Limits, KnowledgeRecord};
 use crate::repository_inventory::Inventory;
 use crate::repository_source_index::SourceIndex;
@@ -25,6 +25,10 @@ pub(crate) struct Response {
 pub(crate) fn retrieve(db:&mut Connection,s:&Snapshot,q:Query<'_>,limits:Limits,
     cancelled:impl Fn()->bool)->Result<Response> {
     if cancelled() { return Err(rusqlite::Error::InvalidQuery); }
+    Inventory::fixture(db)?;
+    let ready:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM repo_index_ready WHERE project=?1 AND repository=?2 AND revision=?3)",
+        params![s.project(),s.repository(),s.revision().as_str()],|r|r.get(0))?;
+    if !ready { return Err(rusqlite::Error::InvalidQuery); }
     let mut inventory_more=None;
     let candidates:Vec<Hit>=match q {
         Query::Inventory{after}=>{
