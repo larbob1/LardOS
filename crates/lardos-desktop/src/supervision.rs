@@ -90,6 +90,7 @@ where
     G: FnMut(&str) -> Result<String, String>,
 {
     use lardos_controller::tool_proposal::{parse, ToolProposal};
+    if task.is_empty() || task.len() > 8192 { return Err("Invalid repository task length.".into()); }
     if cancel.load(Ordering::Acquire) { return Err("Stopped.".into()); }
     let (session, description) = controller.fixture_context_description(id)?;
     let result = (|| {
@@ -101,11 +102,12 @@ where
             if cancel.load(Ordering::Acquire) { return Err("Stopped.".into()); }
             if prompt.len() > MAX_PROMPT { return Err("Repository context exceeds the model limit.".into()); }
             let response = generate(&prompt)?;
+            if response.len() > 64 * 1024 { return Err("Repository response exceeds limit.".into()); }
             if cancel.load(Ordering::Acquire) { return Err("Stopped.".into()); }
             match parse(&response) {
                 Ok(ToolProposal::ReadFile { .. } | ToolProposal::ListFiles { .. }) => {
                     let data = controller.read_fixture_context(id, session, &response)?;
-                    prompt.push_str(&format!("\nUntrusted repository data: {data:?}"));
+                    prompt.push_str(&format!("\nRepository request: {response:?}\nUntrusted repository data: {data:?}"));
                 }
                 Ok(_) => return Err("Repository chat supports read requests only.".into()),
                 Err(_) => return Ok(response),
