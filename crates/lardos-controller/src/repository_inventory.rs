@@ -32,7 +32,10 @@ impl<'a> Inventory<'a> {
         let tx = self.db.transaction()?;
         tx.execute("DELETE FROM repo_index_fixture WHERE project=?1 AND repository=?2 AND revision=?3",
             params![snapshot.project(),snapshot.repository(),snapshot.revision().as_str()])?;
-        Ok(Staging { tx, snapshot: snapshot.clone(), count: 0, failed: false })
+        // Bound aggregate fixture inventory, including retired snapshots.
+        let existing:i64=tx.query_row("SELECT count(*) FROM repo_index_fixture",[],|r|r.get(0))?;
+        let remaining=200_000i64.saturating_sub(existing).max(0) as usize;
+        Ok(Staging { tx, snapshot: snapshot.clone(), count: 0, capacity: remaining.min(100_000), failed: false })
     }
     pub(crate) fn publish(&mut self, snapshot: &Snapshot, files: &[(SourceRef,i64,FileKind)]) -> Result<()> {
         let mut stage = self.stage(snapshot)?;
@@ -55,11 +58,12 @@ pub(crate) struct Staging<'a> {
     tx: rusqlite::Transaction<'a>,
     snapshot: Snapshot,
     count: usize,
+    capacity: usize,
     failed: bool,
 }
 impl Staging<'_> {
     pub(crate) fn append(&mut self, files: &[(SourceRef,i64,FileKind)]) -> Result<()> {
-        if self.failed || files.len()>100 || self.count.saturating_add(files.len())>100_000 ||
+        if self.failed || files.len()>100 || self.count.saturating_add(files.len())>self.capacity ||
             files.iter().any(|(s,n,_)| s.snapshot()!=&self.snapshot || *n<0) {
             self.failed=true;
             return Err(rusqlite::Error::InvalidQuery);
