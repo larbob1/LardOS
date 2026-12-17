@@ -136,7 +136,20 @@ fn list_files_checked(root: &File, path: &str, check: &impl Fn() -> io::Result<(
             || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b)) {
             continue;
         }
-        let kind = entry.file_type()?;
+        // Inspect the entry through the selected directory, not its pathname.
+        // O_PATH avoids opening devices or FIFOs for I/O during enumeration.
+        let child = match openat(&current, name.as_str(),
+            OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC, Mode::empty()) {
+            Ok(fd) => File::from(fd),
+            Err(_) => continue,
+        };
+        let info = child.metadata()?;
+        if info.uid() != root_info.uid() || info.dev() != root_info.dev()
+            || !same_mount(root, &child)? {
+            continue;
+        }
+        let kind = info.file_type();
+        if kind.is_file() && info.nlink() != 1 { continue; }
         if kind.is_file() || kind.is_dir() {
             if entries.len() >= 256 {
                 return Err(denied());
@@ -213,6 +226,7 @@ mod tests {
         // A hard-linked file is rejected until the extra link is removed.
         assert!(read_file(&root, "src/main.rs").is_err());
         assert!(read_file(&root, "hardlink").is_err());
+        assert!(!list_files(&root, ".").unwrap().lines().any(|name| name == "hardlink"));
         fs::remove_file(dir.join("hardlink")).unwrap();
         assert_eq!(read_file(&root, "src/main.rs").unwrap(), "fn main() {}");
         assert_eq!(
