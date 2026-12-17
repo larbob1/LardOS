@@ -19,6 +19,10 @@ impl<'a> Inventory<'a> {
             kind TEXT NOT NULL CHECK(kind IN ('regular','executable')),
             PRIMARY KEY(project, repository, revision, path)
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS repo_index_retired (
+            project INTEGER NOT NULL, repository TEXT NOT NULL, revision TEXT NOT NULL,
+            PRIMARY KEY(project, repository, revision)
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS repo_index_ready (
             project INTEGER NOT NULL, repository TEXT NOT NULL, revision TEXT NOT NULL,
             PRIMARY KEY(project, repository, revision)
@@ -30,6 +34,9 @@ impl<'a> Inventory<'a> {
     /// Begin a fixture-only replacement. Dropping the session rolls back.
     pub(crate) fn stage(&mut self, snapshot: &Snapshot) -> Result<Staging<'_>> {
         let tx = self.db.transaction()?;
+        let retired: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM repo_index_retired WHERE project=?1 AND repository=?2 AND revision=?3)",
+            params![snapshot.project(),snapshot.repository(),snapshot.revision().as_str()], |r| r.get(0))?;
+        if retired { return Err(rusqlite::Error::InvalidQuery); }
         tx.execute("DELETE FROM repo_index_fixture WHERE project=?1 AND repository=?2 AND revision=?3",
             params![snapshot.project(),snapshot.repository(),snapshot.revision().as_str()])?;
         // Bound aggregate fixture inventory, including retired snapshots.
