@@ -92,3 +92,6 @@ A f4124146491ec3e61cd660d8b18dea30ce19dad3 includes migration 0009 and checked r
 
 ## Terminal inventory reader failure
 Any confined listing error now cancels the inventory budget, preventing further reads or successful completion under the same approval. Updated lifecycle regression to distinguish successful completion from failed traversal and require a fresh owner approval after terminal failure. Synchronous fixture only; no compilation/tests executed.
+
+## Inventory approval deadline
+Budget construction now uses the remaining original approval lifetime, capped at 30 seconds, rather than granting a fresh 30-second window on consumption. Added deadline regression; unexecuted. No live dispatch.

@@ -682,7 +682,7 @@ impl ApplicationController {
             return Err(ControllerError::InvalidInput);
         }
         self.validate_inventory_binding(actor, approval.project, &approval.lease, approval.epoch)?;
-        let budget = lardos_core::repository_budget::InventoryBudget::new(Instant::now())
+        let budget = lardos_core::repository_budget::InventoryBudget::until(Instant::now(), approval.expires)
             .map_err(|_| ControllerError::InvalidInput)?;
         let approval = self.inventory_pending.take().ok_or(ControllerError::InvalidInput)?;
         self.inventory_active = Some((approval, budget));

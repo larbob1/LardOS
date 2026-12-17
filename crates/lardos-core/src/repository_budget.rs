@@ -84,9 +84,17 @@ pub struct InventoryBudget {
 
 impl InventoryBudget {
     pub fn new(now: Instant) -> Result<Self, BudgetError> {
+        let expires = now.checked_add(Duration::from_secs(30)).ok_or(BudgetError::Invalid)?;
+        Self::until(now, expires)
+    }
+
+    /// Never extend the controller's original approval deadline.
+    pub fn until(now: Instant, expires: Instant) -> Result<Self, BudgetError> {
+        let wall_time = expires.checked_duration_since(now).ok_or(BudgetError::Expired)?
+            .min(Duration::from_secs(30));
         Ok(Self {
             job: RepositoryJob::new(RepositoryBudget {
-                wall_time: Duration::from_secs(30),
+                wall_time,
                 input_bytes: 1024 * 1024,
                 output_bytes: 1024 * 1024,
                 entries: 4096,
@@ -132,6 +140,14 @@ mod tests {
     fn job(now: Instant) -> RepositoryJob {
         RepositoryJob::new(RepositoryBudget { wall_time: Duration::from_secs(2),
             input_bytes: 10, output_bytes: 10, entries: 2 }, now).unwrap()
+    }
+    #[test]
+    fn inventory_cannot_extend_original_approval() {
+        let now = Instant::now();
+        let expires = now + Duration::from_secs(1);
+        let inventory = InventoryBudget::until(now, expires).unwrap();
+        assert_eq!(inventory.may_publish(expires), Err(BudgetError::Expired));
+        assert!(InventoryBudget::until(expires, now).is_err());
     }
     #[test]
     fn inventory_directory_exhaustion_is_terminal() {
