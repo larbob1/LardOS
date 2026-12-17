@@ -211,6 +211,16 @@ mod refresh_tests {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SelectionStatus {
+    Confirmed(ProjectId),
+    SnapshotUnavailable,
+    UnknownProject,
+    Rejected,
+    ControllerUnavailable,
+    MismatchedConfirmation,
+}
+
 impl RegisteredProjects {
     /// Synchronous presentation adapter. Only an independently authorized
     /// controller implementation may be supplied in the desktop integration.
@@ -220,13 +230,28 @@ impl RegisteredProjects {
         binding: &mut impl ProjectBinding,
         id: &ProjectId,
     ) -> Option<ProjectId> {
-        if !self.available {
-            return None;
-        }
-        let request = self.latest.as_ref()?.request_open(id)?;
-        match binding.open(request) {
-            OpenOutcome::Confirmed(confirmed) if &confirmed == id => Some(confirmed),
+        match self.selection_status(binding, id) {
+            SelectionStatus::Confirmed(id) => Some(id),
             _ => None,
+        }
+    }
+
+    pub(crate) fn selection_status(
+        &self,
+        binding: &mut impl ProjectBinding,
+        id: &ProjectId,
+    ) -> SelectionStatus {
+        if !self.available {
+            return SelectionStatus::SnapshotUnavailable;
+        }
+        let Some(request) = self.latest.as_ref().and_then(|s| s.request_open(id)) else {
+            return SelectionStatus::UnknownProject;
+        };
+        match binding.open(request) {
+            OpenOutcome::Confirmed(confirmed) if &confirmed == id => SelectionStatus::Confirmed(confirmed),
+            OpenOutcome::Confirmed(_) => SelectionStatus::MismatchedConfirmation,
+            OpenOutcome::Rejected => SelectionStatus::Rejected,
+            OpenOutcome::Unavailable => SelectionStatus::ControllerUnavailable,
         }
     }
 }
