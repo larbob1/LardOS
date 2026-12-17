@@ -316,7 +316,11 @@ impl ApplicationController {
     ) -> Result<i64> {
         Self::owner(actor)?;
         self.require_ready()?;
-        Ok(self.store.register_fixture_repository(metadata, now)?)
+        match self.store.register_fixture_repository(metadata, now) {
+            Ok(id) => Ok(id),
+            Err(error @ (StoreError::InvalidInput | StoreError::DuplicateRepository | StoreError::DuplicateLocation)) => Err(error.into()),
+            Err(error) => Err(self.fail_closed(error.into())),
+        }
     }
 
     pub fn create_project(&mut self, actor: MockRole, name: &str, description: &str) -> Result<i64> {
