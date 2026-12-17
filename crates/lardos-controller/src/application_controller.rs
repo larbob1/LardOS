@@ -627,6 +627,18 @@ impl ApplicationController {
         Ok((bytes, entries))
     }
 
+    /// Validate an existing inventory binding. This does not admit a job,
+    /// grant approval, or renew any resource allowance.
+    pub(crate) fn validate_inventory_binding(
+        &self, actor: MockRole, project: i64, lease: &ProjectLease, epoch: u64,
+    ) -> Result<()> {
+        let (_, current_lease, current_epoch) = self.fixture_repository_snapshot(actor, project)?;
+        if &current_lease != lease || current_epoch != epoch {
+            return Err(ControllerError::InvalidInput);
+        }
+        Ok(())
+    }
+
     /// Snapshot the active lease and binding epoch alongside the authorized handle.
     pub(crate) fn fixture_repository_snapshot(&self, actor: MockRole, project: i64)
         -> Result<(File, ProjectLease, u64)> {
@@ -1051,6 +1063,24 @@ mod remediation_tests {
         let stopped = controller.admit_fixture_repository_request(MockRole::Lead, project, raw).unwrap();
         controller.stop(MockRole::Owner, false).unwrap();
         assert!(controller.execute_fixture_repository_request(MockRole::Lead, project, stopped).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn inventory_binding_revoked_by_rebind_and_stop() {
+        let (mut controller, project) = fixture();
+        let root = std::env::temp_dir().join(format!("lardos-inventory-binding-{}-{:?}",
+            std::process::id(), std::thread::current().id()));
+        std::fs::create_dir(&root).unwrap();
+        controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
+        let (_, lease, epoch) = controller.fixture_repository_snapshot(MockRole::Lead, project).unwrap();
+        assert!(controller.validate_inventory_binding(MockRole::Lead, project, &lease, epoch).is_ok());
+        assert!(controller.validate_inventory_binding(MockRole::Worker, project, &lease, epoch).is_err());
+        controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
+        assert!(controller.validate_inventory_binding(MockRole::Lead, project, &lease, epoch).is_err());
+        let (_, lease, epoch) = controller.fixture_repository_snapshot(MockRole::Lead, project).unwrap();
+        controller.stop(MockRole::Owner, false).unwrap();
+        assert!(controller.validate_inventory_binding(MockRole::Lead, project, &lease, epoch).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 

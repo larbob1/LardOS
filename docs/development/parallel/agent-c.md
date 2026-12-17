@@ -43,3 +43,6 @@ Supervised read checkpoints now revalidate active job approval and captured leas
 
 ## Inventory budget candidate
 Added separate InventoryBudget with 256 directory admissions, depth 16, 4096 returned entries, 1 MiB each input/output, 30 seconds, terminal exhaustion and cancellation. Two regression tests authored. No controller authorization or dispatch wiring yet; not a grant of authority. Limits provisional; no compilation/tests executed.
+
+## Inventory binding validation candidate
+Added controller-side validation of existing project lease and binding epoch using fixture snapshot authority. Regression covers worker denial, rebind and Stop revocation. This is a validation helper only, not independent job approval or executable inventory dispatch. No compilation/tests executed.
