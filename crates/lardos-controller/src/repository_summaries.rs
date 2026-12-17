@@ -71,3 +71,32 @@ impl<'a> Summaries<'a> {
         Ok(record)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repository_inventory::{Inventory,FileKind};
+    #[test]
+    fn summary_provenance_and_rollback() {
+        let mut db=Connection::open_in_memory().unwrap();
+        let s=Snapshot::new(1,"repo",Revision::parse(&"a".repeat(40)).unwrap()).unwrap();
+        let other=Snapshot::new(2,"repo",s.revision().clone()).unwrap();
+        let source=SourceRef::new(s.clone(),"lib.rs",Revision::parse(&"b".repeat(40)).unwrap()).unwrap();
+        {
+            let mut inv=Inventory::fixture(&mut db).unwrap();
+            inv.publish(&s,&[(source.clone(),42,FileKind::Regular)]).unwrap();
+        }
+        let mut store=Summaries::fixture(&mut db).unwrap();
+        store.put(&s,"architecture","generated description",&[source.clone()]).unwrap();
+        assert!(store.put(&s,"architecture","replacement",&[source.clone(),source.clone()]).is_err());
+        let limits=Limits::new(32,4096).unwrap();
+        assert_eq!(store.get(&s,"architecture",limits).unwrap(),KnowledgeRecord::GeneratedSummary {
+            snapshot:s.clone(),sources:vec![source],text:"generated description".into()
+        });
+        assert!(store.get(&other,"architecture",limits).is_err());
+        assert!(store.get(&s,"architecture",Limits::new(1,1).unwrap()).is_err());
+        drop(store);
+        Inventory::fixture(&mut db).unwrap().publish(&s,&[]).unwrap();
+        assert!(Summaries::fixture(&mut db).unwrap().get(&s,"architecture",limits).is_err());
+    }
+}
