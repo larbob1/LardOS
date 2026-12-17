@@ -7,6 +7,28 @@ use iced::advanced::{
     Layout, Shell,
 };
 
+#[test]
+fn repository_tile_reports_when_controller_needs_attention() {
+    let (_root, mut app) = fixture_app();
+    app.github_repositories.push(lardos_controller::github_catalog::Repository {
+        id: 1, full_name: "owner/example".into(), private: false,
+    });
+    let _ = app.update(Message::Stop);
+    app.page = Page::Projects;
+    click(&mut app, "Open project");
+    assert!(app.github_status.contains("finish or reset"));
+}
+
+#[test]
+fn repository_tile_dispatches_selected_repository() {
+    let (_root, mut app) = fixture_app();
+    app.github_repositories.push(lardos_controller::github_catalog::Repository {
+        id: 42, full_name: "owner/example".into(), private: true,
+    });
+    app.page = Page::Projects;
+    assert!(matches!(pointer(&app, "Open project"), Message::OpenGithub(42)));
+}
+
 #[derive(Default)]
 struct Labels(Vec<(String, iced::Rectangle)>);
 

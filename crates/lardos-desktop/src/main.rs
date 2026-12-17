@@ -229,7 +229,11 @@ impl App {
                 }
             }
             Message::OpenGithub(id) => {
-                if self.github_opening.is_some() || self.active.is_some() || !self.session.chat_available() {
+                if self.github_opening.is_some() || self.active.is_some() {
+                    return Task::none();
+                }
+                if !self.session.chat_available() {
+                    self.github_status = "Open Workspace to finish or reset the current controller session, then select a repository.".into();
                     return Task::none();
                 }
                 let Some(repo) = self.github_repositories.iter().find(|repo| repo.id == id) else { return Task::none(); };
@@ -923,11 +927,22 @@ impl App {
         ]
         .spacing(12)
         .align_y(iced::Alignment::Start);
-        let mut github = column![muted(&self.github_status, 14)].spacing(8);
-        for repo in &self.github_repositories {
-            github = github.push(button(text(format!("{}{}", repo.full_name, if repo.private { " • private" } else { "" })).size(14))
-                .style(secondary_style)
-                .on_press_maybe((self.github_opening.is_none() && self.active.is_none() && self.session.chat_available()).then_some(Message::OpenGithub(repo.id))));
+        let mut github = column![muted(&self.github_status, 14)].spacing(18);
+        for group in self.github_repositories.chunks(3) {
+            let mut tiles = row![].spacing(18);
+            for repo in group {
+                let tile = button(column![
+                    icon_box(48.0),
+                    column![bold(&repo.full_name, 20), muted(if repo.private { "Private repository" } else { "Public repository" }, 14)].spacing(4),
+                    Space::new().height(Fill),
+                    rule(),
+                    row![bold("Open project", 15), Space::new().width(Fill), bold("→", 15)]
+                ].spacing(12).height(Fill))
+                    .style(tile_style).padding(24).width(254).height(220)
+                    .on_press_maybe((self.github_opening.is_none() && self.active.is_none()).then_some(Message::OpenGithub(repo.id)));
+                tiles = tiles.push(tile);
+            }
+            github = github.push(tiles);
         }
         column![heading, scrollable(github).height(Fill)].spacing(24).height(Fill).into()
     }
@@ -983,12 +998,12 @@ impl App {
         if self.category == 2 {
             let actions = row![
                 button(center_label("Connect GitHub", 14))
-                    .style(primary_style).padding([10, 14])
+                    .style(primary_style).padding([0, 14]).width(160).height(42)
                     .on_press_maybe((!self.github_connecting && !self.github_loading).then_some(Message::ConnectGithub)),
                 button(center_label("Sync GitHub", 14))
-                    .style(secondary_style).padding([10, 14])
+                    .style(secondary_style).padding([0, 14]).width(140).height(42)
                     .on_press_maybe((!self.github_connecting && !self.github_loading).then_some(Message::SyncGithub)),
-            ].spacing(12);
+            ].spacing(12).width(Length::Shrink).height(42);
             details = details.push(rule()).push(container(actions).padding([18, 0]));
             details = details.push(muted("Sign-in opens GitHub CLI in a terminal and your browser.", 13));
         }
@@ -996,9 +1011,10 @@ impl App {
             details = details.push(rule());
             details = details.push(container(bold("Shared personality prompt", 15)).padding([12, 0]));
             details = details.push(muted("Applies to local chat for this session. Instructions do not grant permissions.", 13));
-            details = details.push(text_editor(&self.personality_editor)
+            let editor = text_editor(&self.personality_editor)
                 .placeholder("Describe the tone and style you want…")
-                .on_action(Message::EditPersonality).height(110));
+                .on_action(Message::EditPersonality).style(editor_style).padding(12).height(110);
+            details = details.push(container(editor).style(compose_style).padding(2));
         }
         column![
             titled("Preferences", "Settings", "System, AI and integrations."),
