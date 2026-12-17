@@ -1139,6 +1139,41 @@ mod remediation_tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn resolved_fixture_selection_switches_roots_and_fails_closed() {
+        let (mut controller, first) = fixture();
+        let second = controller.create_project(MockRole::Owner, "Second", "").unwrap();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("lardos-selection-{}-{stamp}", std::process::id()));
+        let a = root.join("a");
+        let b = root.join("b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("README.md"), "first").unwrap();
+        std::fs::write(b.join("README.md"), "second").unwrap();
+        let select = |app: &mut ApplicationController, actor, id, path: &std::path::Path, revision: String| {
+            app.select_fixture_project_context(actor, id, File::open(path).unwrap(), None, revision)
+        };
+        let old = select(&mut controller, MockRole::Owner, first, &a, "a".repeat(40)).unwrap();
+        let request = r#"{"tool":"read_file","path":"README.md"}"#;
+        assert_eq!(controller.read_fixture_context_request(MockRole::Lead, &old, request).unwrap(), "first");
+        assert!(select(&mut controller, MockRole::Lead, second, &b, "b".repeat(40)).is_err());
+        assert_eq!(controller.active_project(), Some(first));
+        let current = select(&mut controller, MockRole::Owner, second, &b, "b".repeat(40)).unwrap();
+        assert!(controller.read_fixture_context_request(MockRole::Lead, &old, request).is_err());
+        assert_eq!(controller.read_fixture_context_request(MockRole::Lead, &current, request).unwrap(), "second");
+        assert!(controller.read_fixture_context_request(MockRole::Lead, &current,
+            r#"{"tool":"read_file","path":"../a/README.md"}"#).is_err());
+        assert!(controller.read_fixture_context_request(MockRole::Lead, &current,
+            r#"{"tool":"list_files","path":"."}"#).unwrap().contains("README.md"));
+        assert!(select(&mut controller, MockRole::Owner, first, &a, "HEAD".into()).is_err());
+        assert!(controller.validate_fixture_context(MockRole::Lead, &current).is_err());
+        assert!(controller.active_project().is_none());
+        drop(controller);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn proposal() -> TaskProposal {
         TaskProposal {
             title: "Synthetic task".into(),
