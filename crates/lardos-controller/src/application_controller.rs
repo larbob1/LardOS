@@ -235,6 +235,10 @@ impl ApplicationController {
         if !self.core.mock_ready() {
             return Err(ControllerError::Inactive);
         }
+        // Durable uncertainty blocks ready-state work even after reopening a fixture.
+        if self.store.has_unresolved_sync()? {
+            return Err(ControllerError::Busy);
+        }
         Ok(())
     }
 
