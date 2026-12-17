@@ -83,7 +83,7 @@ struct Controller {
     app: ApplicationController,
     // Session-only admission. The journal owns execution and review.
     admission: Option<(u64, i64, i64)>,
-    foreground_context: Option<(u64, u64, lardos_core::project_context::ProjectContext)>,
+    foreground_context: Option<(u64, u64, lardos_core::project_context::ProjectContext, u8)>,
     foreground_sequence: u64,
     preflight: Option<(i64, i64)>,
     journal: Journal,
@@ -358,7 +358,7 @@ impl Engine {
         let description = context.model_description();
         let session = c.foreground_sequence.checked_add(1).ok_or(LOCKED)?;
         c.foreground_sequence = session;
-        c.foreground_context = Some((id, session, context));
+        c.foreground_context = Some((id, session, context, 0));
         Ok(format!("{session}\n{description}"))
     }
 
@@ -366,11 +366,17 @@ impl Engine {
     fn read_fixture_context(&self, id: u64, session: u64, request: &str) -> Result<String, String> {
         let mut c = self.controller();
         c.check_approval(id, Stage::Approved, state::APPROVAL_SECONDS)?;
-        let (issued_id, issued_session, issued) = c.foreground_context.as_ref().ok_or(LOCKED)?;
+        let (issued_id, issued_session, issued, reads) = c.foreground_context.as_ref().ok_or(LOCKED)?;
         if *issued_id != id || *issued_session != session {
             return Err(STALE.into());
         }
-        c.app.read_fixture_context_request(MockRole::Lead, issued, request)
+        if *reads >= 8 {
+            return Err("Foreground repository request limit reached".into());
+        }
+        let issued = issued.clone();
+        // Charge every attempt, including denied requests.
+        c.foreground_context.as_mut().ok_or(LOCKED)?.3 += 1;
+        c.app.read_fixture_context_request(MockRole::Lead, &issued, request)
             .map_err(|_| "Scoped repository request denied".to_owned())
     }
 
@@ -378,7 +384,7 @@ impl Engine {
     fn finish_fixture_context(&self, id: u64, session: u64) -> Result<String, String> {
         let mut c = self.controller();
         c.check_approval(id, Stage::Approved, state::APPROVAL_SECONDS)?;
-        let (issued_id, issued_session, issued) = c.foreground_context.as_ref().ok_or(LOCKED)?;
+        let (issued_id, issued_session, issued, _) = c.foreground_context.as_ref().ok_or(LOCKED)?;
         if *issued_id != id || *issued_session != session {
             return Err(STALE.into());
         }
