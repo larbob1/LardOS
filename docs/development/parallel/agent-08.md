@@ -68,3 +68,6 @@ Reviewed storage mount helper and inert remote intent source. Connected existing
 
 ### Binding epoch regression review
 Commits 5cbecd33e6d0d2c0f40592a0a0fc475694c3c23a and 1b4a5f936c0cf33ed2d866ae74e0225a4d9190db bind unlocked supervised read results to lease and monotonic epoch in addition to device/inode. Epoch shares request sequence, so unrelated admissions may conservatively invalidate a read. Added regression assertions for same-directory rebind, same-project reselection, handle revocation and stale ticket rejection. Tests authored only, not run. No production authorization or live execution enabled.
+
+### Directory enumeration containment
+Commit 77e7bf689cffa78631ef0a49a4b4beb993a00421 inspects listed entries using Linux O_PATH|O_NOFOLLOW descriptor-relative open, checks owner/device/mount and rejects hardlinked files and nonregular/nondirectory entries. Added hardlink listing regression assertion. Listing remains a nonauthoritative snapshot; each subsequent read must independently validate. O_PATH support in approved nix configuration and tests require compilation. No credential classification or complete concurrent rename confinement claimed.
