@@ -36,6 +36,64 @@ pub trait RepositoryTransport {
 /// persistence, repository contents or write operation is performed here.
 pub struct GithubCli;
 
+/// Start the GitHub CLI's official browser/device sign-in in a terminal. The
+/// CLI handles the code and credential store; LardOS never receives a token.
+/// A desktop terminal is required for the CLI's interactive prompt.
+pub fn connect_github() -> Result<(), &'static str> {
+    use std::{
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    let args = [
+        "auth",
+        "login",
+        "--web",
+        "--hostname",
+        "github.com",
+        "--git-protocol",
+        "https",
+    ];
+    let mut child = ["konsole", "gnome-terminal", "xterm"]
+        .iter()
+        .find_map(|terminal| {
+            let mut command = Command::new(terminal);
+            match *terminal {
+                "konsole" => {
+                    command.args(["--nofork", "-e", "gh"]);
+                }
+                "gnome-terminal" => {
+                    command.args(["--wait", "--", "gh"]);
+                }
+                _ => {
+                    command.args(["-e", "gh"]);
+                }
+            }
+            command
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()
+        })
+        .ok_or(
+            "No supported desktop terminal was found; install GitHub CLI and use gh auth login.",
+        )?;
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) | Err(_) => return Err("GitHub sign-in was cancelled or failed."),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("GitHub sign-in timed out.");
+            }
+        }
+    }
+}
+
 impl RepositoryTransport for GithubCli {
     fn page(&mut self, cursor: Option<&str>) -> Result<Page, CatalogError> {
         use std::{

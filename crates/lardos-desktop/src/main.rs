@@ -69,6 +69,8 @@ enum Page {
 
 #[derive(Debug, Clone)]
 enum Message {
+    ConnectGithub,
+    GithubConnected(Result<(), String>),
     SyncGithub,
     GithubLoaded(Result<Vec<lardos_controller::github_catalog::Repository>, String>),
     OpenGithub(u64),
@@ -92,6 +94,7 @@ struct App {
     github_repositories: Vec<lardos_controller::github_catalog::Repository>,
     github_status: String,
     github_loading: bool,
+    github_connecting: bool,
     github_opening: Option<Arc<AtomicBool>>,
     github_checkout: Option<Arc<lardos_controller::github_catalog::ChatCheckout>>,
     page: Page,
@@ -130,6 +133,7 @@ impl App {
             github_repositories: Vec::new(),
             github_status: "Sign in with GitHub CLI, then sync repositories.".into(),
             github_loading: false,
+            github_connecting: false,
             github_opening: None,
             github_checkout: None,
             page: Page::Workspace,
@@ -173,6 +177,21 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::ConnectGithub if !self.github_connecting && !self.github_loading => {
+                self.github_connecting = true;
+                self.github_status = "Complete GitHub sign-in in the terminal and browser.".into();
+                return Task::perform(async {
+                    lardos_controller::github_catalog::connect_github().map_err(str::to_owned)
+                }, Message::GithubConnected);
+            }
+            Message::ConnectGithub => {}
+            Message::GithubConnected(result) => {
+                self.github_connecting = false;
+                match result {
+                    Ok(()) => return Task::done(Message::SyncGithub),
+                    Err(error) => self.github_status = error,
+                }
+            }
             Message::SyncGithub if !self.github_loading => {
                 self.github_loading = true;
                 self.github_status = "Loading repositories…".into();
@@ -864,11 +883,16 @@ impl App {
                 "Select a project to open its workspace and chat."
             ),
             Space::new().width(Fill),
+            button(center_label("Connect GitHub", 15))
+                .height(42)
+                .padding([0, 16])
+                .style(secondary_style)
+                .on_press_maybe((!self.github_connecting && !self.github_loading).then_some(Message::ConnectGithub)),
             button(center_label("Sync GitHub", 15))
                 .height(42)
                 .padding([0, 16])
                 .style(secondary_style)
-                .on_press_maybe((!self.github_loading).then_some(Message::SyncGithub)),
+                .on_press_maybe((!self.github_loading && !self.github_connecting).then_some(Message::SyncGithub)),
             button(center_label("+ New project", 15))
                 .height(42)
                 .padding([0, 16])
@@ -1425,6 +1449,16 @@ mod tests {
         app.github_opening = Some(Arc::new(AtomicBool::new(true)));
         let _ = app.update(Message::GithubOpened("owner/other".into(), Err("stopped".into())));
         assert_eq!(app.github_status, "Repository opening stopped.");
+    }
+
+    #[test]
+    fn failed_github_sign_in_reports_error_and_stops_loading() {
+        let (_root, mut app) = fixture_app();
+        app.github_connecting = true;
+        let _ = app.update(Message::GithubConnected(Err("Sign-in cancelled".into())));
+        assert!(!app.github_connecting);
+        assert_eq!(app.github_status, "Sign-in cancelled");
+        assert!(app.github_repositories.is_empty());
     }
 
     #[test]
