@@ -286,6 +286,11 @@ impl ApplicationController {
         if self.sync_fixture.as_ref().is_some_and(|f| f.needs_reconciliation()) {
             return Err(ControllerError::Busy);
         }
+        match self.store.has_unresolved_sync() {
+            Ok(false) => {},
+            Ok(true) => return Err(ControllerError::Busy),
+            Err(error) => return Err(self.fail_closed(error.into())),
+        }
         let next = self.core.request_restart(actor, RestartChecks {
             root_and_storage_verified: true,
             prior_work_quiesced: true,
