@@ -25,7 +25,7 @@ This is a foreground CLI prototype. The server is trusted to run locally. The ad
 
 ## Native desktop development window
 
-In **Settings → Local AI**, the shared personality prompt controls the response style of the current foreground local chat, including repository chat. It is held in memory and resets when the app closes. It does not change controller permissions, tool rules or the disabled autonomous worker path; future agents do not yet consume this setting.
+In **Settings → Local AI**, choose or add a named personality prompt to control the response style of foreground local chat, including repository chat. Profiles are held in memory and reset when the app closes. They do not change controller permissions, tool rules or the disabled autonomous worker path; future agents do not yet consume this setting.
 
 ### GitHub repository chat candidate
 

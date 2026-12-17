@@ -9,7 +9,7 @@ use supervision::{Action, Session};
 
 use iced::{
     font::{Font, Weight},
-    widget::{button, column, container, pick_list, row, scrollable, text, text_editor, Space},
+    widget::{button, column, container, pick_list, row, scrollable, text, text_editor, text_input, Space},
     Background, Border, Color, Element, Fill, Length, Padding, Task, Theme,
 };
 use lardos_controller::local_model::{self, LocalModel, MAX_PROMPT};
@@ -69,6 +69,9 @@ enum Page {
 
 #[derive(Debug, Clone)]
 enum Message {
+    PersonalityName(String),
+    AddPersonality,
+    SelectPersonality(String),
     EditPersonality(text_editor::Action),
     ConnectGithub,
     GithubConnected(Result<(), String>),
@@ -92,6 +95,9 @@ enum Message {
 }
 
 struct App {
+    personality_profiles: Vec<(String, String)>,
+    selected_personality: String,
+    new_personality_name: String,
     personality: String,
     personality_editor: text_editor::Content,
     github_repositories: Vec<lardos_controller::github_catalog::Repository>,
@@ -134,6 +140,9 @@ impl App {
         let session = Session::new(result);
         let loading = !session.stopped();
         let app = Self {
+            personality_profiles: vec![("Default".into(), String::new())],
+            selected_personality: "Default".into(),
+            new_personality_name: String::new(),
             personality: String::new(),
             personality_editor: text_editor::Content::new(),
             github_repositories: Vec::new(),
@@ -184,11 +193,37 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::PersonalityName(name) => {
+                if name.len() <= 64 { self.new_personality_name = name; }
+            }
+            Message::AddPersonality if self.active.is_none() => {
+                let name = self.new_personality_name.trim().to_owned();
+                if !name.is_empty() && self.personality_profiles.len() < 20
+                    && !self.personality_profiles.iter().any(|(existing, _)| existing.eq_ignore_ascii_case(&name)) {
+                    self.personality_profiles.push((name.clone(), String::new()));
+                    self.selected_personality = name;
+                    self.personality.clear();
+                    self.personality_editor = text_editor::Content::new();
+                    self.new_personality_name.clear();
+                }
+            }
+            Message::AddPersonality => {}
+            Message::SelectPersonality(name) if self.active.is_none() => {
+                if let Some((_, value)) = self.personality_profiles.iter().find(|(existing, _)| *existing == name) {
+                    self.selected_personality = name;
+                    self.personality = value.clone();
+                    self.personality_editor = text_editor::Content::with_text(value);
+                }
+            }
+            Message::SelectPersonality(_) => {}
             Message::EditPersonality(action) if self.active.is_none() => {
                 self.personality_editor.perform(action);
                 let value = self.personality_editor.text();
                 if value.len() <= 2048 && !value.contains('\0') {
                     self.personality = value;
+                    if let Some((_, prompt)) = self.personality_profiles.iter_mut().find(|(name, _)| *name == self.selected_personality) {
+                        *prompt = self.personality.clone();
+                    }
                 } else {
                     self.personality_editor = text_editor::Content::with_text(&self.personality);
                 }
@@ -1016,7 +1051,14 @@ impl App {
         if self.category == 1 {
             details = details.push(rule());
             details = details.push(container(bold("Shared personality prompt", 15)).padding([12, 0]));
-            details = details.push(muted("Applies to local chat for this session. Instructions do not grant permissions.", 13));
+            details = details.push(muted("Choose a profile for local chat. Profiles reset when the app closes.", 13));
+            let names: Vec<String> = self.personality_profiles.iter().map(|(name, _)| name.clone()).collect();
+            details = details.push(row![
+                pick_list(names, Some(self.selected_personality.clone()), Message::SelectPersonality).width(170),
+                text_input("New profile name", &self.new_personality_name).on_input(Message::PersonalityName).width(190),
+                button(center_label("Add", 14)).style(secondary_style).height(42).width(80)
+                    .on_press_maybe((self.active.is_none() && !self.new_personality_name.trim().is_empty()).then_some(Message::AddPersonality))
+            ].spacing(10).padding([10, 0]));
             let editor = text_editor(&self.personality_editor)
                 .placeholder("Describe the tone and style you want…")
                 .on_action(Message::EditPersonality).style(editor_style).padding(12).height(110);
@@ -1447,6 +1489,18 @@ mod tests {
         let name = project_tile_name("owner/this-is-a-really-long-repository-name-that-needs-room");
         assert_eq!(name.chars().count(), 37);
         assert!(name.ends_with('…'));
+    }
+
+    #[test]
+    fn personality_profiles_keep_distinct_session_prompts() {
+        let (_root, mut app) = fixture_app();
+        let _ = app.update(Message::PersonalityName("Friendly".into()));
+        let _ = app.update(Message::AddPersonality);
+        let _ = app.update(Message::EditPersonality(text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new("Be friendly".into())))));
+        let _ = app.update(Message::SelectPersonality("Default".into()));
+        assert!(app.personality.is_empty());
+        let _ = app.update(Message::SelectPersonality("Friendly".into()));
+        assert_eq!(app.personality, "Be friendly");
     }
 
     #[test]
