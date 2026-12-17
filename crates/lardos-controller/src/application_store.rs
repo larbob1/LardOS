@@ -290,12 +290,21 @@ impl ApplicationStore {
 
     /// Bounded metadata listing; records confer no filesystem authority.
     pub(crate) fn local_projects_after(&self, after: i64) -> Result<Vec<crate::local_projects::LocalProject>> {
+        self.query_local_projects(after, None)
+    }
+
+    pub(crate) fn local_project(&self, id: i64) -> Result<Option<crate::local_projects::LocalProject>> {
+        if id <= 0 { return Err(StoreError::InvalidInput); }
+        Ok(self.query_local_projects(id - 1, Some(id))?.into_iter().next())
+    }
+
+    fn query_local_projects(&self, after: i64, exact: Option<i64>) -> Result<Vec<crate::local_projects::LocalProject>> {
         use crate::local_projects::{LocalProject, RepositoryMetadata, RepositorySyncStatus};
         if after < 0 { return Err(StoreError::InvalidInput); }
         let mut statement = self.db.prepare(
-            "SELECT p.id,p.name,l.remote_url,l.relative_path,l.branch,l.revision,l.sync_status,l.created_at,l.updated_at FROM local_projects l JOIN projects p ON p.id=l.project_id WHERE p.archived=0 AND p.id>? ORDER BY p.id LIMIT ?"
+            "SELECT p.id,p.name,l.remote_url,l.relative_path,l.branch,l.revision,l.sync_status,l.created_at,l.updated_at FROM local_projects l JOIN projects p ON p.id=l.project_id WHERE p.archived=0 AND p.id>? AND (?2 IS NULL OR p.id=?2) ORDER BY p.id LIMIT ?3"
         )?;
-        let rows = statement.query_map(params![after, MAX_ROWS], |r| {
+        let rows = statement.query_map(params![after, exact, MAX_ROWS], |r| {
             let status: String = r.get(6)?;
             let sync_status = match status.as_str() {
                 "unknown" => RepositorySyncStatus::Unknown,
