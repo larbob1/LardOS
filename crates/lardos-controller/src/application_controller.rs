@@ -106,6 +106,7 @@ pub struct ApplicationController {
     repository_admissions_remaining: u8,
     repository_bytes_remaining: u64,
     repository_entries_remaining: u64,
+    repository_scans_remaining: u64,
 }
 
 /// Opaque fixture request identifier; never a production authorization token.
@@ -199,6 +200,7 @@ impl ApplicationController {
             repository_admissions_remaining: 0,
             repository_bytes_remaining: 0,
             repository_entries_remaining: 0,
+            repository_scans_remaining: 0,
         })
     }
 
@@ -426,6 +428,7 @@ impl ApplicationController {
         self.repository_admissions_remaining = 8;
         self.repository_bytes_remaining = 128 * 1024;
         self.repository_entries_remaining = 512;
+        self.repository_scans_remaining = 2048;
         Ok(())
     }
 
@@ -539,6 +542,10 @@ impl ApplicationController {
         job.charge(Instant::now(), input, 0, 0).map_err(|_| ControllerError::InvalidInput)?;
         self.repository_bytes_remaining = self.repository_bytes_remaining.checked_sub(input)
             .ok_or(ControllerError::InvalidInput)?;
+        if matches!(&request.proposal, crate::tool_proposal::ToolProposal::ListFiles { .. }) {
+            self.repository_scans_remaining = self.repository_scans_remaining.checked_sub(512)
+                .ok_or(ControllerError::InvalidInput)?;
+        }
         let (_, root) = self.repository.as_ref()
             .filter(|(selected, _)| *selected == project)
             .ok_or(ControllerError::WrongProject)?;
@@ -610,6 +617,10 @@ impl ApplicationController {
         let bytes = available.min(max_bytes);
         let entries = self.repository_entries_remaining.min(max_entries);
         if bytes == 0 || entries == 0 { return Err(ControllerError::InvalidInput); }
+        if matches!(proposal, crate::tool_proposal::ToolProposal::ListFiles { .. }) {
+            self.repository_scans_remaining = self.repository_scans_remaining.checked_sub(512)
+                .ok_or(ControllerError::InvalidInput)?;
+        }
         self.repository_admissions_remaining = attempts;
         self.repository_bytes_remaining = available - bytes;
         self.repository_entries_remaining -= entries;
@@ -1033,6 +1044,24 @@ mod remediation_tests {
         let stopped = controller.admit_fixture_repository_request(MockRole::Lead, project, raw).unwrap();
         controller.stop(MockRole::Owner, false).unwrap();
         assert!(controller.execute_fixture_repository_request(MockRole::Lead, project, stopped).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fixture_scan_allowance_is_shared_and_not_refunded() {
+        let (mut controller, project) = fixture();
+        let root = std::env::temp_dir().join(format!("lardos-scan-budget-{}-{:?}",
+            std::process::id(), std::thread::current().id()));
+        std::fs::create_dir(&root).unwrap();
+        controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
+        controller.repository_scans_remaining = 512;
+        let raw = r#"{"tool":"list_files","path":"."}"#;
+        assert!(controller.read_fixture_repository(MockRole::Lead, project, raw).is_ok());
+        assert_eq!(controller.repository_scans_remaining, 0);
+        let typed = crate::tool_proposal::ToolProposal::ListFiles { path: ".".into() };
+        assert!(controller.reserve_fixture_model_read(MockRole::Lead, project, &typed).is_err());
+        controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
+        assert!(controller.read_fixture_repository(MockRole::Lead, project, raw).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 

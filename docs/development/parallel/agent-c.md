@@ -31,3 +31,6 @@ Raw legacy reads delegate to ticket admission/execution; typed legacy reads rese
 
 ## Cross-route regression
 Authored fixture_routes_share_activation_allowance: three attempts consumed through ticket, raw legacy and supervised reservation; all routes denied after exhaustion and rebind; owner activation renews. Tests not executed. Directory scan accounting and downstream compile compatibility remain pending.
+
+## Cumulative directory scan reservation
+Provisional 2048 scan slots per activation; reserve 512 per listing before I/O on ticket and shared reservation routes, including failed/empty listings. Rebind does not replenish. Reader retains fixed 512-entry ceiling plus overflow detection; kernel buffering and one overflow entry are not strictly bounded by this accounting. Added shared exhaustion regression, not executed.
