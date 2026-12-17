@@ -34,6 +34,13 @@ const MAX_BINARY: usize = 16 * 1024 * 1024;
 
 // Process-local fixture ownership only; not persistent recovery evidence.
 // A poisoned lock or retained child prevents subsequent fixture launches.
+pub(super) const CLEANUP_UNCONFIRMED: &str = "Isolated launcher cleanup unconfirmed; ownership retained";
+
+/// Only query after the worker has returned; contention/poison fails closed.
+pub(super) fn cleanup_unconfirmed() -> bool {
+    OWNED_LAUNCHER.try_lock().map_or(true, |slot| slot.is_some())
+}
+
 static OWNED_LAUNCHER: std::sync::Mutex<Option<Child>> = std::sync::Mutex::new(None);
 
 fn cancel_launcher(child: &mut Child, deadline: Instant) -> Check {
@@ -50,7 +57,7 @@ fn cancel_launcher(child: &mut Child, deadline: Instant) -> Check {
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err("Isolated launcher cleanup unconfirmed; ownership retained");
+            return Err(CLEANUP_UNCONFIRMED);
         }
         thread::sleep(remaining.min(Duration::from_millis(10)));
     }
