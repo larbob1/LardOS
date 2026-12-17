@@ -448,8 +448,8 @@ impl App {
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.active = Some(Arc::clone(&cancel));
                 let repository = self.session.repository_chat();
-                return Task::batch([Task::perform(
-                        async move {
+                return Task::batch([Task::perform(async move {
+                    let receiver = spawn_chat_work(move || {
                             if let Some((controller, id)) = repository {
                                 supervision::repository_chat(&controller, id, &prompt, &cancel, |context| {
                                     let context = personality_prompt(&personality, context)?;
@@ -461,9 +461,9 @@ impl App {
                                 local_model::generate_cancellable(&model.0, &context, &cancel)
                                     .map_err(|error| error.to_string())
                             }
-                        },
-                        Message::Finished,
-                    ), iced::widget::operation::snap_to_end("chat-history")]);
+                    })?;
+                    receiver.await.unwrap_or_else(|_| Err("The model request stopped unexpectedly.".into()))
+                }, Message::Finished), iced::widget::operation::snap_to_end("chat-history")]);
             }
             Message::Finished(result) => {
                 let Some(cancel) = self.active.take() else {
@@ -1221,6 +1221,15 @@ fn chat_key_binding(key: text_editor::KeyPress) -> Option<text_editor::Binding<M
     }
 }
 
+fn spawn_chat_work<F>(work: F) -> Result<iced::futures::channel::oneshot::Receiver<Result<String, String>>, String>
+where F: FnOnce() -> Result<String, String> + Send + 'static {
+    let (sender, receiver) = iced::futures::channel::oneshot::channel();
+    std::thread::Builder::new().name("lardos-chat".into()).spawn(move || {
+        let _ = sender.send(work());
+    }).map_err(|_| "Could not start the model request.".to_owned())?;
+    Ok(receiver)
+}
+
 const SETTINGS: [&str; 9] = [
     "General",
     "Local AI",
@@ -1637,6 +1646,22 @@ fn personality_pick_style(theme: &Theme, status: iced::widget::pick_list::Status
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_model_work_does_not_block_the_executor() {
+        use iced::futures::FutureExt;
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let mut receiver = spawn_chat_work(move || {
+            started_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            Ok("finished".into())
+        }).unwrap();
+        started_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        assert!((&mut receiver).now_or_never().is_none(), "model result must remain pending without blocking");
+        release_tx.send(()).unwrap();
+        assert_eq!(iced::futures::executor::block_on(receiver).unwrap().unwrap(), "finished");
+    }
 
     #[test]
     fn enter_sends_only_from_focused_composer_and_shift_enter_adds_line() {
