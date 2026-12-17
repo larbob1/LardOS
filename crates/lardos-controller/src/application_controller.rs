@@ -378,6 +378,9 @@ impl ApplicationController {
     pub fn select_project(&mut self, actor: MockRole, project: i64) -> Result<()> {
         Self::owner(actor)?;
         self.require_ready()?;
+        if self.sync_fixture.as_ref().is_some_and(|f| f.needs_reconciliation()) {
+            return Err(ControllerError::Busy);
+        }
         self.expire_admission(self.clock.elapsed().as_secs())?;
         if self.pending.is_some() {
             return Err(ControllerError::Busy);
@@ -416,6 +419,9 @@ impl ApplicationController {
     ) -> Result<crate::repository_sync::Scope> {
         Self::owner(actor)?;
         self.require_ready()?;
+        if self.sync_fixture.as_ref().is_some_and(|f| f.needs_reconciliation()) {
+            return Err(ControllerError::Busy);
+        }
         if self.active_project() != Some(project) {
             return Err(ControllerError::WrongProject);
         }
@@ -526,6 +532,30 @@ impl ApplicationController {
         Ok(fixture.local().cloned())
     }
 
+
+    /// Synthetic interruption injection, restricted to the fixture owner.
+    pub fn interrupt_fixture_update(
+        &mut self, actor: MockRole, request: &crate::repository_sync::Request,
+    ) -> Result<crate::repository_sync::Report> {
+        Self::owner(actor)?;
+        self.require_ready()?;
+        let now = self.clock.elapsed().as_secs();
+        let fixture = self.sync_fixture.as_mut().filter(|f| f.scope() == request.scope)
+            .ok_or(ControllerError::WrongProject)?;
+        fixture.interrupt_update(request, now).map_err(|_| ControllerError::InvalidInput)
+    }
+
+    pub fn reconcile_fixture_update(
+        &mut self, actor: MockRole, scope: crate::repository_sync::Scope,
+        observed: crate::repository_sync::FixtureRef, dirty: bool,
+    ) -> Result<crate::repository_sync::Report> {
+        Self::owner(actor)?;
+        self.require_ready()?;
+        let fixture = self.sync_fixture.as_mut().filter(|f| f.scope() == scope)
+            .ok_or(ControllerError::WrongProject)?;
+        fixture.reconcile(observed, dirty).map_err(|_| ControllerError::InvalidInput)
+    }
+
     /// Bind a controller-supplied directory handle to the active synthetic project.
     /// Fixture roles are not authenticated production authority.
     pub fn authorize_fixture_repository(
@@ -533,6 +563,9 @@ impl ApplicationController {
     ) -> Result<()> {
         Self::owner(actor)?;
         self.require_ready()?;
+        if self.sync_fixture.as_ref().is_some_and(|f| f.needs_reconciliation()) {
+            return Err(ControllerError::Busy);
+        }
         if self.active_project() != Some(project) {
             return Err(ControllerError::WrongProject);
         }
