@@ -12,3 +12,26 @@ Conditional agreement: reserve migration 0009 for registry revision, subject to 
 
 ## Registry consumer checkpoint (batches 18–25)
 39b9df7 distinguishes malformed snapshots; ed6ad44 canonical positive IDs and ordering; e97da09 selection correlation; f2f3bb1 request fields; 1c0cda2 decoded limits; aa9e730 chunk assembler; c0313c7 cache lifecycle; 5e5294b desktop message handlers. All candidate-only, uncompiled. Proposed chunk contract: epoch, nonzero request sequence, revision, offset, up to 64 records, final flag; max 256 records and 40 KiB decoded metadata. Transport must bound encoded frames separately. Start handler currently discards generated request ID: replace with locally initiated request whose ID is passed to transport before response, not a peer-triggered start. Single-frame snapshot path also needs request correlation or removal. Stop/disconnect invalidate assemblies. No producer, registered selection dispatch, or live operations enabled. Await Agent A actual registry interface and Agent C review. No merges.
+
+
+## Final integration handoff — feature freeze
+Source checkpoint: 378274f92dc170d3f6b98d5473089137d609905d. Branch integration/application-ai; baseline dev 5a5c7ae094d54b8b94d9296aa7f11787adbe3788. No merge into shared branches authorized. Development stopped after this handoff; candidate only, not acceptance-ready.
+
+### Exact subsequent commits
+- a440ad345d5151bc43e0e65a2c015789f1312a49 local registry initiation returns correlation.
+- 957fc62390ec0fc0c0f47039f67554f817f09d93 remove uncorrelated snapshot event.
+- b0e1482d68e090bf022bc1566f387eb7d9692b27 projected registry chunk adapter (32 records).
+- f38ae4780e9d6a1b7c33f7fbc5e024643c73c58d scoped search lease checks.
+- adc4137b9b246fdd273ab4f14bd03145c8383b1e exact traversal/source path coverage.
+- 20f39e861051485450eefb3a121fded468495da8 reject mixed snapshot identities before staging.
+- 378274f92dc170d3f6b98d5473089137d609905d import shared tool_proposal module in isolated application candidate.
+
+### Integration contracts and blockers
+1. Agent A fixture_registry_snapshot(owner) -> (u64, Vec<LocalProject>); migration 0009 present on A. Verify transactional snapshot and revision increments, Stop, persistent ID reservation. Project only id/name/status; never expose remote or storage path. Epoch and request sequence are separate from registry revision. Current begin_registry_request requires revision before response: reconcile with request-first protocol (bind revision on first authenticated response or trusted prior notification). Correlate unavailable/error responses; bound encoded frames separately; no unsolicited start. Selection requires exact observed revision and controller confirmation, not tile identity alone.
+2. Agent C reserve_fixture_model_read requires mutable controller and shared nonrefundable accounting; B read_fixture_context_request currently uses direct read_structured and &self. Replace together with supervisor/IPC call sites; no activation of bypass. Preserve context equality, tool scope, cancellation, post-read validation, and serialization of delivery against Stop/switch. Legacy dispatch must not bypass admission.
+3. C owner-approved inventory job has expiry, lease/epoch and bounded listing. finish_fixture_inventory retires authority, not proof of completeness. Source-file identity and immutable revision verification still missing. B publish_complete_scoped compares exact unique paths and snapshot identity but does not attest source bytes. Publish only while approval and lease current, serialize commit against retirement, then retire job. No production index activation. Tombstones currently prevent revisiting retired revisions; resolve generation/retention policy before production.
+4. Desktop handlers, search and index adapters remain candidate-only; no actual registry IPC producer, registered selection dispatch or full AI workflow. Agent5 original branch was baseline at consolidation; B added bounded traversal/search. No UI redesign, new dependencies, spending, host modifications or live operations.
+5. Isolated application_candidate module now imports shared tool_proposal; verify actual crate targets and module visibility during compilation. No compilation or test execution performed on B commits.
+
+### Required validation before acceptance
+Run cargo fmt --all -- --check (format candidate changes if needed), cargo check --workspace --locked, cargo test --workspace --locked; explicitly compile/test isolated application candidate target and all repository index modules. Resolve compiler errors and run actual private IPC fixture tests. Test migration 8->9, rollback, duplicate IDs, consistent pagination/chunk correlation, malformed/oversized frames, empty/unavailable distinction, reconnect, stale selection, Stop and switch during reads, cumulative budget exhaustion, expired/replayed inventory approval, symlink/hardlink/mount confinement, incomplete scans, verified blob identities, cross-project/revision contamination, atomic publication and retirement, disk reopen and revision revisit. Validate frozen UI appearance and actual owner authorization/storage on target PC before any live enablement. Record commands, exit codes and exact tested commit. No acceptance claim until independent Agent C review and owner approval.
