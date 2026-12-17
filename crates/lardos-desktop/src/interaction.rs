@@ -392,6 +392,23 @@ fn foreground_chat_selects_reads_switches_and_stops_repository() {
 }
 
 #[test]
+fn repository_chat_displays_patch_without_modifying_files() {
+    let (root, mut app) = fixture_app();
+    let file = root.0.join("source.txt");
+    std::fs::write(&file, "original").unwrap();
+    app.input = format!("/repo {}", root.0.display());
+    let _ = app.update(Message::Send);
+    let (controller, id) = app.session.repository_chat().unwrap();
+    let cancel = AtomicBool::new(false);
+    let result = repository_chat(&controller, id, "edit", &cancel, |_| {
+        Ok(r#"{"tool":"propose_patch","path":"source.txt","patch":"-original\n+updated"}"#.into())
+    }).unwrap();
+    assert!(result.contains("not applied"));
+    assert!(result.contains("+updated"));
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "original");
+}
+
+#[test]
 fn foreground_repository_chat_rejects_commands_and_observes_cancellation() {
     use std::sync::atomic::AtomicBool;
     let (root, mut app) = fixture_app();
