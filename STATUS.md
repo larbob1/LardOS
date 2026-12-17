@@ -1,5 +1,17 @@
 # LardOS development status
 
+## Local Projects integration checkpoint (2026-12-17)
+
+Candidate branch: `feature/local-projects-completion`, based on `integration/repository-workflow` (which descends from `dev` at `5a5c7ae094d54b8b94d9296aa7f11787adbe3788`).
+
+- The controller-side SQLite repository registry and bounded metadata listing are present on the integration baseline, but desktop startup still initializes `fixture_snapshot()` and `RegisteredProjects::default()`. The registered-project cache is not connected to a real controller-backed list-and-open path; repository chat still uses the manual `/repo` selection and fixture authorization. This is **not** an operational persistent-project selection flow.
+- Candidate fix: reject non-positive or malformed `registered:<id>` identities in desktop registry snapshots, and add an unexecuted Rust regression test for malformed IDs.
+- Verification environment: GitHub source access only; no direct repository checkout, Cargo/rustc or Rust test executor in the editing environment. No compilation, formatting, Clippy, desktop interaction or security acceptance is claimed for this candidate revision. Existing CI evidence on `dev` does not validate this branch.
+- Remaining implementation: persistent controller-backed desktop list; activation keyed by positive durable ID plus registry revision; controller-owned lease and read-only scope binding; restart, Stop and cross-project isolation tests using real integration adapters instead of reference state machines; target-PC acceptance.
+- Frozen Revision 7 UI and dependency manifests unchanged. No production identity or live provider approval. Do not promote or merge before full validation.
+- Six qualitative estimates remain **90% research/planning, 58% Phase 1 implementation, 40% Phase 1 validation, 43% minimum usable application, 20% full application, 35% self-development readiness**. These are historical estimates retained without claiming new verified progress.
+
+
 **2026-12-16 · Foreground repository chat candidate.** The desktop can select a user-supplied local directory for read-only foreground chat through the existing local Ollama connection. The path and model-request flow are candidate code awaiting validation on the real host. The supervised development job still stops at isolation preflight. Unattended execution, repository writes, self-development integration, release, update and installation are not enabled. Ollama network isolation and server-side cancellation are not verified.
 
 [Use the supervised desktop](docs/development/desktop-fixture.md) · [Exact-revision validation and blockers](docs/development/validation/desktop-fixture.md) · [Development authorization](docs/development/phase-1.md) · [Dependency policy](docs/development/dependency-policy.md) · [Mandatory security criteria](https://github.com/larbob1/LardOS/blob/b3adfbd7f1d299b759d25f5402f6604f1128d54c/security/acceptance-criteria.md)
