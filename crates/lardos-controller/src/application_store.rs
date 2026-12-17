@@ -318,6 +318,10 @@ impl ApplicationStore {
         let records = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         for record in &records {
             record.repository.validate_syntax().map_err(|_| StoreError::InvalidSchema)?;
+            if record.id <= 0 || record.created_at < 0 || record.updated_at < record.created_at
+                || record.repository.revision != record.repository.revision.to_ascii_lowercase() {
+                return Err(StoreError::InvalidSchema);
+            }
             if crate::local_projects::canonical_remote(&record.repository.remote_url)
                 .map_err(|_| StoreError::InvalidSchema)? != record.repository.remote_url {
                 return Err(StoreError::InvalidSchema);
