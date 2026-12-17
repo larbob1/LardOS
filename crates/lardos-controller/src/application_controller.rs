@@ -587,6 +587,25 @@ impl ApplicationController {
     }
 
 
+    /// Reconcile retained synthetic evidence without restoring execution authority.
+    pub fn reconcile_stopped_fixture_update(
+        &mut self, actor: MockRole, scope: crate::repository_sync::Scope,
+        observed: crate::repository_sync::FixtureRef, dirty: bool,
+    ) -> Result<crate::repository_sync::Report> {
+        Self::owner(actor)?;
+        if self.mode() != Mode::SecurityLockdown || self.active.is_some()
+            || self.sync_lease.is_some() {
+            return Err(ControllerError::Busy);
+        }
+        let fixture = self.sync_fixture.as_mut()
+            .filter(|f| f.scope() == scope && f.needs_reconciliation())
+            .ok_or(ControllerError::WrongProject)?;
+        let report = fixture.reconcile(observed, dirty)
+            .map_err(|_| ControllerError::InvalidInput)?;
+        self.sync_fixture = None;
+        Ok(report)
+    }
+
     /// Poll synthetic revision metadata. Missing scope invalidates cached knowledge.
     pub fn fixture_knowledge_state(
         &self, actor: MockRole, scope: crate::repository_sync::Scope,
