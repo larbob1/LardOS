@@ -8,6 +8,7 @@ use crate::application_store::{
 use lardos_core::{
     authorization::{MockOperation, MockRequest, MockRole, ProjectLease},
     lifecycle::Mode,
+    project_context::ProjectContext,
     mock_controller::{GateError, MockController},
     platform::{Evidence, Filesystem, MockBudget, PlatformFixture, STORAGE_RESERVE_BYTES},
     stop_gate::{RestartChecks, StopRecord},
@@ -101,6 +102,7 @@ pub struct ApplicationController {
     clock: Instant,
     _fixture_lease: Option<FixtureLease>,
     repository: Option<(i64, File)>,
+    repository_context: Option<ProjectContext>,
 }
 
 impl ApplicationController {
@@ -177,6 +179,7 @@ impl ApplicationController {
             clock: Instant::now(),
             _fixture_lease: lease,
             repository: None,
+            repository_context: None,
         })
     }
 
@@ -249,6 +252,7 @@ impl ApplicationController {
         self.core.storage_failed();
         self.active = None;
         self.repository = None;
+        self.repository_context = None;
         self.pending = None;
         self.pending_proposal = None;
         // Preserve both errors while keeping the instance permanently locked.
@@ -283,6 +287,7 @@ impl ApplicationController {
         })?;
         self.active = None;
         self.repository = None;
+        self.repository_context = None;
         self.pending = None;
         self.pending_proposal = None;
         self.commit_latch(next)
@@ -295,6 +300,7 @@ impl ApplicationController {
         let result = self.core.stop(incident);
         self.active = None;
         self.repository = None;
+        self.repository_context = None;
         self.pending = None;
         self.pending_proposal = None;
         match result {
@@ -385,6 +391,7 @@ impl ApplicationController {
             }
             self.active = None;
             self.repository = None;
+            self.repository_context = None;
         }
         let lease = match self.core.activate(actor, project_id) {
             Ok(lease) => lease,
@@ -413,8 +420,44 @@ impl ApplicationController {
         if !root.metadata().map_err(StoreError::from)?.is_dir() {
             return Err(ControllerError::InvalidInput);
         }
+        if self.repository_context.is_some() {
+            return Err(ControllerError::Busy);
+        }
         self.repository = Some((project, root));
         Ok(())
+    }
+
+    /// Synthetic registration adapter: the trusted caller supplies a resolved
+    /// project identity and directory handle. No model-supplied path is accepted.
+    /// Production registration and independent authorization are not implemented.
+    pub fn bind_fixture_project_context(
+        &mut self, actor: MockRole, project: i64, root: File,
+        branch: Option<String>, revision: String,
+    ) -> Result<ProjectContext> {
+        Self::owner(actor)?;
+        self.require_ready()?;
+        let (selected, lease) = self.active.ok_or(ControllerError::Inactive)?;
+        if selected != project {
+            return Err(ControllerError::WrongProject);
+        }
+        // Do not replace a handle within the same activation generation.
+        if self.repository.is_some() {
+            return Err(ControllerError::Busy);
+        }
+        let context = ProjectContext::new(lease, branch, revision, true, true)
+            .map_err(|_| ControllerError::InvalidInput)?;
+        self.authorize_fixture_repository(actor, project, root)?;
+        self.repository_context = Some(context.clone());
+        Ok(context)
+    }
+
+    /// Descriptive snapshot only; no handle or authority is returned.
+    pub fn fixture_project_context(
+        &self, actor: MockRole, project: i64,
+    ) -> Result<ProjectContext> {
+        Self::lead(actor)?;
+        self.read_scope(actor, project)?;
+        self.repository_context.clone().ok_or(ControllerError::WrongProject)
     }
 
     /// Dispatch structured file-read and directory-listing proposals within the selected fixture.
@@ -879,6 +922,36 @@ mod remediation_tests {
         controller.restart_fixture(MockRole::Owner, false).unwrap();
         controller.select_project(MockRole::Owner, project).unwrap();
         assert!(controller.read_fixture_repository(MockRole::Lead, project, request).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fixture_context_binding_is_scoped_and_revoked() {
+        let (mut controller, project) = fixture();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "lardos-context-{}-{stamp}", std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let bind = |app: &mut ApplicationController, actor, id| {
+            app.bind_fixture_project_context(
+                actor, id, File::open(&dir).unwrap(), None, "a".repeat(40),
+            )
+        };
+        assert!(bind(&mut controller, MockRole::Lead, project).is_err());
+        let first = bind(&mut controller, MockRole::Owner, project).unwrap();
+        assert_eq!(controller.fixture_project_context(MockRole::Lead, project).unwrap(), first);
+        assert!(bind(&mut controller, MockRole::Owner, project).is_err());
+        assert!(controller.authorize_fixture_repository(
+            MockRole::Owner, project, File::open(&dir).unwrap(),
+        ).is_err());
+        controller.select_project(MockRole::Owner, project).unwrap();
+        assert!(controller.fixture_project_context(MockRole::Lead, project).is_err());
+        let second = bind(&mut controller, MockRole::Owner, project).unwrap();
+        assert_ne!(first, second);
+        controller.stop(MockRole::Owner, false).unwrap();
+        assert!(controller.fixture_project_context(MockRole::Lead, project).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
