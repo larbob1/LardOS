@@ -5,6 +5,12 @@ mod application_controller;
 mod fixture_disk;
 mod application_store;
 mod task_proposal;
+pub mod repository_knowledge;
+mod repository_inventory;
+mod repository_source_index;
+mod repository_summaries;
+mod repository_retrieval;
+mod repository_invalidation;
 
 use lardos_controller::repository_reader;
 

@@ -16,6 +16,12 @@ pub struct ProjectLease {
     generation: u64,
 }
 
+impl ProjectLease {
+    pub fn project_id(self) -> u64 {
+        self.project
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MockOperation {
     Inspect,

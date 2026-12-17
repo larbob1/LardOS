@@ -341,13 +341,34 @@ impl Supervisor {
         let path = path.to_str().ok_or(BAD)?;
         self.request(&["bind-fixture-repository", &id.to_string(), path]).map(drop)
     }
+    /// Obtain descriptive context without granting repository access.
+    pub fn fixture_context_description(&self, id: u64) -> Result<(u64, String), String> {
+        let reply = self.repository_text_request("fixture-context-description", id, "")?;
+        let (session, description) = reply.split_once('\n').ok_or(BAD)?;
+        let session = session.parse::<u64>().map_err(|_| BAD)?;
+        if session == 0 { return Err(BAD.into()); }
+        Ok((session, description.to_owned()))
+    }
+
+    pub fn read_fixture_context(&self, id: u64, session: u64, request: &str) -> Result<String, String> {
+        self.repository_text_request("read-fixture-context", id, &format!("{session}\n{request}"))
+    }
+
+    pub fn finish_fixture_context(&self, id: u64, session: u64) -> Result<(), String> {
+        self.repository_text_request("finish-fixture-context", id, &session.to_string()).map(drop)
+    }
+
     /// Read one request through the private fixture controller channel.
     pub fn read_fixture_repository(&self, id: u64, request: &str) -> Result<String, String> {
+        self.repository_text_request("read-fixture-repository", id, request)
+    }
+
+    fn repository_text_request(&self, action: &str, id: u64, request: &str) -> Result<String, String> {
         let mut conn = self.0.lock().map_err(|_| BAD)?;
         let seq = conn.seq.checked_add(1).ok_or(BAD)?;
         conn.seq = seq;
         let stream = conn.stream.as_mut().ok_or(BAD)?;
-        let frame = send(stream, seq, &["read-fixture-repository", &id.to_string(), request])
+        let frame = send(stream, seq, &[action, &id.to_string(), request])
             .and_then(|_| receive(stream, seq, 16384, None));
         match frame.as_deref() {
             Ok([status, data]) if status == "ok" => Ok(data.clone()),
@@ -495,9 +516,23 @@ fn serve(mut stream: Channel, engine: Engine, parent: Option<i32>) -> io::Result
                     .map_err(|_| io::Error::other(LOCKED))?;
             }
             if let [action, id, request] = fields.as_slice() {
-                if action == "read-fixture-repository" {
+                if matches!(action.as_str(), "read-fixture-repository" | "read-fixture-context" | "finish-fixture-context")
+                    || (action == "fixture-context-description" && request.is_empty()) {
                     let answer = id.parse::<u64>().map_err(|_| BAD.to_owned())
-                        .and_then(|id| engine.read_fixture_repository(id, request))
+                        .and_then(|id| {
+                            if action == "fixture-context-description" {
+                                engine.fixture_context_description(id)
+                            } else if action == "read-fixture-context" {
+                                let (session, proposal) = request.split_once('\n').ok_or(BAD)?;
+                                let session = session.parse::<u64>().map_err(|_| BAD)?;
+                                engine.read_fixture_context(id, session, proposal)
+                            } else if action == "finish-fixture-context" {
+                                let session = request.parse::<u64>().map_err(|_| BAD)?;
+                                engine.finish_fixture_context(id, session)
+                            } else {
+                                engine.read_fixture_repository(id, request)
+                            }
+                        })
                         .and_then(|text| {
                             if quote(&text).len() > 12000 {
                                 Err("Repository response exceeds channel limit".into())
@@ -626,6 +661,9 @@ mod tests {
         let request = r#"{"tool":"read_file","path":"README.md"}"#;
         assert!(client.read_fixture_repository(1, request).is_err());
         client.bind_fixture_repository(1, &root).unwrap();
+        assert!(client.fixture_context_description(1).is_err());
+        assert!(client.read_fixture_context(1, 1, request).is_err());
+        assert!(client.finish_fixture_context(1, 1).is_err());
         assert_eq!(client.read_fixture_repository(1, request).unwrap(), "fixture content");
         let mut generated = 0;
         let terminal = crate::tool_proposal::repository_dialog(
@@ -651,6 +689,56 @@ mod tests {
         assert!(client.read_fixture_repository(2, request).is_err());
         client.stop().unwrap();
         assert!(client.read_fixture_repository(1, request).is_err());
+        drop(client);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scoped_context_crosses_channel_and_rejects_retired_sessions() {
+        let root = std::env::current_exe().unwrap().parent().unwrap()
+            .join(format!("scoped-context-channel-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        fs::write(root.join("README.md"), "scoped fixture").unwrap();
+        let engine = Engine::open_in(&root).unwrap();
+        engine.select().unwrap();
+        engine.approve(1, Mode::Rehearsal).unwrap();
+        // Test-only injection of a trusted synthetic context. No IPC operation
+        // accepts metadata or paths to create registered-project authority.
+        {
+            let mut c = engine.controller();
+            let (_, project, _) = c.admission.unwrap();
+            c.app.bind_fixture_project_context(
+                super::super::MockRole::Owner, project,
+                fs::File::open(&root).unwrap(), Some("dev".into()), "a".repeat(40),
+            ).unwrap();
+        }
+        let (stream, server) = pair().unwrap();
+        let worker = thread::spawn(move || { let _ = serve(server, engine, None); });
+        let client = Supervisor::connect(Connection {
+            stream: Some(stream), seq: 0, child: None, fixture_thread: Some(worker),
+        }).unwrap();
+        let request = r#"{"tool":"read_file","path":"README.md"}"#;
+        let (first, description) = client.fixture_context_description(1).unwrap();
+        assert!(description.contains(&"a".repeat(40)));
+        assert!(!description.contains(root.to_str().unwrap()));
+        assert!(client.fixture_context_description(1).is_err());
+        assert_eq!(client.read_fixture_context(1, first, request).unwrap(), "scoped fixture");
+        assert!(client.read_fixture_repository(1, request).is_err());
+        client.finish_fixture_context(1, first).unwrap();
+        let (second, _) = client.fixture_context_description(1).unwrap();
+        assert!(second > first);
+        assert!(client.read_fixture_context(1, first, request).is_err());
+        assert!(client.finish_fixture_context(1, first).is_err());
+        assert_eq!(client.read_fixture_context(1, second, request).unwrap(), "scoped fixture");
+        for _ in 0..6 {
+            assert!(client.read_fixture_context(1, second,
+                r#"{"tool":"read_file","path":"../outside"}"#).is_err());
+        }
+        assert_eq!(client.read_fixture_context(1, second, request).unwrap(), "scoped fixture");
+        assert!(client.read_fixture_context(1, second, request).is_err());
+        client.stop().unwrap();
+        assert!(client.read_fixture_context(1, second, request).is_err());
+        assert!(client.finish_fixture_context(1, second).is_err());
         drop(client);
         fs::remove_dir_all(root).unwrap();
     }
