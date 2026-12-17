@@ -107,6 +107,9 @@ pub struct ApplicationController {
     repository_bytes_remaining: u64,
     repository_entries_remaining: u64,
     repository_scans_remaining: u64,
+    inventory_pending: Option<FixtureInventoryApproval>,
+    inventory_active: Option<(FixtureInventoryApproval, lardos_core::repository_budget::InventoryBudget)>,
+    inventory_sequence: u64,
 }
 
 /// Opaque fixture request identifier; never a production authorization token.
@@ -123,6 +126,7 @@ struct FixtureRepositoryRequest {
 
 /// Non-cloneable fixture approval; not a persistent replay ledger.
 pub(crate) struct FixtureInventoryApproval {
+    id: u64,
     project: i64,
     lease: ProjectLease,
     epoch: u64,
@@ -209,6 +213,9 @@ impl ApplicationController {
             repository_bytes_remaining: 0,
             repository_entries_remaining: 0,
             repository_scans_remaining: 0,
+            inventory_pending: None,
+            inventory_active: None,
+            inventory_sequence: 0,
         })
     }
 
@@ -281,6 +288,7 @@ impl ApplicationController {
         self.core.storage_failed();
         self.active = None;
         self.repository = None;
+        self.clear_fixture_inventory();
         self.repository_request = None;
         self.pending = None;
         self.pending_proposal = None;
@@ -316,6 +324,7 @@ impl ApplicationController {
         })?;
         self.active = None;
         self.repository = None;
+        self.clear_fixture_inventory();
         self.repository_request = None;
         self.pending = None;
         self.pending_proposal = None;
@@ -329,6 +338,7 @@ impl ApplicationController {
         let result = self.core.stop(incident);
         self.active = None;
         self.repository = None;
+        self.clear_fixture_inventory();
         self.repository_request = None;
         self.pending = None;
         self.pending_proposal = None;
@@ -420,6 +430,7 @@ impl ApplicationController {
             }
             self.active = None;
             self.repository = None;
+        self.clear_fixture_inventory();
             self.repository_request = None;
         }
         let lease = match self.core.activate(actor, project_id) {
@@ -639,23 +650,48 @@ impl ApplicationController {
     /// No production identity or executable dispatch is established here.
     pub(crate) fn approve_fixture_inventory(
         &mut self, actor: MockRole, project: i64,
-    ) -> Result<FixtureInventoryApproval> {
+    ) -> Result<u64> {
         Self::owner(actor)?;
+        if self.inventory_pending.is_some() || self.inventory_active.is_some() {
+            return Err(ControllerError::InvalidInput);
+        }
         let (_, lease, epoch) = self.fixture_repository_snapshot(MockRole::Lead, project)?;
         let expires = Instant::now().checked_add(std::time::Duration::from_secs(30))
             .ok_or(ControllerError::InvalidInput)?;
-        Ok(FixtureInventoryApproval { project, lease, epoch, expires })
+        let id = self.inventory_sequence.checked_add(1).ok_or(ControllerError::InvalidInput)?;
+        self.inventory_sequence = id;
+        self.inventory_pending = Some(FixtureInventoryApproval { id, project, lease, epoch, expires });
+        Ok(id)
     }
 
-    pub(crate) fn consume_fixture_inventory(
-        &self, actor: MockRole, approval: FixtureInventoryApproval,
-    ) -> Result<lardos_core::repository_budget::InventoryBudget> {
-        if Instant::now() >= approval.expires {
+    pub(crate) fn consume_fixture_inventory(&mut self, actor: MockRole, id: u64) -> Result<()> {
+        Self::lead(actor)?;
+        if self.inventory_active.is_some() {
+            return Err(ControllerError::InvalidInput);
+        }
+        let approval = self.inventory_pending.as_ref().ok_or(ControllerError::InvalidInput)?;
+        if approval.id != id || Instant::now() >= approval.expires {
             return Err(ControllerError::InvalidInput);
         }
         self.validate_inventory_binding(actor, approval.project, &approval.lease, approval.epoch)?;
-        lardos_core::repository_budget::InventoryBudget::new(Instant::now())
-            .map_err(|_| ControllerError::InvalidInput)
+        let budget = lardos_core::repository_budget::InventoryBudget::new(Instant::now())
+            .map_err(|_| ControllerError::InvalidInput)?;
+        let approval = self.inventory_pending.take().ok_or(ControllerError::InvalidInput)?;
+        self.inventory_active = Some((approval, budget));
+        Ok(())
+    }
+
+    pub(crate) fn cancel_fixture_inventory(&mut self, actor: MockRole) -> Result<()> {
+        Self::owner(actor)?;
+        self.clear_fixture_inventory();
+        Ok(())
+    }
+
+    fn clear_fixture_inventory(&mut self) {
+        self.inventory_pending = None;
+        if let Some((_, mut budget)) = self.inventory_active.take() {
+            budget.cancel();
+        }
     }
 
     /// Validate an existing inventory binding. This does not admit a job,

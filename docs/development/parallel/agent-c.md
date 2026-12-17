@@ -49,3 +49,6 @@ Added controller-side validation of existing project lease and binding epoch usi
 
 ## Fixture inventory approval candidate
 Added owner-only approval bound to project, lease, epoch and 30-second expiry; consuming non-cloneable approval transfers ownership and constructs inventory budget after lead binding validation. No dispatch, persistent replay ledger, or production identity. Multiple owner approvals remain possible; controller job exclusivity pending. No compilation/tests executed.
+
+## Controller-owned inventory lifecycle
+Pending approval and active budget now retained in controller, checked monotonic approval ID, exclusive admission, owner cancellation, clearing on repository removal/Stop/fail-closed. No executable dispatch yet. Rebind paths not removing repository and expiry cleanup need review. No compilation/tests executed.
