@@ -926,6 +926,29 @@ mod remediation_tests {
     }
 
     #[test]
+    fn ticketed_repository_requests_are_single_use_and_revoked_on_rebind() {
+        let (mut controller, project) = fixture();
+        let root = std::env::temp_dir().join(format!("lardos-ticket-test-{}-{:?}",
+            std::process::id(), std::thread::current().id()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("sample.txt"), "fixture").unwrap();
+        controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
+        let raw = r#"{"tool":"read_file","path":"sample.txt"}"#;
+        assert!(controller.admit_fixture_repository_request(MockRole::Worker, project, raw).is_err());
+        let ticket = controller.admit_fixture_repository_request(MockRole::Lead, project, raw).unwrap();
+        assert!(controller.admit_fixture_repository_request(MockRole::Lead, project, raw).is_err());
+        assert_eq!(controller.execute_fixture_repository_request(MockRole::Lead, project, ticket).unwrap(), "fixture");
+        assert!(controller.execute_fixture_repository_request(MockRole::Lead, project, ticket).is_err());
+        let stale = controller.admit_fixture_repository_request(MockRole::Lead, project, raw).unwrap();
+        controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
+        assert!(controller.execute_fixture_repository_request(MockRole::Lead, project, stale).is_err());
+        let stopped = controller.admit_fixture_repository_request(MockRole::Lead, project, raw).unwrap();
+        controller.stop(MockRole::Owner, false).unwrap();
+        assert!(controller.execute_fixture_repository_request(MockRole::Lead, project, stopped).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn fixture_repository_reads_follow_active_project_and_stop() {
         let (mut controller, project) = fixture();
         let stamp = std::time::SystemTime::now()
