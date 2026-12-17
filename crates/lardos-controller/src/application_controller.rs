@@ -476,6 +476,32 @@ impl ApplicationController {
         Ok((context, prompt))
     }
 
+    /// Revalidate a foreground result immediately before delivery.
+    /// The trusted caller must retain the issued context outside model output.
+    pub fn validate_fixture_context(
+        &self, actor: MockRole, issued: &ProjectContext,
+    ) -> Result<()> {
+        let project = i64::try_from(issued.project_id())
+            .map_err(|_| ControllerError::InvalidInput)?;
+        let current = self.fixture_project_context(actor, project)?;
+        if &current != issued {
+            return Err(ControllerError::WrongProject);
+        }
+        Ok(())
+    }
+
+    /// Accept bounded inert model text only for the current activation.
+    /// Delivery must remain serialized with project selection and Stop.
+    pub fn finish_fixture_project_chat(
+        &self, actor: MockRole, issued: &ProjectContext, response: String,
+    ) -> Result<String> {
+        self.validate_fixture_context(actor, issued)?;
+        if response.len() > 64 * 1024 {
+            return Err(ControllerError::InvalidInput);
+        }
+        Ok(response)
+    }
+
     /// Candidate scoped dispatch. The issued context is retained by trusted
     /// caller code, never reconstructed from model output.
     pub fn read_fixture_context_request(
@@ -1014,6 +1040,15 @@ mod remediation_tests {
         assert!(controller.fixture_project_context(MockRole::Lead, project).is_err());
         let second = bind(&mut controller, MockRole::Owner, project).unwrap();
         assert_ne!(first, second);
+        assert!(controller.finish_fixture_project_chat(
+            MockRole::Lead, &first, "late".into(),
+        ).is_err());
+        assert_eq!(controller.finish_fixture_project_chat(
+            MockRole::Lead, &second, "current".into(),
+        ).unwrap(), "current");
+        assert!(controller.finish_fixture_project_chat(
+            MockRole::Lead, &second, "x".repeat(65537),
+        ).is_err());
         std::fs::write(dir.join("README.md"), "scoped").unwrap();
         let request = r#"{"tool":"read_file","path":"README.md"}"#;
         assert!(controller.read_fixture_context_request(MockRole::Lead, &first, request).is_err());
@@ -1022,7 +1057,16 @@ mod remediation_tests {
         assert!(controller.read_fixture_repository(MockRole::Lead, project, request).is_err());
         assert!(controller.read_fixture_context_request(MockRole::Lead, &second,
             r#"{"tool":"run_checks","suite":"tests"}"#).is_err());
+        let other = controller.create_project(MockRole::Owner, "Other context", "").unwrap();
+        controller.select_project(MockRole::Owner, other).unwrap();
+        assert!(controller.finish_fixture_project_chat(
+            MockRole::Lead, &second, "late".into(),
+        ).is_err());
+        let third = bind(&mut controller, MockRole::Owner, other).unwrap();
         controller.stop(MockRole::Owner, false).unwrap();
+        assert!(controller.finish_fixture_project_chat(
+            MockRole::Lead, &third, "stopped".into(),
+        ).is_err());
         assert!(controller.fixture_project_context(MockRole::Lead, project).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
