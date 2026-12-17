@@ -611,6 +611,32 @@ impl ApplicationController {
         Ok(report)
     }
 
+    /// Owner-only synthetic reconciliation of durable metadata.
+    /// Does not authenticate real observations or grant restart authority.
+    pub(crate) fn reconcile_persisted_fixture_update(
+        &mut self, actor: MockRole, scope: crate::repository_sync::Scope,
+        observed: crate::repository_sync::FixtureRef, dirty: bool,
+    ) -> Result<crate::repository_sync::Status> {
+        Self::owner(actor)?;
+        if self.mode() != Mode::SecurityLockdown || self.active.is_some()
+            || self.sync_lease.is_some() || self.sync_fixture.is_some() {
+            return Err(ControllerError::Busy);
+        }
+        let (remote, record) = match self.store.load_sync_recovery() {
+            Ok(Some(value)) => value,
+            Ok(None) => return Err(ControllerError::WrongProject),
+            Err(error) => return Err(self.fail_closed(error.into())),
+        };
+        if record.request().scope != scope {
+            return Err(ControllerError::WrongProject);
+        }
+        record.classify(&observed, dirty).map_err(|_| ControllerError::InvalidInput)?;
+        match self.store.resolve_sync_recovery(&remote, &record, &observed, dirty) {
+            Ok(status) => Ok(status),
+            Err(error) => Err(self.fail_closed(error.into())),
+        }
+    }
+
     /// Poll synthetic revision metadata. Missing scope invalidates cached knowledge.
     pub fn fixture_knowledge_state(
         &self, actor: MockRole, scope: crate::repository_sync::Scope,
