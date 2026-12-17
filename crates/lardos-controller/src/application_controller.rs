@@ -509,9 +509,10 @@ impl ApplicationController {
         let request = self.repository_request.take().ok_or(ControllerError::InvalidInput)?;
         self.repository_preflight(actor, project, &request.proposal)?;
         use lardos_core::repository_budget::{RepositoryBudget, RepositoryJob};
-        let remaining = request.expires_at.saturating_sub(self.clock.elapsed().as_secs());
+        let remaining = std::time::Duration::from_secs(request.expires_at)
+            .saturating_sub(self.clock.elapsed());
         let mut job = RepositoryJob::new(RepositoryBudget {
-            wall_time: std::time::Duration::from_secs(remaining),
+            wall_time: remaining,
             input_bytes: 64 * 1024,
             output_bytes: 64 * 1024,
             entries: 256,
