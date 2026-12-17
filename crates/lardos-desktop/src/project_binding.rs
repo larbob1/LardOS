@@ -109,3 +109,85 @@ pub(crate) fn fixture_snapshot() -> ProjectSnapshot {
         ]),
     }
 }
+
+/// Presentation cache for registered projects only. Never grants authority.
+#[derive(Debug, Default)]
+pub(crate) struct RegisteredProjects {
+    latest: Option<ProjectSnapshot>,
+    required_revision: u64,
+    available: bool,
+}
+
+impl RegisteredProjects {
+    /// Called only for a controller-confirmed committed registration.
+    pub(crate) fn registration_committed(&mut self, revision: u64) {
+        self.required_revision = self.required_revision.max(revision);
+        if self.latest.as_ref().map_or(true, |s| s.revision < self.required_revision) {
+            self.available = false;
+        }
+    }
+
+    pub(crate) fn refresh(&mut self, snapshot: ProjectSnapshot) -> bool {
+        if snapshot.revision < self.required_revision
+            || self.latest.as_ref().is_some_and(|s| snapshot.revision < s.revision) {
+            return false;
+        }
+        match &snapshot.projects {
+            ProjectList::Unavailable => {
+                self.available = false;
+                false
+            }
+            ProjectList::Ready(tiles) => {
+                let mut ids = std::collections::HashSet::new();
+                if tiles.iter().any(|tile| !ids.insert(&tile.id)) {
+                    self.available = false;
+                    return false;
+                }
+                if self.latest.as_ref().is_some_and(|s| s.revision == snapshot.revision && s != &snapshot) {
+                    self.available = false;
+                    return false;
+                }
+                self.latest = Some(snapshot);
+                self.available = true;
+                true
+            }
+        }
+    }
+
+    pub(crate) fn visible(&self) -> &[ProjectTile] {
+        if self.available {
+            if let Some(ProjectSnapshot { projects: ProjectList::Ready(tiles), .. }) = &self.latest {
+                return tiles;
+            }
+        }
+        &[]
+    }
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+
+    #[test]
+    fn registration_requires_fresh_snapshot() {
+        let mut state = RegisteredProjects::default();
+        let mut snapshot = fixture_snapshot();
+        assert!(state.refresh(snapshot.clone()));
+        assert_eq!(state.visible().len(), 2);
+        state.registration_committed(1);
+        assert!(state.visible().is_empty());
+        assert!(!state.refresh(snapshot.clone()));
+        snapshot.revision = 1;
+        assert!(state.refresh(snapshot));
+        assert_eq!(state.visible().len(), 2);
+    }
+
+    #[test]
+    fn unavailable_does_not_reset_revision_floor() {
+        let mut state = RegisteredProjects::default();
+        state.registration_committed(4);
+        assert!(!state.refresh(ProjectSnapshot { revision: 4, projects: ProjectList::Unavailable }));
+        assert!(!state.refresh(fixture_snapshot()));
+        assert!(state.visible().is_empty());
+    }
+}
