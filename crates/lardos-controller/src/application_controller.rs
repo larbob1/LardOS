@@ -459,6 +459,22 @@ impl ApplicationController {
         Ok(fixture.fetched().to_vec())
     }
 
+
+    /// Compare supplied synthetic local metadata against the scoped fetched snapshot.
+    /// Results are informational, never evidence authorizing a local update.
+    pub fn compare_fixture_remote(
+        &self, actor: MockRole, scope: crate::repository_sync::Scope,
+        local: &[crate::repository_sync::FixtureRef],
+    ) -> Result<Vec<crate::repository_sync::BranchComparison>> {
+        Self::lead(actor)?;
+        self.require_ready()?;
+        let project = i64::try_from(scope.project).map_err(|_| ControllerError::InvalidInput)?;
+        self.read_scope(actor, project)?;
+        let fixture = self.sync_fixture.as_ref().filter(|f| f.scope() == scope)
+            .ok_or(ControllerError::WrongProject)?;
+        fixture.compare(local).map_err(|_| ControllerError::InvalidInput)
+    }
+
     /// Bind a controller-supplied directory handle to the active synthetic project.
     /// Fixture roles are not authenticated production authority.
     pub fn authorize_fixture_repository(
