@@ -102,6 +102,8 @@ pub struct ApplicationController {
     clock: Instant,
     _fixture_lease: Option<FixtureLease>,
     repository: Option<(i64, File)>,
+    sync_fixture: Option<crate::repository_sync::FixtureFetch>,
+    sync_generation: u64,
     repository_context: Option<ProjectContext>,
     repository_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     repository_request: Option<FixtureRepositoryRequest>,
@@ -198,6 +200,8 @@ impl ApplicationController {
             clock: Instant::now(),
             _fixture_lease: lease,
             repository: None,
+            sync_fixture: None,
+            sync_generation: 0,
             repository_context: None,
             repository_cancel: None,
             repository_request: None,
@@ -281,6 +285,7 @@ impl ApplicationController {
         self.core.storage_failed();
         self.active = None;
         self.repository = None;
+        self.sync_fixture = None;
         self.revoke_repository_context();
         self.repository_request = None;
         self.pending = None;
@@ -317,6 +322,7 @@ impl ApplicationController {
         })?;
         self.active = None;
         self.repository = None;
+        self.sync_fixture = None;
         self.revoke_repository_context();
         self.repository_request = None;
         self.pending = None;
@@ -331,6 +337,7 @@ impl ApplicationController {
         let result = self.core.stop(incident);
         self.active = None;
         self.repository = None;
+        self.sync_fixture = None;
         self.revoke_repository_context();
         self.repository_request = None;
         self.pending = None;
@@ -418,6 +425,7 @@ impl ApplicationController {
     pub fn select_project(&mut self, actor: MockRole, project: i64) -> Result<()> {
         Self::owner(actor)?;
         self.require_ready()?;
+        if self.sync_fixture.as_ref().is_some_and(|f| f.needs_reconciliation()) { return Err(ControllerError::Busy); }
         self.expire_admission(self.clock.elapsed().as_secs())?;
         if self.pending.is_some() {
             return Err(ControllerError::Busy);
@@ -432,6 +440,7 @@ impl ApplicationController {
             }
             self.active = None;
             self.repository = None;
+        self.sync_fixture = None;
         self.revoke_repository_context();
             self.repository_request = None;
         }
@@ -449,6 +458,166 @@ impl ApplicationController {
         Ok(())
     }
 
+    /// Owner seeds a synthetic remote; no actual Git or network operation.
+    pub fn configure_fixture_fetch(
+        &mut self, actor: MockRole, project: i64, repository: u64, remote_id: u64,
+        refs: Vec<crate::repository_sync::FixtureRef>,
+    ) -> Result<crate::repository_sync::Scope> {
+        Self::owner(actor)?;
+        self.require_ready()?;
+        // Keep synthetic synchronization isolated from bound read contexts until revision invalidation is wired.
+        if self.repository_context.is_some() { return Err(ControllerError::Busy); }
+        if self.sync_fixture.as_ref().is_some_and(|f| f.needs_reconciliation()) {
+            return Err(ControllerError::Busy);
+        }
+        if self.active_project() != Some(project) {
+            return Err(ControllerError::WrongProject);
+        }
+        let generation = self.sync_generation.checked_add(1)
+            .ok_or(ControllerError::InvalidInput)?;
+        let scope = crate::repository_sync::Scope {
+            project: u64::try_from(project).map_err(|_| ControllerError::InvalidInput)?,
+            repository,
+            lease_generation: generation,
+        };
+        let fixture = crate::repository_sync::FixtureFetch::new(scope, remote_id, refs)
+            .map_err(|_| ControllerError::InvalidInput)?;
+        self.sync_generation = generation;
+        self.sync_fixture = Some(fixture);
+        Ok(scope)
+    }
+
+    /// Manually invoked synthetic fetch, with controller-owned clock and scope.
+    pub fn fetch_fixture_remote(
+        &mut self, actor: MockRole, request: &crate::repository_sync::Request,
+    ) -> Result<crate::repository_sync::Report> {
+        Self::lead(actor)?;
+        self.require_ready()?;
+        let project = i64::try_from(request.scope.project)
+            .map_err(|_| ControllerError::InvalidInput)?;
+        self.read_scope(actor, project)?;
+        let now = self.clock.elapsed().as_secs();
+        let fixture = self.sync_fixture.as_mut().ok_or(ControllerError::WrongProject)?;
+        Ok(fixture.fetch(request, now))
+    }
+
+    pub fn fetched_fixture_refs(
+        &self, actor: MockRole, scope: crate::repository_sync::Scope,
+    ) -> Result<Vec<crate::repository_sync::FixtureRef>> {
+        Self::lead(actor)?;
+        self.require_ready()?;
+        let project = i64::try_from(scope.project).map_err(|_| ControllerError::InvalidInput)?;
+        self.read_scope(actor, project)?;
+        let fixture = self.sync_fixture.as_ref().filter(|f| f.scope() == scope)
+            .ok_or(ControllerError::WrongProject)?;
+        fixture.fetched().map(|refs| refs.to_vec()).map_err(|_| ControllerError::InvalidInput)
+    }
+
+
+    /// Compare supplied synthetic local metadata against the scoped fetched snapshot.
+    /// Results are informational, never evidence authorizing a local update.
+    pub fn compare_fixture_remote(
+        &self, actor: MockRole, scope: crate::repository_sync::Scope,
+        local: &[crate::repository_sync::FixtureRef],
+    ) -> Result<Vec<crate::repository_sync::BranchComparison>> {
+        Self::lead(actor)?;
+        self.require_ready()?;
+        let project = i64::try_from(scope.project).map_err(|_| ControllerError::InvalidInput)?;
+        self.read_scope(actor, project)?;
+        let fixture = self.sync_fixture.as_ref().filter(|f| f.scope() == scope)
+            .ok_or(ControllerError::WrongProject)?;
+        fixture.compare(local).map_err(|_| ControllerError::InvalidInput)
+    }
+
+
+    /// Configure synthetic local state and ancestry evidence as the fixture owner.
+    pub fn seed_fixture_local_revision(
+        &mut self, actor: MockRole, scope: crate::repository_sync::Scope,
+        local: crate::repository_sync::FixtureRef, dirty: bool,
+        fast_forward: Option<(crate::repository_sync::Revision, crate::repository_sync::Revision)>,
+    ) -> Result<()> {
+        Self::owner(actor)?;
+        self.require_ready()?;
+        let fixture = self.sync_fixture.as_mut().filter(|f| f.scope() == scope)
+            .ok_or(ControllerError::WrongProject)?;
+        fixture.seed_local(local, dirty, fast_forward).map_err(|_| ControllerError::InvalidInput)
+    }
+
+    pub fn approve_fixture_revision_update(
+        &mut self, actor: MockRole, request: &crate::repository_sync::Request,
+    ) -> Result<()> {
+        Self::owner(actor)?;
+        self.require_ready()?;
+        let now = self.clock.elapsed().as_secs();
+        let fixture = self.sync_fixture.as_mut().filter(|f| f.scope() == request.scope)
+            .ok_or(ControllerError::WrongProject)?;
+        fixture.approve_update(request, now).map_err(|_| ControllerError::InvalidInput)
+    }
+
+    /// Changes synthetic metadata only; no checkout or filesystem write.
+    pub fn update_fixture_revision(
+        &mut self, actor: MockRole, request: &crate::repository_sync::Request,
+    ) -> Result<crate::repository_sync::Report> {
+        Self::lead(actor)?;
+        self.require_ready()?;
+        let project = i64::try_from(request.scope.project).map_err(|_| ControllerError::InvalidInput)?;
+        self.read_scope(actor, project)?;
+        let now = self.clock.elapsed().as_secs();
+        let fixture = self.sync_fixture.as_mut().filter(|f| f.scope() == request.scope)
+            .ok_or(ControllerError::WrongProject)?;
+        Ok(fixture.update(request, now))
+    }
+
+    pub fn fixture_local_revision(
+        &self, actor: MockRole, scope: crate::repository_sync::Scope,
+    ) -> Result<Option<crate::repository_sync::FixtureRef>> {
+        Self::lead(actor)?;
+        self.require_ready()?;
+        let project = i64::try_from(scope.project).map_err(|_| ControllerError::InvalidInput)?;
+        self.read_scope(actor, project)?;
+        let fixture = self.sync_fixture.as_ref().filter(|f| f.scope() == scope)
+            .ok_or(ControllerError::WrongProject)?;
+        fixture.local().map(|local| local.cloned()).map_err(|_| ControllerError::InvalidInput)
+    }
+
+
+    /// Synthetic interruption injection, restricted to the fixture owner.
+    pub fn interrupt_fixture_update(
+        &mut self, actor: MockRole, request: &crate::repository_sync::Request,
+    ) -> Result<crate::repository_sync::Report> {
+        Self::owner(actor)?;
+        self.require_ready()?;
+        let now = self.clock.elapsed().as_secs();
+        let fixture = self.sync_fixture.as_mut().filter(|f| f.scope() == request.scope)
+            .ok_or(ControllerError::WrongProject)?;
+        fixture.interrupt_update(request, now).map_err(|_| ControllerError::InvalidInput)
+    }
+
+    pub fn reconcile_fixture_update(
+        &mut self, actor: MockRole, scope: crate::repository_sync::Scope,
+        observed: crate::repository_sync::FixtureRef, dirty: bool,
+    ) -> Result<crate::repository_sync::Report> {
+        Self::owner(actor)?;
+        self.require_ready()?;
+        let fixture = self.sync_fixture.as_mut().filter(|f| f.scope() == scope)
+            .ok_or(ControllerError::WrongProject)?;
+        fixture.reconcile(observed, dirty).map_err(|_| ControllerError::InvalidInput)
+    }
+
+
+    /// Poll synthetic revision metadata. Missing scope invalidates cached knowledge.
+    pub fn fixture_knowledge_state(
+        &self, actor: MockRole, scope: crate::repository_sync::Scope,
+    ) -> Result<crate::repository_sync::KnowledgeState> {
+        Self::lead(actor)?;
+        self.require_ready()?;
+        let project = i64::try_from(scope.project).map_err(|_| ControllerError::InvalidInput)?;
+        self.read_scope(actor, project)?;
+        let fixture = self.sync_fixture.as_ref().filter(|f| f.scope() == scope)
+            .ok_or(ControllerError::WrongProject)?;
+        Ok(fixture.knowledge_state())
+    }
+
     /// Bind a controller-supplied directory handle to the active synthetic project.
     /// Fixture roles are not authenticated production authority.
     pub fn authorize_fixture_repository(
@@ -456,6 +625,7 @@ impl ApplicationController {
     ) -> Result<()> {
         Self::owner(actor)?;
         self.require_ready()?;
+        if self.sync_fixture.as_ref().is_some_and(|f| f.needs_reconciliation()) { return Err(ControllerError::Busy); }
         if self.active_project() != Some(project) {
             return Err(ControllerError::WrongProject);
         }
@@ -464,6 +634,7 @@ impl ApplicationController {
         }
         self.repository_request = None;
         if self.repository_context.is_some() { return Err(ControllerError::Busy); }
+        self.sync_fixture = None;
         self.repository = Some((project, root));
         Ok(())
     }
