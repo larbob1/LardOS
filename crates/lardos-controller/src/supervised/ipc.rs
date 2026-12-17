@@ -694,6 +694,50 @@ mod tests {
     }
 
     #[test]
+    fn scoped_context_crosses_channel_and_rejects_retired_sessions() {
+        let root = std::env::current_exe().unwrap().parent().unwrap()
+            .join(format!("scoped-context-channel-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        fs::write(root.join("README.md"), "scoped fixture").unwrap();
+        let engine = Engine::open_in(&root).unwrap();
+        engine.select().unwrap();
+        engine.approve(1, Mode::Rehearsal).unwrap();
+        // Test-only injection of a trusted synthetic context. No IPC operation
+        // accepts metadata or paths to create registered-project authority.
+        {
+            let mut c = engine.controller();
+            let (_, project, _) = c.admission.unwrap();
+            c.app.bind_fixture_project_context(
+                super::super::MockRole::Owner, project,
+                fs::File::open(&root).unwrap(), Some("dev".into()), "a".repeat(40),
+            ).unwrap();
+        }
+        let (stream, server) = pair().unwrap();
+        let worker = thread::spawn(move || { serve(server, engine, None).unwrap(); });
+        let client = Supervisor::connect(Connection {
+            stream: Some(stream), seq: 0, child: None, fixture_thread: Some(worker),
+        }).unwrap();
+        let request = r#"{"tool":"read_file","path":"README.md"}"#;
+        let (first, description) = client.fixture_context_description(1).unwrap();
+        assert!(description.contains(&"a".repeat(40)));
+        assert!(!description.contains(root.to_str().unwrap()));
+        assert!(client.fixture_context_description(1).is_err());
+        assert_eq!(client.read_fixture_context(1, first, request).unwrap(), "scoped fixture");
+        assert!(client.read_fixture_repository(1, request).is_err());
+        client.finish_fixture_context(1, first).unwrap();
+        let (second, _) = client.fixture_context_description(1).unwrap();
+        assert!(second > first);
+        assert!(client.read_fixture_context(1, first, request).is_err());
+        assert!(client.finish_fixture_context(1, first).is_err());
+        assert_eq!(client.read_fixture_context(1, second, request).unwrap(), "scoped fixture");
+        client.stop().unwrap();
+        assert!(client.read_fixture_context(1, second, request).is_err());
+        assert!(client.finish_fixture_context(1, second).is_err());
+        drop(client);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn private_channel_never_accepts_evidence_roles_or_arbitrary_effects() {
         let path = std::env::current_exe()
             .unwrap()
