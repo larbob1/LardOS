@@ -442,6 +442,25 @@ impl ApplicationController {
         Ok(())
     }
 
+    /// Atomic candidate selection for an independently resolved fixture record.
+    /// Only trusted controller integration may supply the opened root and
+    /// verified metadata. This is not a production registration API.
+    pub(crate) fn select_fixture_project_context(
+        &mut self, actor: MockRole, project: i64, root: File,
+        branch: Option<String>, revision: String,
+    ) -> Result<ProjectContext> {
+        Self::owner(actor)?;
+        self.require_ready()?;
+        if project <= 0 || !root.metadata().map_err(StoreError::from)?.is_dir() {
+            return Err(ControllerError::InvalidInput);
+        }
+        self.select_project(actor, project)?;
+        match self.bind_fixture_project_context(actor, project, root, branch, revision) {
+            Ok(context) => Ok(context),
+            Err(error) => Err(self.fail_closed(error)),
+        }
+    }
+
     /// Synthetic registration adapter: the trusted caller supplies a resolved
     /// project identity and directory handle. No model-supplied path is accepted.
     /// Production registration and independent authorization are not implemented.
