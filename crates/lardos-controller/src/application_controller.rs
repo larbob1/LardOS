@@ -103,6 +103,7 @@ pub struct ApplicationController {
     repository: Option<(i64, File)>,
     sync_fixture: Option<crate::repository_sync::FixtureFetch>,
     sync_generation: u64,
+    sync_lease: Option<ProjectLease>,
 }
 
 impl ApplicationController {
@@ -181,6 +182,7 @@ impl ApplicationController {
             repository: None,
             sync_fixture: None,
             sync_generation: 0,
+            sync_lease: None,
         })
     }
 
@@ -254,6 +256,7 @@ impl ApplicationController {
         self.active = None;
         self.repository = None;
         self.sync_fixture = None;
+        self.sync_lease = None;
         self.pending = None;
         self.pending_proposal = None;
         // Preserve both errors while keeping the instance permanently locked.
@@ -289,6 +292,7 @@ impl ApplicationController {
         self.active = None;
         self.repository = None;
         self.sync_fixture = None;
+        self.sync_lease = None;
         self.pending = None;
         self.pending_proposal = None;
         self.commit_latch(next)
@@ -302,6 +306,7 @@ impl ApplicationController {
         self.active = None;
         self.repository = None;
         self.sync_fixture = None;
+        self.sync_lease = None;
         self.pending = None;
         self.pending_proposal = None;
         match result {
@@ -396,6 +401,7 @@ impl ApplicationController {
             self.active = None;
             self.repository = None;
             self.sync_fixture = None;
+            self.sync_lease = None;
         }
         let lease = match self.core.activate(actor, project_id) {
             Ok(lease) => lease,
@@ -435,16 +441,26 @@ impl ApplicationController {
         let fixture = crate::repository_sync::FixtureFetch::new(scope, remote_id, refs)
             .map_err(|_| ControllerError::InvalidInput)?;
         self.sync_generation = generation;
+        self.sync_lease = self.active.as_ref().map(|(_, lease)| lease.clone());
         self.sync_fixture = Some(fixture);
         Ok(scope)
     }
 
     /// Manually invoked synthetic fetch, with controller-owned clock and scope.
+    /// The fixture generation is correlation only; authority follows activation.
+    fn require_sync_lease(&self) -> Result<()> {
+        match (&self.active, &self.sync_lease) {
+            (Some((_, active)), Some(bound)) if active == bound => Ok(()),
+            _ => Err(ControllerError::WrongProject),
+        }
+    }
+
     pub fn fetch_fixture_remote(
         &mut self, actor: MockRole, request: &crate::repository_sync::Request,
     ) -> Result<crate::repository_sync::Report> {
         Self::lead(actor)?;
         self.require_ready()?;
+        self.require_sync_lease()?;
         let project = i64::try_from(request.scope.project)
             .map_err(|_| ControllerError::InvalidInput)?;
         self.read_scope(actor, project)?;
@@ -458,6 +474,7 @@ impl ApplicationController {
     ) -> Result<Vec<crate::repository_sync::FixtureRef>> {
         Self::lead(actor)?;
         self.require_ready()?;
+        self.require_sync_lease()?;
         let project = i64::try_from(scope.project).map_err(|_| ControllerError::InvalidInput)?;
         self.read_scope(actor, project)?;
         let fixture = self.sync_fixture.as_ref().filter(|f| f.scope() == scope)
@@ -474,6 +491,7 @@ impl ApplicationController {
     ) -> Result<Vec<crate::repository_sync::BranchComparison>> {
         Self::lead(actor)?;
         self.require_ready()?;
+        self.require_sync_lease()?;
         let project = i64::try_from(scope.project).map_err(|_| ControllerError::InvalidInput)?;
         self.read_scope(actor, project)?;
         let fixture = self.sync_fixture.as_ref().filter(|f| f.scope() == scope)
@@ -490,6 +508,7 @@ impl ApplicationController {
     ) -> Result<()> {
         Self::owner(actor)?;
         self.require_ready()?;
+        self.require_sync_lease()?;
         let fixture = self.sync_fixture.as_mut().filter(|f| f.scope() == scope)
             .ok_or(ControllerError::WrongProject)?;
         fixture.seed_local(local, dirty, fast_forward).map_err(|_| ControllerError::InvalidInput)
@@ -500,6 +519,7 @@ impl ApplicationController {
     ) -> Result<()> {
         Self::owner(actor)?;
         self.require_ready()?;
+        self.require_sync_lease()?;
         let now = self.clock.elapsed().as_secs();
         let fixture = self.sync_fixture.as_mut().filter(|f| f.scope() == request.scope)
             .ok_or(ControllerError::WrongProject)?;
@@ -512,6 +532,7 @@ impl ApplicationController {
     ) -> Result<crate::repository_sync::Report> {
         Self::lead(actor)?;
         self.require_ready()?;
+        self.require_sync_lease()?;
         let project = i64::try_from(request.scope.project).map_err(|_| ControllerError::InvalidInput)?;
         self.read_scope(actor, project)?;
         let now = self.clock.elapsed().as_secs();
@@ -525,6 +546,7 @@ impl ApplicationController {
     ) -> Result<Option<crate::repository_sync::FixtureRef>> {
         Self::lead(actor)?;
         self.require_ready()?;
+        self.require_sync_lease()?;
         let project = i64::try_from(scope.project).map_err(|_| ControllerError::InvalidInput)?;
         self.read_scope(actor, project)?;
         let fixture = self.sync_fixture.as_ref().filter(|f| f.scope() == scope)
@@ -539,6 +561,7 @@ impl ApplicationController {
     ) -> Result<crate::repository_sync::Report> {
         Self::owner(actor)?;
         self.require_ready()?;
+        self.require_sync_lease()?;
         let now = self.clock.elapsed().as_secs();
         let fixture = self.sync_fixture.as_mut().filter(|f| f.scope() == request.scope)
             .ok_or(ControllerError::WrongProject)?;
@@ -551,6 +574,7 @@ impl ApplicationController {
     ) -> Result<crate::repository_sync::Report> {
         Self::owner(actor)?;
         self.require_ready()?;
+        self.require_sync_lease()?;
         let fixture = self.sync_fixture.as_mut().filter(|f| f.scope() == scope)
             .ok_or(ControllerError::WrongProject)?;
         fixture.reconcile(observed, dirty).map_err(|_| ControllerError::InvalidInput)
@@ -563,6 +587,7 @@ impl ApplicationController {
     ) -> Result<crate::repository_sync::KnowledgeState> {
         Self::lead(actor)?;
         self.require_ready()?;
+        self.require_sync_lease()?;
         let project = i64::try_from(scope.project).map_err(|_| ControllerError::InvalidInput)?;
         self.read_scope(actor, project)?;
         let fixture = self.sync_fixture.as_ref().filter(|f| f.scope() == scope)
@@ -587,6 +612,7 @@ impl ApplicationController {
             return Err(ControllerError::InvalidInput);
         }
         self.sync_fixture = None;
+        self.sync_lease = None;
         self.repository = Some((project, root));
         Ok(())
     }
