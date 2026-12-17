@@ -163,6 +163,25 @@ pub struct FixtureRef {
 
 pub const MAX_FIXTURE_REFS: usize = 128;
 
+
+ /// Pollable synthetic metadata; never a durable index publication token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnowledgeState {
+    pub scope: Scope,
+    pub generation: u64,
+    pub local: Option<FixtureRef>,
+    pub usable: bool,
+    pub remote_fetched: bool,
+}
+
+impl KnowledgeState {
+    /// A consumer must match scope, generation and exact immutable revision.
+    pub fn matches(&self, scope: Scope, generation: u64, revision: Revision) -> bool {
+        self.usable && self.scope == scope && self.generation == generation
+            && self.local.as_ref().is_some_and(|r| r.revision == revision)
+    }
+}
+
 pub(crate) struct FixtureFetch {
     scope: Scope,
     remote_id: u64,
@@ -175,6 +194,7 @@ pub(crate) struct FixtureFetch {
     approval: Option<Request>,
     uncertain: Option<Request>,
     has_fetch: bool,
+    knowledge_generation: u64,
 }
 
 impl FixtureFetch {
@@ -196,7 +216,23 @@ impl FixtureFetch {
                 return Err(SyncError::InvalidRevision);
             }
         }
-        Ok(Self { scope, remote_id, remote, fetched: Vec::new(), last_id: 0, local: None, dirty: true, fast_forward: None, approval: None, uncertain: None, has_fetch: false })
+        Ok(Self { scope, remote_id, remote, fetched: Vec::new(), last_id: 0, local: None, dirty: true, fast_forward: None, approval: None, uncertain: None, has_fetch: false, knowledge_generation: 0 })
+    }
+
+    fn bump_knowledge(&mut self) -> Result<(), SyncError> {
+        self.knowledge_generation = self.knowledge_generation.checked_add(1)
+            .ok_or(SyncError::ResourceLimit)?;
+        Ok(())
+    }
+
+    pub(crate) fn knowledge_state(&self) -> KnowledgeState {
+        KnowledgeState {
+            scope: self.scope,
+            generation: self.knowledge_generation,
+            local: self.local.clone(),
+            usable: self.local.is_some() && !self.dirty && self.uncertain.is_none(),
+            remote_fetched: self.has_fetch && self.uncertain.is_none(),
+        }
     }
 
     pub(crate) fn scope(&self) -> Scope { self.scope }
@@ -240,6 +276,7 @@ impl FixtureFetch {
                 return Err(SyncError::InvalidRevision);
             }
         }
+        self.bump_knowledge()?;
         self.local = Some(local);
         self.dirty = dirty;
         self.fast_forward = fast_forward;
@@ -286,6 +323,7 @@ impl FixtureFetch {
             let Operation::UpdateLocal { target, .. } = &request.operation else {
                 return Err(SyncError::Unauthorized);
             };
+            self.bump_knowledge()?;
             let local = self.local.as_mut().ok_or(SyncError::ReconciliationRequired)?;
             local.revision = *target;
             self.last_id = request.id;
@@ -309,6 +347,7 @@ impl FixtureFetch {
         if self.approval.as_ref() != Some(request) {
             return Err(SyncError::Unauthorized);
         }
+        self.bump_knowledge()?;
         self.last_id = request.id;
         self.approval = None;
         self.fast_forward = None;
@@ -336,6 +375,7 @@ impl FixtureFetch {
         let report = Report { request_id: request.id, scope: request.scope,
             status: if completed { Status::Completed } else { Status::Cancelled },
             effects: if completed { Effects::Known } else { Effects::Absent } };
+        self.bump_knowledge()?;
         self.local = Some(observed);
         self.dirty = false;
         self.uncertain = None;
