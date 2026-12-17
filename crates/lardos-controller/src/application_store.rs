@@ -271,6 +271,9 @@ impl ApplicationStore {
                 branch.as_str(), expected, target, project, branch.as_str(), expected],
         )?;
         if count != 1 { return Err(StoreError::NotAvailable); }
+        if tx.execute("UPDATE registry_revision SET revision=revision+1 WHERE singleton=1 AND revision<9223372036854775807", [])? != 1 {
+            return Err(StoreError::InvalidSchema);
+        }
         tx.commit()?;
         Ok(())
     }
@@ -330,6 +333,9 @@ impl ApplicationStore {
         if count != 1 { return Err(StoreError::NotAvailable); }
         if tx.execute("DELETE FROM sync_recovery WHERE singleton=1 AND project_id=? AND remote_url=?",
             params![project, remote])? != 1 { return Err(StoreError::NotAvailable); }
+        if tx.execute("UPDATE registry_revision SET revision=revision+1 WHERE singleton=1 AND revision<9223372036854775807", [])? != 1 {
+            return Err(StoreError::InvalidSchema);
+        }
         tx.commit()?;
         Ok(status)
     }
@@ -339,7 +345,7 @@ impl ApplicationStore {
         match version {
             // Existing disposable fixtures cannot perform durable synchronization.
             6 => Ok(false),
-            8 => Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM sync_recovery)", [], |r| r.get(0))?),
+            9 => Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM sync_recovery)", [], |r| r.get(0))?),
             _ => Err(StoreError::InvalidSchema),
         }
     }
@@ -369,6 +375,9 @@ impl ApplicationStore {
             "INSERT INTO local_projects(project_id,remote_url,relative_path,branch,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
             params![id, remote, metadata.relative_path, metadata.branch, metadata.revision.to_ascii_lowercase(), now, now],
         )?;
+        if tx.execute("UPDATE registry_revision SET revision=revision+1 WHERE singleton=1 AND revision<9223372036854775807", [])? != 1 {
+            return Err(StoreError::InvalidSchema);
+        }
         tx.commit()?;
         Ok(id)
     }
