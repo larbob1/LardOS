@@ -587,7 +587,11 @@ impl ApplicationController {
             .ok_or(ControllerError::WrongProject)?;
         let record = match fixture.prepare_recovery(request, now) {
             Ok(record) => record,
-            Err(_) => return Err(ControllerError::InvalidInput),
+            Err(error) => return Ok(crate::repository_sync::Report {
+                request_id: request.id, scope: request.scope,
+                status: crate::repository_sync::Status::Failed(error),
+                effects: crate::repository_sync::Effects::Absent,
+            }),
         };
         if let Err(error) = self.store.begin_sync_recovery(&record) {
             return Err(self.fail_closed(error.into()));
