@@ -329,6 +329,18 @@ impl ApplicationController {
         Ok(self.store.projects()?)
     }
 
+    /// Resolve metadata for the currently selected fixture project only.
+    /// This is not a repository handle and cannot authorize filesystem access.
+    pub fn active_local_project(
+        &self, actor: MockRole,
+    ) -> Result<Option<crate::local_projects::LocalProject>> {
+        self.require_ready()?;
+        let project = self.active_project().ok_or(ControllerError::Inactive)?;
+        self.read_scope(actor, project)?;
+        let records = self.store.local_projects_after(project - 1)?;
+        Ok(records.into_iter().next().filter(|record| record.id == project))
+    }
+
     /// Owner-only fixture metadata; reading records does not activate a project.
     pub fn local_projects_after(
         &self, actor: MockRole, after: i64,
