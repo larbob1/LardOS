@@ -104,3 +104,35 @@ fn rust_candidates(body:&str)->impl Iterator<Item=(i64,&str,&str)> {
         Some(((i+1) as i64,kind,&tail[..n]))
     }).take(2048)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repository_inventory::{Inventory,FileKind};
+    use crate::repository_knowledge::Revision;
+    #[test]
+    fn source_and_symbol_search_is_revision_scoped() {
+        let mut db=Connection::open_in_memory().unwrap();
+        let s=Snapshot::new(1,"repo",Revision::parse(&"a".repeat(40)).unwrap()).unwrap();
+        let other=Snapshot::new(1,"repo",Revision::parse(&"c".repeat(40)).unwrap()).unwrap();
+        let source=SourceRef::new(s.clone(),"lib.rs",Revision::parse(&"b".repeat(40)).unwrap()).unwrap();
+        let body="pub fn hello() {}\nstruct Example;\n";
+        {
+            let mut inv=Inventory::fixture(&mut db).unwrap();
+            inv.publish(&s,&[(source.clone(),body.len() as i64,FileKind::Regular)]).unwrap();
+        }
+        let mut index=SourceIndex::fixture(&mut db).unwrap();
+        assert!(index.ingest(&source,"wrong length").is_err());
+        index.ingest(&source,body).unwrap();
+        let limits=Limits::new(10,4096).unwrap();
+        assert_eq!(index.search(&s,"fn hello","",limits).unwrap().len(),1);
+        assert!(index.search(&s,"FN HELLO","",limits).unwrap().is_empty());
+        assert!(index.search(&other,"hello","",limits).unwrap().is_empty());
+        assert_eq!(index.symbols(&s,"hello",limits).unwrap()[0].2,1);
+        assert_eq!(index.symbols(&s,"Example",limits).unwrap()[0].3,"struct");
+        assert!(index.symbols(&other,"hello",limits).unwrap().is_empty());
+        assert!(index.search(&s,"hello","",Limits::new(1,1).unwrap()).unwrap().is_empty());
+        let missing=SourceRef::new(s.clone(),"missing.rs",source.blob().clone()).unwrap();
+        assert!(index.ingest(&missing,body).is_err());
+    }
+}
