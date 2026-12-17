@@ -379,6 +379,14 @@ impl ApplicationController {
         Ok(self.store.local_projects_after(after)?)
     }
 
+    /// Owner-only internal fixture snapshot. No storage or execution authority.
+    pub fn fixture_registry_snapshot(
+        &self, actor: MockRole,
+    ) -> Result<(u64, Vec<crate::local_projects::LocalProject>)> {
+        Self::owner(actor)?;
+        Ok(self.store.registry_snapshot()?)
+    }
+
     pub fn projects_after(&self, actor: MockRole, after: i64) -> Result<Vec<Project>> {
         Self::owner(actor)?;
         Ok(self.store.projects_after(after)?)
@@ -1662,5 +1670,19 @@ mod ready_preview_tests {
         app.stop(owner, true).unwrap();
         assert!(app.peek_ready_task(lead).is_err());
         assert!(app.prepare_fixture_prompt(lead).is_err());
+    }
+}
+
+#[cfg(test)]
+mod registry_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn empty_registry_snapshot_is_owner_only() {
+        let controller = ApplicationController::new_fixture().unwrap();
+        let (revision, records) = controller.fixture_registry_snapshot(MockRole::Owner).unwrap();
+        assert_eq!(revision, 0);
+        assert!(records.is_empty());
+        assert!(controller.fixture_registry_snapshot(MockRole::Lead).is_err());
     }
 }
