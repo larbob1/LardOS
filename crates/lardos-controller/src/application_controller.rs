@@ -15,7 +15,7 @@ use lardos_core::{
 };
 use crate::task_proposal::{PendingProposal, ProposalHistoryEntry, TaskProposal};
 use crate::fixture_disk::{DisposableFixture, FixtureLease};
-use std::{fs::File, time::Instant};
+use std::{fs::File, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Instant};
 
 #[derive(Debug)]
 pub enum ControllerError {
@@ -103,6 +103,13 @@ pub struct ApplicationController {
     _fixture_lease: Option<FixtureLease>,
     repository: Option<(i64, File)>,
     repository_context: Option<ProjectContext>,
+    repository_cancel: Option<Arc<AtomicBool>>,
+}
+
+impl Drop for ApplicationController {
+    fn drop(&mut self) {
+        self.revoke_repository_context();
+    }
 }
 
 impl ApplicationController {
@@ -180,6 +187,7 @@ impl ApplicationController {
             _fixture_lease: lease,
             repository: None,
             repository_context: None,
+            repository_cancel: None,
         })
     }
 
@@ -247,12 +255,19 @@ impl ApplicationController {
         Ok(())
     }
 
+    fn revoke_repository_context(&mut self) {
+        if let Some(cancel) = self.repository_cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
+        self.repository_context = None;
+    }
+
     fn fail_closed(&mut self, cause: ControllerError) -> ControllerError {
         // Close authority before attempting fallible database cleanup.
         self.core.storage_failed();
         self.active = None;
         self.repository = None;
-        self.repository_context = None;
+        self.revoke_repository_context();
         self.pending = None;
         self.pending_proposal = None;
         // Preserve both errors while keeping the instance permanently locked.
@@ -287,7 +302,7 @@ impl ApplicationController {
         })?;
         self.active = None;
         self.repository = None;
-        self.repository_context = None;
+        self.revoke_repository_context();
         self.pending = None;
         self.pending_proposal = None;
         self.commit_latch(next)
@@ -300,7 +315,7 @@ impl ApplicationController {
         let result = self.core.stop(incident);
         self.active = None;
         self.repository = None;
-        self.repository_context = None;
+        self.revoke_repository_context();
         self.pending = None;
         self.pending_proposal = None;
         match result {
@@ -391,7 +406,7 @@ impl ApplicationController {
             }
             self.active = None;
             self.repository = None;
-            self.repository_context = None;
+            self.revoke_repository_context();
         }
         let lease = match self.core.activate(actor, project_id) {
             Ok(lease) => lease,
@@ -448,6 +463,7 @@ impl ApplicationController {
             .map_err(|_| ControllerError::InvalidInput)?;
         self.authorize_fixture_repository(actor, project, root)?;
         self.repository_context = Some(context.clone());
+        self.repository_cancel = Some(Arc::new(AtomicBool::new(false)));
         Ok(context)
     }
 
@@ -457,7 +473,20 @@ impl ApplicationController {
     ) -> Result<ProjectContext> {
         Self::lead(actor)?;
         self.read_scope(actor, project)?;
+        if self.repository_cancel.as_ref()
+            .map_or(true, |cancel| cancel.load(Ordering::Acquire)) {
+            return Err(ControllerError::Inactive);
+        }
         self.repository_context.clone().ok_or(ControllerError::WrongProject)
+    }
+
+    /// Trusted foreground client obtains a cancellation signal for this activation.
+    /// The model must never receive this signal or the issued lease.
+    pub fn fixture_context_cancellation(
+        &self, actor: MockRole, issued: &ProjectContext,
+    ) -> Result<Arc<AtomicBool>> {
+        self.validate_fixture_context(actor, issued)?;
+        self.repository_cancel.clone().ok_or(ControllerError::Inactive)
     }
 
     /// Prepare a bounded foreground model prompt from controller-owned metadata.
@@ -1022,6 +1051,7 @@ mod remediation_tests {
         };
         assert!(bind(&mut controller, MockRole::Lead, project).is_err());
         let first = bind(&mut controller, MockRole::Owner, project).unwrap();
+        let first_cancel = controller.fixture_context_cancellation(MockRole::Lead, &first).unwrap();
         assert_eq!(controller.fixture_project_context(MockRole::Lead, project).unwrap(), first);
         let (issued, prompt) = controller.fixture_project_prompt(
             MockRole::Lead, project, "Inspect README",
@@ -1039,6 +1069,9 @@ mod remediation_tests {
         controller.select_project(MockRole::Owner, project).unwrap();
         assert!(controller.fixture_project_context(MockRole::Lead, project).is_err());
         let second = bind(&mut controller, MockRole::Owner, project).unwrap();
+        assert!(first_cancel.load(Ordering::Acquire));
+        let second_cancel = controller.fixture_context_cancellation(MockRole::Lead, &second).unwrap();
+        assert!(!second_cancel.load(Ordering::Acquire));
         assert_ne!(first, second);
         assert!(controller.finish_fixture_project_chat(
             MockRole::Lead, &first, "late".into(),
@@ -1062,8 +1095,11 @@ mod remediation_tests {
         assert!(controller.finish_fixture_project_chat(
             MockRole::Lead, &second, "late".into(),
         ).is_err());
+        assert!(second_cancel.load(Ordering::Acquire));
         let third = bind(&mut controller, MockRole::Owner, other).unwrap();
+        let third_cancel = controller.fixture_context_cancellation(MockRole::Lead, &third).unwrap();
         controller.stop(MockRole::Owner, false).unwrap();
+        assert!(third_cancel.load(Ordering::Acquire));
         assert!(controller.finish_fixture_project_chat(
             MockRole::Lead, &third, "stopped".into(),
         ).is_err());
