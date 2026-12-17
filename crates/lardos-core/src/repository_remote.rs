@@ -42,7 +42,7 @@ impl RemoteIntent {
     pub fn validate(&self) -> Result<(), RemoteDenial> {
         self.canonical_target()?;
         if let Some(revision) = &self.revision {
-            if revision.len() != 40 || !revision.bytes().all(|b| b.is_ascii_hexdigit())
+            if !matches!(revision.len(), 40 | 64) || !revision.bytes().all(|b| b.is_ascii_hexdigit())
                 || revision.bytes().all(|b| b == b'0') {
                 return Err(RemoteDenial::InvalidRevision);
             }
@@ -103,6 +103,29 @@ pub fn check_remote_intent(intent: &RemoteIntent, ctx: &RemoteContext<'_>) -> Re
 mod tests {
     use super::*;
     use crate::authorization::{MockPolicy, MockRole};
+    #[test]
+    fn full_revision_formats_are_validated_without_enabling_dispatch() {
+        let lease = MockPolicy::default().activate(MockRole::Owner, 1).unwrap();
+        let mut intent = RemoteIntent {
+            request_id: 1, lease, stop_generation: 1,
+            operation: RemoteOperation::Fetch, owner: "example".into(),
+            repository: "fixture".into(), revision: None,
+            candidate_branch: None, expires_at: 10,
+        };
+        for len in [40, 64] {
+            intent.revision = Some("a".repeat(len));
+            assert_eq!(intent.validate(), Ok(()));
+            intent.revision = Some("0".repeat(len));
+            assert_eq!(intent.validate(), Err(RemoteDenial::InvalidRevision));
+        }
+        for len in [0, 39, 41, 63, 65] {
+            intent.revision = Some("a".repeat(len));
+            assert_eq!(intent.validate(), Err(RemoteDenial::InvalidRevision));
+        }
+        intent.revision = Some("g".repeat(64));
+        assert_eq!(intent.validate(), Err(RemoteDenial::InvalidRevision));
+    }
+
     #[test]
     fn exact_approval_never_enables_live_network() {
         let lease = MockPolicy::default().activate(MockRole::Owner, 1).unwrap();
