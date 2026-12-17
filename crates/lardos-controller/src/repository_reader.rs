@@ -325,3 +325,63 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+
+/// Candidate search scoped to a controller-owned lease predicate.
+/// Each callback must still independently authorize and account for its read.
+#[allow(dead_code)]
+pub(crate) fn scoped_search(
+    query: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+    lease_current: impl Fn() -> bool,
+    mut list: impl FnMut(&str) -> io::Result<String>,
+    mut read: impl FnMut(&str) -> io::Result<String>,
+) -> io::Result<Vec<SearchHit>> {
+    let check = || {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) || !lease_current() {
+            Err(denied())
+        } else { Ok(()) }
+    };
+    check()?;
+    let hits = bounded_search(query, cancel, |path| {
+        check()?;
+        let result = list(path)?;
+        check()?;
+        Ok(result)
+    }, |path| {
+        check()?;
+        let result = read(path)?;
+        check()?;
+        Ok(result)
+    })?;
+    check()?;
+    Ok(hits)
+}
+
+#[cfg(test)]
+mod scoped_search_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn revoked_lease_discards_results_and_prevents_further_reads() {
+        let current = Cell::new(true);
+        let reads = Cell::new(0);
+        let result = scoped_search("needle", &AtomicBool::new(false), || current.get(),
+            |_| Ok("a.rs\\nb.rs".replace("\\n", "\n")),
+            |_| {
+                reads.set(reads.get() + 1);
+                current.set(false);
+                Ok("needle".into())
+            });
+        assert!(result.is_err());
+        assert_eq!(reads.get(), 1);
+    }
+
+    #[test]
+    fn invalid_lease_never_invokes_callbacks() {
+        assert!(scoped_search("needle", &AtomicBool::new(false), || false,
+            |_| panic!("listing not authorized"), |_| panic!("read not authorized")).is_err());
+    }
+}
