@@ -658,3 +658,66 @@ mod registry_transport_tests {
         assert_eq!(snapshot.projects, ProjectList::Invalid);
     }
 }
+
+/// Candidate assembly for a single correlated registry response.
+/// Transport must authenticate the sender and bound frames before decoding.
+pub(crate) struct RegistryAssembly {
+    epoch: u64,
+    request: u64,
+    revision: u64,
+    records: Vec<(i64, String, String)>,
+    bytes: usize,
+    closed: bool,
+}
+
+impl RegistryAssembly {
+    pub(crate) fn new(epoch: u64, request: u64, revision: u64) -> Option<Self> {
+        if request == 0 || revision > i64::MAX as u64 { return None; }
+        Some(Self { epoch, request, revision, records: Vec::new(), bytes: 0, closed: false })
+    }
+
+    pub(crate) fn push(&mut self, epoch: u64, request: u64, revision: u64,
+        offset: usize, records: Vec<(i64, String, String)>, last: bool)
+        -> Result<Option<ProjectSnapshot>, ()> {
+        if self.closed { return Err(()); }
+        self.closed = true;
+        if (epoch, request, revision) != (self.epoch, self.request, self.revision)
+            || offset != self.records.len() || records.len() > 64
+            || (!last && records.is_empty())
+            || self.records.len() + records.len() > 256 { return Err(()); }
+        for (id, name, status) in &records {
+            if registered_tile(*id, name.clone(), status).is_none() { return Err(()); }
+            self.bytes = self.bytes.checked_add(8).and_then(|n| n.checked_add(name.len()))
+                .and_then(|n| n.checked_add(status.len())).ok_or(())?;
+            if self.bytes > 40 * 1024 { return Err(()); }
+        }
+        self.records.extend(records);
+        if last {
+            let snapshot = registered_snapshot(self.revision, true, std::mem::take(&mut self.records));
+            if !matches!(&snapshot.projects, ProjectList::Ready(_)) { return Err(()); }
+            Ok(Some(snapshot))
+        } else {
+            self.closed = false;
+            Ok(None)
+        }
+    }
+}
+
+#[cfg(test)]
+mod assembly_tests {
+    use super::*;
+    #[test]
+    fn assembly_rejects_mixed_revisions_and_never_publishes_partial_data() {
+        let mut a = RegistryAssembly::new(1,2,3).unwrap();
+        assert_eq!(a.push(1,2,3,0,vec![(1,"one".into(),"Registered".into())],false),Ok(None));
+        assert!(a.push(1,2,4,1,vec![],true).is_err());
+        assert!(a.push(1,2,3,1,vec![],true).is_err());
+    }
+    #[test]
+    fn complete_assembly_is_single_use() {
+        let mut a = RegistryAssembly::new(1,2,3).unwrap();
+        assert_eq!(a.push(1,2,3,0,vec![(1,"one".into(),"Registered".into())],false),Ok(None));
+        assert!(matches!(a.push(1,2,3,1,vec![],true),Ok(Some(_))));
+        assert!(a.push(1,2,3,0,vec![],true).is_err());
+    }
+}
