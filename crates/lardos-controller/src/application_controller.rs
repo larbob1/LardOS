@@ -641,9 +641,16 @@ impl ApplicationController {
     ) -> Result<String> {
         let (bytes, entries) = self.reserve_fixture_model_read(actor, project, proposal)?;
         let root = self.fixture_repository_handle(actor, project)?;
-        crate::repository_reader::read_structured_limited(&root, proposal, bytes, entries, &|| Ok(()))
-            .map_err(StoreError::from)
-            .map_err(ControllerError::from)
+        let started = Instant::now();
+        let check = || {
+            if started.elapsed() >= std::time::Duration::from_secs(30) {
+                Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "Repository read expired"))
+            } else { Ok(()) }
+        };
+        let result = crate::repository_reader::read_structured_limited(&root, proposal, bytes, entries, &check)
+            .map_err(StoreError::from)?;
+        check().map_err(StoreError::from)?;
+        Ok(result)
     }
 
     /// Accept inert text metadata from the manually driven synthetic lead.

@@ -34,3 +34,6 @@ Authored fixture_routes_share_activation_allowance: three attempts consumed thro
 
 ## Cumulative directory scan reservation
 Provisional 2048 scan slots per activation; reserve 512 per listing before I/O on ticket and shared reservation routes, including failed/empty listings. Rebind does not replenish. Reader retains fixed 512-entry ceiling plus overflow detection; kernel buffering and one overflow entry are not strictly bounded by this accounting. Added shared exhaustion regression, not executed.
+
+## Cooperative read deadlines
+Added 30-second elapsed-time checks to typed legacy and supervised reads at traversal and final result boundaries. Supervised cancellation and snapshot validation retained. Deadline starts after reservation; blocked kernel calls remain non-interruptible, synchronous legacy Stop remains limited. No compilation/tests executed.

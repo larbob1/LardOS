@@ -454,15 +454,21 @@ impl Engine {
                 .map_err(|_| std::io::Error::other("Repository allowance exhausted"))?;
             (snapshot, bytes, entries)
         };
-        self.read_model_snapshot_with(job, snapshot, |root| {
-            crate::repository_reader::read_structured_limited(root, request, bytes, entries, &|| {
-                if job.cancel.load(Ordering::Acquire) {
-                    Err(std::io::Error::other(STALE))
-                } else {
-                    Ok(())
-                }
-            })
-        })
+        let started = std::time::Instant::now();
+        let check = || {
+            if job.cancel.load(Ordering::Acquire) {
+                Err(std::io::Error::other(STALE))
+            } else if started.elapsed() >= std::time::Duration::from_secs(30) {
+                Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "Repository read expired"))
+            } else {
+                Ok(())
+            }
+        };
+        let result = self.read_model_snapshot_with(job, snapshot, |root| {
+            crate::repository_reader::read_structured_limited(root, request, bytes, entries, &check)
+        })?;
+        check()?;
+        Ok(result)
     }
 
     fn finish(&self, job: &Job, result: Result<Outcome, &'static str>) -> Result<(), &'static str> {
