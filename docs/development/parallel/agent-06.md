@@ -34,3 +34,13 @@ Unified fixture query and response types (e6cd8a9), module inclusion (60c4c9f), 
 
 ## Batch 7 — revision lifecycle
 Invalidation and bounded cleanup b3e8508; unchanged source reuse 0f76b09; module inclusion a735deb; guarded transition dd8bff2; regression coverage 0e24a3b. Reuse requires both inventories published and same project/repository/path/blob/size; summaries are not copied. Retirement removes readiness; cleanup is retryable in transactions of at most 1000 rows. All fixture schemas must be initialized first. Replacement inventory readiness is not derived-index completeness. Controller must serialize operations, authorize revision transitions and prevent retired snapshot republication during cleanup. Crash recovery and compilation not executed. Batch 8 must review these contracts and prepare integration acceptance gates.
+
+## Batch 8 integration review
+Agent 7 and 8 handoffs inspected: shared baseline stated, not independently proven. Agent 7 requires serialized revision publication/invalidation and durable recovery; Agent 8 requires independent lease/ticket admission, cumulative budgets and Stop checks. Agent 2 and 5 attempted handoff paths returned 404; concrete compatibility remains unverified. Resolve canonical repository identity, positive project ID, revision hash format and protected path rules centrally. Never treat cached source as authorization or expose raw SQLite to models. Review fixes: unpublished snapshot rejection 00878ce, NUL validation 2857cf8, aggregate inventory ceilings e0f4d0e and 7e72726, regression assertions e83ce33 and 1e7517e. Provisional caps: 200000 inventory rows and 2048 published snapshots. No compile or runtime claims.
+### Codex acceptance gates
+- Confirm baseline ancestry and peer branch tips; integrate only in authorized candidate checkout.
+- Review candidate manifest and run locked cargo check/test for sqlite-candidate plus existing workspace checks; record exact commands and results.
+- Resolve shared migrations with Agents 2 and 7; do not activate fixture tables as production schema.
+- Bind every operation to controller-owned storage, independently verified immutable bytes, active lease and Stop generation; reject stale results before publication.
+- Validate aggregate caps, restart recovery, concurrent revision transitions, cancellation, source provenance and protected content exclusion.
+- Keep frozen UI, no new dependencies or live providers, no protected branch merges without owner approval.
