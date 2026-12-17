@@ -407,6 +407,25 @@ impl ApplicationStore {
         Ok(self.query_local_projects(id - 1, Some(id))?.into_iter().next())
     }
 
+    /// Internal fixture snapshot; not a wire DTO or a grant of authority.
+    pub(crate) fn registry_snapshot(&self) -> Result<(u64, Vec<crate::local_projects::LocalProject>)> {
+        let tx = self.db.unchecked_transaction()?;
+        let revision: i64 = tx.query_row("SELECT revision FROM registry_revision WHERE singleton=1", [], |r| r.get(0))?;
+        let count: i64 = tx.query_row("SELECT count(*) FROM local_projects l JOIN projects p ON p.id=l.project_id WHERE p.archived=0", [], |r| r.get(0))?;
+        if !(0..=256).contains(&count) { return Err(StoreError::NotAvailable); }
+        let mut records = Vec::new();
+        let mut cursor = 0;
+        while records.len() < count as usize {
+            let page = self.query_local_projects(cursor, None)?;
+            cursor = page.last().ok_or(StoreError::InvalidSchema)?.id;
+            records.extend(page);
+            if records.len() > count as usize { return Err(StoreError::InvalidSchema); }
+        }
+        let revision = u64::try_from(revision).map_err(|_| StoreError::InvalidSchema)?;
+        tx.commit()?;
+        Ok((revision, records))
+    }
+
     fn query_local_projects(&self, after: i64, exact: Option<i64>) -> Result<Vec<crate::local_projects::LocalProject>> {
         use crate::local_projects::{LocalProject, RepositoryMetadata, RepositorySyncStatus};
         if after < 0 { return Err(StoreError::InvalidInput); }
