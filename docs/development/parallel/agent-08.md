@@ -71,3 +71,6 @@ Commits 5cbecd33e6d0d2c0f40592a0a0fc475694c3c23a and 1b4a5f936c0cf33ed2d866ae74e
 
 ### Directory enumeration containment
 Commit 77e7bf689cffa78631ef0a49a4b4beb993a00421 inspects listed entries using Linux O_PATH|O_NOFOLLOW descriptor-relative open, checks owner/device/mount and rejects hardlinked files and nonregular/nondirectory entries. Added hardlink listing regression assertion. Listing remains a nonauthoritative snapshot; each subsequent read must independently validate. O_PATH support in approved nix configuration and tests require compilation. No credential classification or complete concurrent rename confinement claimed.
+
+### Protected filename review
+Commit 557ad4a4938f617df86a10a023cbf261b634c7ba adds a conservative case-insensitive fixture filename filter for common credential/key names and extensions, applied to reads, traversal and enumeration. Synthetic placeholder regression checks authored. This is not content classification, credential isolation or authorization; ordinary source may contain secrets, and legitimate key fixtures may be excluded. No external disclosure or live providers enabled. Compile and tests pending.
