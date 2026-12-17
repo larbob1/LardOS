@@ -32,6 +32,31 @@ const BUDGET: ResourceBudget = ResourceBudget {
 };
 const MAX_BINARY: usize = 16 * 1024 * 1024;
 
+// Process-local fixture ownership only; not persistent recovery evidence.
+// A poisoned lock or retained child prevents subsequent fixture launches.
+static OWNED_LAUNCHER: std::sync::Mutex<Option<Child>> = std::sync::Mutex::new(None);
+
+fn cancel_launcher(child: &mut Child, deadline: Instant) -> Check {
+    if child.try_wait().map_err(|_| IO_ERROR)?.is_some() { return Ok(()); }
+    if child.kill().is_err() && child.try_wait().map_err(|_| IO_ERROR)?.is_none() {
+        return Err("Cannot request isolated launcher shutdown");
+    }
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => {},
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {},
+            Err(_) => return Err("Cannot confirm isolated launcher shutdown"),
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("Isolated launcher cleanup unconfirmed; ownership retained");
+        }
+        thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
+}
+
+
 fn check_limits(limits: CgroupLimits) -> Check {
     limits.check_budget(BUDGET).map_err(|e| match e {
         LimitBlocker::Cpu => "Requires a cgroup v2 CPU quota of at most two cores",
@@ -301,19 +326,24 @@ impl Stage {
         active(cancel, end)?;
         capability_check()?;
         active(cancel, end)?;
-        let mut child = self
-            .command()
-            .spawn()
-            .map_err(|_| "Could not start rootless isolation")?;
-        let result = self.exchange(&mut child, input, cancel, end);
-        if result.is_err() {
-            // --die-with-parent plus the private PID namespace also terminates
-            // the namespace reaper and its descendants on launcher loss.
-            let _ = child.kill();
-            child
-                .wait()
-                .map_err(|_| "Cannot confirm isolated launcher shutdown")?;
+        // Retain the actual owned handle across cleanup timeouts. Serialize
+        // fixture launches and refuse new work while cleanup is unresolved.
+        let mut slot = OWNED_LAUNCHER.try_lock()
+            .map_err(|_| "Isolated launcher ownership unavailable")?;
+        if slot.is_some() {
+            return Err("Prior isolated launcher cleanup requires reconciliation");
         }
+        active(cancel, end)?;
+        *slot = Some(self.command().spawn()
+            .map_err(|_| "Could not start rootless isolation")?);
+        let child = slot.as_mut().ok_or(IO_ERROR)?;
+        let result = self.exchange(child, input, cancel, end);
+        if result.is_err() {
+            let cleanup_end = Instant::now() + Duration::from_secs(2);
+            cancel_launcher(child, cleanup_end)?;
+        }
+        // exchange success or explicit cleanup confirms direct child exit.
+        *slot = None;
         result
     }
 
