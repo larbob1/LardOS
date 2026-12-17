@@ -104,6 +104,8 @@ pub struct ApplicationController {
     repository_request: Option<FixtureRepositoryRequest>,
     repository_sequence: u64,
     repository_admissions_remaining: u8,
+    repository_bytes_remaining: u64,
+    repository_entries_remaining: u64,
 }
 
 /// Opaque fixture request identifier; never a production authorization token.
@@ -195,6 +197,8 @@ impl ApplicationController {
             repository_request: None,
             repository_sequence: 0,
             repository_admissions_remaining: 0,
+            repository_bytes_remaining: 0,
+            repository_entries_remaining: 0,
         })
     }
 
@@ -420,6 +424,8 @@ impl ApplicationController {
         self.pending_proposal = None;
         self.active = Some((project, lease));
         self.repository_admissions_remaining = 8;
+        self.repository_bytes_remaining = 128 * 1024;
+        self.repository_entries_remaining = 512;
         Ok(())
     }
 
@@ -531,6 +537,8 @@ impl ApplicationController {
             _ => return Err(ControllerError::InvalidInput),
         };
         job.charge(Instant::now(), input, 0, 0).map_err(|_| ControllerError::InvalidInput)?;
+        self.repository_bytes_remaining = self.repository_bytes_remaining.checked_sub(input)
+            .ok_or(ControllerError::InvalidInput)?;
         let (_, root) = self.repository.as_ref()
             .filter(|(selected, _)| *selected == project)
             .ok_or(ControllerError::WrongProject)?;
@@ -544,6 +552,18 @@ impl ApplicationController {
         job.charge(Instant::now(), 0, result.len() as u64, entries)
             .map_err(|_| ControllerError::InvalidInput)?;
         job.may_publish(Instant::now()).map_err(|_| ControllerError::InvalidInput)?;
+        let remaining_bytes = self.repository_bytes_remaining.checked_sub(result.len() as u64);
+        let remaining_entries = self.repository_entries_remaining.checked_sub(entries);
+        match (remaining_bytes, remaining_entries) {
+            (Some(bytes), Some(entries)) => {
+                self.repository_bytes_remaining = bytes;
+                self.repository_entries_remaining = entries;
+            }
+            _ => {
+                self.repository_admissions_remaining = 0;
+                return Err(ControllerError::InvalidInput);
+            }
+        }
         self.repository_preflight(actor, project, &request.proposal)?;
         if self.clock.elapsed().as_secs() >= request.expires_at {
             return Err(ControllerError::InvalidInput);

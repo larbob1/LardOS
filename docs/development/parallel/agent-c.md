@@ -13,3 +13,6 @@ Next: inspect controller ticket admission and cumulative budgets, reconcile peer
 
 ## Ticket admission accounting
 Provisional eight admitted tickets per owner-selected fixture activation, no refund on expiry/failure/rebind. Only owner selection renews allowance. Regression authored, not run. Legacy and supervised paths still require integration; this is not cumulative byte or OS resource enforcement. No production authentication.
+
+## Cumulative ticket payload accounting
+Provisional activation limits: 128 KiB combined path and returned payload, 512 returned entries. Charge input before read and output before publication; output exhaustion disables further admissions. Rebind does not replenish. This is publication accounting, not pre-read filesystem byte enforcement; legacy and supervised routes remain outside it. No compilation or tests executed.
