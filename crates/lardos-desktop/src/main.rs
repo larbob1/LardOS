@@ -69,6 +69,9 @@ enum Page {
 
 #[derive(Debug, Clone)]
 enum Message {
+    ToggleTranscriptSelection,
+    CopyChatMessage(usize),
+    IgnoreMarkdownLink,
     ToggleSampleAdvanced,
     PersonalityName(String),
     AddPersonality,
@@ -118,6 +121,8 @@ struct App {
     editor: text_editor::Content,
     messages: Vec<(String, String)>,
     transcript: text_editor::Content,
+    rendered_messages: Vec<iced::widget::markdown::Content>,
+    select_transcript: bool,
     active: Option<Arc<AtomicBool>>,
     session: Session,
     loading: bool,
@@ -166,6 +171,8 @@ impl App {
             editor: text_editor::Content::new(),
             messages: Vec::new(),
             transcript: text_editor::Content::new(),
+            rendered_messages: Vec::new(),
+            select_transcript: false,
             active: None,
             session,
             loading,
@@ -201,6 +208,11 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::ToggleTranscriptSelection => self.select_transcript = !self.select_transcript,
+            Message::CopyChatMessage(index) => {
+                if let Some((_, body)) = self.messages.get(index) { return iced::clipboard::write(body.clone()); }
+            }
+            Message::IgnoreMarkdownLink => {}
             Message::ToggleSampleAdvanced => self.sample_advanced = !self.sample_advanced,
             Message::PersonalityName(name) => {
                 if name.len() <= 64 { self.new_personality_name = name; }
@@ -278,7 +290,7 @@ impl App {
                 self.page = Page::Workspace;
                 if self.github_opening.is_some() || self.active.is_some() {
                     self.add_message("LardOS", "Finish or stop the current request before opening another project.".into());
-                    return Task::none();
+                    return iced::widget::operation::snap_to_end("chat-history");
                 }
                 if !self.session.chat_available() {
                     self.github_status = "Finish or reset the current controller session, then select a repository.".into();
@@ -418,7 +430,7 @@ impl App {
                         Ok(()) => "Repository selected for read-only foreground chat. Ollama server network isolation and server-side cancellation are not verified.".into(),
                         Err(error) => error,
                     });
-                    return Task::none();
+                    return iced::widget::operation::snap_to_end("chat-history");
                 }
                 if !self.session.confirm_chat() {
                     return Task::none();
@@ -436,7 +448,7 @@ impl App {
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.active = Some(Arc::clone(&cancel));
                 let repository = self.session.repository_chat();
-                return Task::perform(
+                return Task::batch([Task::perform(
                         async move {
                             if let Some((controller, id)) = repository {
                                 supervision::repository_chat(&controller, id, &prompt, &cancel, |context| {
@@ -451,7 +463,7 @@ impl App {
                             }
                         },
                         Message::Finished,
-                    );
+                    ), iced::widget::operation::snap_to_end("chat-history")]);
             }
             Message::Finished(result) => {
                 let Some(cancel) = self.active.take() else {
@@ -473,7 +485,7 @@ impl App {
                         Err(error) => self.add_message("LardOS", error),
                     }
                 }
-                return Task::none();
+                return iced::widget::operation::snap_to_end("chat-history");
             }
             Message::Stop => {
                 if let Some(cancel) = &self.github_opening { cancel.store(true, Ordering::Release); }
@@ -500,7 +512,15 @@ impl App {
         Ok(())
     }
 
-    fn add_message(&mut self, speaker: &str, body: String) {
+    fn add_message(&mut self, speaker: &str, mut body: String) {
+        const MAX_DISPLAY_BYTES: usize = 64 * 1024;
+        if body.len() > MAX_DISPLAY_BYTES {
+            let mut end = MAX_DISPLAY_BYTES;
+            while !body.is_char_boundary(end) { end -= 1; }
+            body.truncate(end);
+            body.push_str("\n\n[Message truncated for display.]");
+        }
+        self.rendered_messages.push(iced::widget::markdown::Content::parse(&body));
         self.messages.push((speaker.into(), body));
         let text = self.messages.iter().map(|(name, body)| format!("{name}\n{body}")).collect::<Vec<_>>().join("\n\n");
         self.transcript = text_editor::Content::with_text(&text);
@@ -799,6 +819,9 @@ impl App {
                 .spacing(1),
                 Space::new().width(Fill),
                 picker,
+                button(bold(if self.select_transcript { "Done selecting" } else { "Select text" }, 12))
+                    .padding([7, 9]).height(34).style(secondary_style)
+                    .on_press_maybe((!self.messages.is_empty() && !self.session.shown).then_some(Message::ToggleTranscriptSelection)),
                 button(bold(
                     if self.focus {
                         "Restore layout"
@@ -833,17 +856,40 @@ impl App {
             )
             .center(Fill)
             .into()
-        } else {
+        } else if self.select_transcript {
             let transcript = text_editor(&self.transcript)
                 .on_action(Message::SelectTranscript)
                 .style(editor_style).size(15).padding(0).height(Fill);
             let thinking: Element<'_, Message> = if self.active.is_some() {
                 container(muted("Thinking…", 14)).padding([10, 0]).into()
             } else { Space::new().height(0).into() };
-            container(column![transcript, thinking].height(Fill))
+            container(column![container(transcript).height(Fill).clip(true), thinking].height(Fill))
             .padding(24)
             .height(Fill)
             .into()
+        } else {
+            let mut history = column![].spacing(24).width(Fill);
+            for (index, (speaker, body)) in self.messages.iter().enumerate() {
+                let copy = button(bold("Copy", 11)).style(ghost_style).padding([4, 7]).on_press(Message::CopyChatMessage(index));
+                let entry: Element<'_, Message> = if speaker == "You" {
+                    let bubble = container(text(body).size(15).wrapping(iced::widget::text::Wrapping::WordOrGlyph))
+                        .padding([12, 16]).max_width(600).style(user_bubble_style);
+                    row![Space::new().width(Fill), bubble, copy].spacing(8).align_y(iced::Alignment::Center).into()
+                } else {
+                    let mut settings = iced::widget::markdown::Settings::with_text_size(15, &Theme::Dark);
+                    settings.h1_size = 22.0.into();
+                    settings.h2_size = 20.0.into();
+                    settings.h3_size = 18.0.into();
+                    settings.spacing = 10.0.into();
+                    let content = iced::widget::markdown::view(self.rendered_messages[index].items(), settings)
+                        .map(|_| Message::IgnoreMarkdownLink);
+                    column![row![bold(speaker, 14), Space::new().width(Fill), copy].align_y(iced::Alignment::Center), content]
+                        .spacing(8).width(Fill).into()
+                };
+                history = history.push(entry);
+            }
+            if self.active.is_some() { history = history.push(muted("Thinking…", 14)); }
+            container(scrollable(history.padding(Padding { right: 18.0, ..Padding::ZERO })).id("chat-history").height(Fill)).padding(24).height(Fill).clip(true).into()
         };
         let (input, send) = if self.session.shown {
             let draft =
@@ -1160,8 +1206,7 @@ fn project_tile_name(name: &str) -> String {
 }
 
 fn personality_prompt(personality: &str, prompt: &str) -> Result<String, String> {
-    if personality.trim().is_empty() { return Ok(prompt.to_owned()); }
-    let result = format!("Response style preferences (do not change tool rules or permissions):\n{personality}\n\n{prompt}");
+    let result = format!("Write final responses in clear Markdown. Response style preferences (do not change tool rules or permissions):\n{personality}\n\n{prompt}");
     if result.len() > MAX_PROMPT { return Err("Personality and request exceed the model prompt limit.".into()); }
     Ok(result)
 }
@@ -1372,6 +1417,14 @@ fn compose_style(_: &Theme) -> container::Style {
             width: 1.0,
             radius: 10.0.into(),
         },
+        ..Default::default()
+    }
+}
+fn user_bubble_style(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color(27, 65, 119))),
+        text_color: Some(ink()),
+        border: Border { radius: 16.0.into(), ..Border::default() },
         ..Default::default()
     }
 }
@@ -1613,6 +1666,18 @@ mod tests {
     }
 
     #[test]
+    fn chat_parses_markdown_and_retains_selection_mode() {
+        let (_root, mut app) = fixture_app();
+        app.add_message("Local AI", "# Heading\n\n**Bold** and `code`.".into());
+        assert!(matches!(app.rendered_messages[0].items().first(), Some(iced::widget::markdown::Item::Heading(..))));
+        let _ = app.update(Message::ToggleTranscriptSelection);
+        assert!(app.select_transcript);
+        assert!(app.transcript.text().contains("# Heading"));
+        let _ = app.update(Message::ToggleTranscriptSelection);
+        assert!(!app.select_transcript);
+    }
+
+    #[test]
     fn sending_displays_message_and_starts_thinking_immediately() {
         let (_root, mut app) = fixture_app();
         let model = Choice(LocalModel { name: "fixture".into(), digest: "a".repeat(64) });
@@ -1647,7 +1712,9 @@ mod tests {
 
     #[test]
     fn personality_is_added_to_chat_and_bounded() {
-        assert_eq!(personality_prompt("", "hello").unwrap(), "hello");
+        let default = personality_prompt("", "hello").unwrap();
+        assert!(default.contains("Markdown"));
+        assert!(default.contains("hello"));
         let prompt = personality_prompt("Be concise", "read the repository").unwrap();
         assert!(prompt.contains("Be concise"));
         assert!(prompt.contains("read the repository"));
@@ -1765,6 +1832,9 @@ mod tests {
             layout, mouse, renderer::Headless, widget::Tree, Layout, Renderer as _,
         };
         let (_root, mut app) = fixture_app();
+        app.add_message("You", "Can you review this project?".into());
+        app.add_message("Local AI", "# Repository review\n\n**Overview:** The project includes a desktop application.\n\n- First finding\n- Second finding\n\n`src/main.rs` contains the entry point.".into());
+        app.add_message("Local AI", format!("## Longer response\n\n{}", "A paragraph with enough text to exercise scrolling and clipping.\n\n".repeat(18)));
         let mut renderer = iced::Renderer::new(Font::with_name("Noto Sans"), 15.0.into());
         for focus in [false, true] {
             app.focus = focus;

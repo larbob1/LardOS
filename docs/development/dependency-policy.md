@@ -1,5 +1,9 @@
 # Dependency and license policy — DEV-01
 
+## Markdown chat candidate
+
+The desktop enables the existing Iced 0.14 `markdown` feature for private development. Cargo.lock records crates.io checksums for the added graph: pulldown-cmark 0.12.2 and pulldown-cmark-escape 0.11.0 (MIT), and getopts 0.2.24, unicase 2.10.0, and unicode-width 0.2.3 (MIT OR Apache-2.0). The targeted RustSec reviews RUSTSEC-2026-0414 and RUSTSEC-2026-0433 list versions below 0.13.0 as unaffected. This is not a complete advisory or redistribution review. Model messages are capped before parsing. Production dependency and license acceptance remains open.
+
 The original DEV-01 checkpoint used no external Rust crates and did not authorize package installation or dependency acquisition. The owner has since approved the one narrow dependency recorded below. No model download or new spending is authorized. Workspace minimum Rust 1.85 is a provisional choice, not tested compatibility. No final project license chosen; packages explicitly non-publishable.
 
 Before adding a third-party component, record exact name/version, trusted source, integrity/provenance evidence, purpose, license and transitive compatibility, security advisories, supported platforms and resource/portability impact. Resolve license compatibility before adoption/distribution; seek owner decision if unresolved. Pin versions and retain generated Cargo.lock for application builds. Prefer offline reproducible validation after authorized dependency acquisition. No automatic host changes, paid services or unverified artifacts. Dependencies must never receive authority beyond the controller's independently enforced policy.
