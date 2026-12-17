@@ -37,3 +37,6 @@ Provisional 2048 scan slots per activation; reserve 512 per listing before I/O o
 
 ## Cooperative read deadlines
 Added 30-second elapsed-time checks to typed legacy and supervised reads at traversal and final result boundaries. Supervised cancellation and snapshot validation retained. Deadline starts after reservation; blocked kernel calls remain non-interruptible, synchronous legacy Stop remains limited. No compilation/tests executed.
+
+## Traversal revocation checks
+Supervised read checkpoints now revalidate active job approval and captured lease/epoch in addition to cancellation and deadline. Final snapshot identity validation retained. Short controller lock and descriptor duplication at each checkpoint add overhead; blocked kernel calls remain cooperative only. No compilation/tests executed.

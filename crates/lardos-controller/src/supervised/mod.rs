@@ -454,6 +454,8 @@ impl Engine {
                 .map_err(|_| std::io::Error::other("Repository allowance exhausted"))?;
             (snapshot, bytes, entries)
         };
+        let expected_lease = snapshot.1.clone();
+        let expected_epoch = snapshot.2;
         let started = std::time::Instant::now();
         let check = || {
             if job.cancel.load(Ordering::Acquire) {
@@ -461,6 +463,10 @@ impl Engine {
             } else if started.elapsed() >= std::time::Duration::from_secs(30) {
                 Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "Repository read expired"))
             } else {
+                let (_, lease, epoch) = self.model_read_authority(job)?;
+                if lease != expected_lease || epoch != expected_epoch {
+                    return Err(std::io::Error::other(STALE));
+                }
                 Ok(())
             }
         };
