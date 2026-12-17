@@ -22,3 +22,6 @@ Fetch and local revision updates are separate operations. Fetch must not modify 
 ## Status
 Batch 1 static inspection complete; shared baseline agreement pending. No functional code, compilation or runtime validation yet. Live network remains disabled; no production database, UI changes, new dependencies or host modifications. No merges.
 Next: Batch 2 typed synchronization request/status contracts, fixture-only and fail-closed. Batches 3–8 pending.
+
+## Batch 2: candidate interfaces
+Implemented repository_sync.rs and exported it from lib.rs. Typed scope, operation ID, expiry, protocol version, separate fetch and local update, SHA-1/SHA-256 revisions, conservative branch parser, status/error/effect reports, structural validation and unconditional live denial. Unit tests authored for parsing and denial. No authorization is granted by these types; trusted controller must supply scope and clock, bind exact approvals and prevent replay. Numeric IDs and branch subset are provisional pending Agents 1/2/8 integration. No network or storage effects. Compilation, formatting and tests not run; Codex validation pending. Batch 2 implementation complete, validation pending. Next Batch 3: controller-managed fixture fetch boundary.
