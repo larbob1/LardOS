@@ -435,7 +435,7 @@ impl ProjectId {
 
     pub(crate) fn registered_id(&self) -> Option<i64> {
         let id: i64 = self.0.strip_prefix("registered:")?.parse().ok()?;
-        (Self::from_registered(id) == *self).then_some(id)
+        (id > 0 && Self::from_registered(id) == *self).then_some(id)
     }
 }
 
@@ -445,10 +445,10 @@ mod identity_contract_tests {
 
     #[test]
     fn registered_ids_round_trip_without_fixture_aliases() {
-        for id in [i64::MIN, -1, 0, 1, i64::MAX] {
+        for id in [1, i64::MAX] {
             assert_eq!(ProjectId::from_registered(id).registered_id(), Some(id));
         }
-        for value in ["fixture:lardos", "registered:01", "registered:+1", "registered:"] {
+        for value in ["fixture:lardos", "registered:01", "registered:+1", "registered:", "registered:0", "registered:-1"] {
             assert_eq!(ProjectId(value.into()).registered_id(), None);
         }
     }
@@ -498,7 +498,7 @@ mod projection_tests {
 pub(crate) fn registered_snapshot(
     revision: u64,
     complete: bool,
-    records: Vec<(i64, String, String)>,
+    mut records: Vec<(i64, String, String)>,
 ) -> ProjectSnapshot {
     let unavailable = || ProjectSnapshot { revision, projects: ProjectList::Unavailable };
     let invalid = || ProjectSnapshot { revision, projects: ProjectList::Invalid };
@@ -510,6 +510,7 @@ pub(crate) fn registered_snapshot(
     }
     let mut ids = std::collections::HashSet::new();
     let mut tiles = Vec::with_capacity(records.len());
+    records.sort_unstable_by_key(|record| record.0);
     for (id, name, status) in records {
         if !ids.insert(id) {
             return invalid();
@@ -533,5 +534,22 @@ mod malformed_registry_tests {
         assert_eq!(state.status(), RegistryStatus::InvalidSnapshot);
         assert!(state.refresh(registered_snapshot(2, true, vec![(1, "valid".into(), "Registered".into())])));
         assert_eq!(state.visible().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod registry_order_tests {
+    use super::*;
+    #[test]
+    fn equivalent_registry_records_have_canonical_numeric_order() {
+        let a = (10, "ten".into(), "Registered".into());
+        let b = (2, "two".into(), "Registered".into());
+        let first = registered_snapshot(1, true, vec![a.clone(), b.clone()]);
+        let second = registered_snapshot(1, true, vec![b, a]);
+        assert_eq!(first, second);
+        let mut state = RegisteredProjects::default();
+        assert!(state.refresh(first));
+        assert!(state.refresh(second));
+        assert_eq!(state.visible()[0].id.registered_id(), Some(2));
     }
 }
