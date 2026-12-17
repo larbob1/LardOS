@@ -657,6 +657,9 @@ impl ApplicationController {
         if self.inventory_pending.as_ref().is_some_and(|p| Instant::now() >= p.expires) {
             self.inventory_pending = None;
         }
+        if self.inventory_active.as_ref().is_some_and(|(_, budget)| budget.may_publish(Instant::now()).is_err()) {
+            self.clear_fixture_inventory();
+        }
         if self.inventory_pending.is_some() || self.inventory_active.is_some() {
             return Err(ControllerError::InvalidInput);
         }
