@@ -1,0 +1,182 @@
+//! Candidate synchronization contracts. Values are not authorization.
+//! No network, filesystem, process or database effects are implemented here.
+
+pub const VERSION: u16 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncError {
+    InvalidIdentity,
+    InvalidRevision,
+    InvalidBranch,
+    UnsupportedVersion,
+    Expired,
+    StaleScope,
+    Unauthorized,
+    LiveDisabled,
+    DirtyWorktree,
+    Diverged,
+    Cancelled,
+    Timeout,
+    ResourceLimit,
+    ReconciliationRequired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Revision {
+    Sha1([u8; 20]),
+    Sha256([u8; 32]),
+}
+
+impl Revision {
+    pub fn parse(hex: &str) -> Result<Self, SyncError> {
+        fn decode<const N: usize>(hex: &str) -> Result<[u8; N], SyncError> {
+            let mut bytes = [0; N];
+            for (i, pair) in hex.as_bytes().chunks_exact(2).enumerate() {
+                let digit = |b| match b {
+                    b'0'..=b'9' => Ok(b - b'0'),
+                    b'a'..=b'f' => Ok(b - b'a' + 10),
+                    _ => Err(SyncError::InvalidRevision),
+                };
+                bytes[i] = digit(pair[0])? * 16 + digit(pair[1])?;
+            }
+            if bytes.iter().all(|b| *b == 0) {
+                return Err(SyncError::InvalidRevision);
+            }
+            Ok(bytes)
+        }
+        match hex.len() {
+            40 => Ok(Self::Sha1(decode(hex)?)),
+            64 => Ok(Self::Sha256(decode(hex)?)),
+            _ => Err(SyncError::InvalidRevision),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Branch(String);
+
+impl Branch {
+    /// Conservative branch subset, not an arbitrary Git refspec.
+    pub fn parse(name: &str) -> Result<Self, SyncError> {
+        if name.is_empty() || name.len() > 200 || name == "HEAD"
+            || name.contains("..") || name.ends_with('.')
+            || name.split('/').any(|p| p.is_empty() || p.starts_with('.')
+                || p.starts_with('-') || p.ends_with(".lock"))
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+        {
+            return Err(SyncError::InvalidBranch);
+        }
+        Ok(Self(name.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str { &self.0 }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scope {
+    pub project: u64,
+    pub repository: u64,
+    pub lease_generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Operation {
+    Fetch { remote_id: u64 },
+    UpdateLocal { branch: Branch, expected: Revision, target: Revision },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub version: u16,
+    pub id: u64,
+    pub scope: Scope,
+    pub expires_at: u64,
+    pub operation: Operation,
+}
+
+impl Request {
+    /// Structural and scope checks only. Never grants execution authority.
+    pub fn validate(&self, active: Scope, now: u64) -> Result<(), SyncError> {
+        if self.version != VERSION { return Err(SyncError::UnsupportedVersion); }
+        if [self.id, self.scope.project, self.scope.repository, self.scope.lease_generation]
+            .contains(&0) { return Err(SyncError::InvalidIdentity); }
+        if self.scope != active { return Err(SyncError::StaleScope); }
+        if now >= self.expires_at { return Err(SyncError::Expired); }
+        match &self.operation {
+            Operation::Fetch { remote_id: 0 } => Err(SyncError::InvalidIdentity),
+            Operation::UpdateLocal { expected, target, .. }
+                if std::mem::discriminant(expected) != std::mem::discriminant(target)
+                    || !valid_revision(expected) || !valid_revision(target) =>
+                Err(SyncError::InvalidRevision),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn valid_revision(revision: &Revision) -> bool {
+    match revision {
+        Revision::Sha1(bytes) => bytes.iter().any(|b| *b != 0),
+        Revision::Sha256(bytes) => bytes.iter().any(|b| *b != 0),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effects { Absent, Known, Uncertain }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Pending,
+    AwaitingAuthorization,
+    Running,
+    Completed,
+    Failed(SyncError),
+    Cancelled,
+    NeedsReconciliation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Report {
+    pub request_id: u64,
+    pub scope: Scope,
+    pub status: Status,
+    pub effects: Effects,
+}
+
+/// Current candidate cannot execute any live operation.
+pub fn reject_live(request: &Request, active: Scope, now: u64) -> Report {
+    let error = request.validate(active, now).err().unwrap_or(SyncError::LiveDisabled);
+    Report {
+        request_id: request.id,
+        scope: request.scope,
+        status: Status::Failed(error),
+        effects: Effects::Absent,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn revision_formats_and_branch_subset() {
+        assert!(matches!(Revision::parse(&"a".repeat(40)), Ok(Revision::Sha1(_))));
+        assert!(matches!(Revision::parse(&"b".repeat(64)), Ok(Revision::Sha256(_))));
+        assert!(Revision::parse(&"0".repeat(40)).is_err());
+        assert!(Revision::parse(&"z".repeat(64)).is_err());
+        for name in ["HEAD", "-bad", "a/../b", "a.lock", "a//b", "a:b", "a*"] {
+            assert!(Branch::parse(name).is_err());
+        }
+        assert!(Branch::parse("feature/repo-sync").is_ok());
+    }
+
+    #[test]
+    fn live_denial_and_stale_scope() {
+        let scope = Scope { project: 1, repository: 2, lease_generation: 3 };
+        let request = Request { version: VERSION, id: 1, scope, expires_at: 10,
+            operation: Operation::Fetch { remote_id: 1 } };
+        assert_eq!(reject_live(&request, scope, 9).status, Status::Failed(SyncError::LiveDisabled));
+        assert_eq!(reject_live(&request, scope, 10).status, Status::Failed(SyncError::Expired));
+        let stale = Scope { lease_generation: 4, ..scope };
+        assert_eq!(reject_live(&request, stale, 9).status, Status::Failed(SyncError::StaleScope));
+        assert_eq!(reject_live(&request, scope, 9).effects, Effects::Absent);
+    }
+}
