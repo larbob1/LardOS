@@ -522,7 +522,12 @@ impl ApplicationController {
             _ => return Err(ControllerError::InvalidInput),
         };
         job.charge(Instant::now(), input, 0, 0).map_err(|_| ControllerError::InvalidInput)?;
-        let result = self.read_fixture_model_request(actor, project, &request.proposal)?;
+        let (_, root) = self.repository.as_ref()
+            .filter(|(selected, _)| *selected == project)
+            .ok_or(ControllerError::WrongProject)?;
+        let result = crate::repository_reader::read_structured_checked(root, &request.proposal, &|| {
+            job.check(Instant::now()).map_err(|_| std::io::Error::other("repository job expired or cancelled"))
+        }).map_err(StoreError::from)?;
         let entries = match &request.proposal {
             crate::tool_proposal::ToolProposal::ListFiles { .. } => result.lines().count() as u64,
             _ => 1,
