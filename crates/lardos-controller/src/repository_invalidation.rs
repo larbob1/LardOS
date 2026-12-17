@@ -28,3 +28,18 @@ pub(crate) fn reclaim(db:&mut Connection,s:&Snapshot,budget:usize)->Result<usize
     tx.commit()?;
     Ok(removed)
 }
+
+/// Retire the prior revision only after the replacement inventory is published.
+/// This does not establish completeness of derived source or summary records.
+pub(crate) fn transition(db:&mut Connection,old:&Snapshot,new:&Snapshot)->Result<()> {
+    if old.project()!=new.project() || old.repository()!=new.repository() || old==new {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let tx=db.transaction()?;
+    let ready:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM repo_index_ready WHERE project=?1 AND repository=?2 AND revision=?3)",
+        params![new.project(),new.repository(),new.revision().as_str()],|r|r.get(0))?;
+    if !ready { return Err(rusqlite::Error::InvalidQuery); }
+    tx.execute("DELETE FROM repo_index_ready WHERE project=?1 AND repository=?2 AND revision=?3",
+        params![old.project(),old.repository(),old.revision().as_str()])?;
+    tx.commit()
+}
