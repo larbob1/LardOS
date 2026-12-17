@@ -131,11 +131,14 @@ pub(crate) struct RegisteredProjects {
     status: RegistryStatus,
     connection_epoch: u64,
     epoch_exhausted: bool,
+    selection_sequence: u64,
+    pending_selection: Option<SelectionTicket>,
 }
 
 impl RegisteredProjects {
     /// Called only for a controller-confirmed committed registration.
     fn registration_committed(&mut self, revision: u64) {
+        self.pending_selection = None;
         self.required_revision = self.required_revision.max(revision);
         if self.latest.as_ref().map_or(true, |s| s.revision < self.required_revision) {
             self.available = false;
@@ -148,6 +151,7 @@ impl RegisteredProjects {
     /// Invalidate all presentation state on disconnect or controller replacement.
     /// Epochs are local correlation tokens, not controller authorization.
     pub(crate) fn disconnect(&mut self) {
+        self.pending_selection = None;
         self.latest = None;
         self.required_revision = 0;
         self.available = false;
@@ -185,6 +189,7 @@ impl RegisteredProjects {
             || self.latest.as_ref().is_some_and(|s| snapshot.revision < s.revision) {
             return false;
         }
+        self.pending_selection = None;
         match &snapshot.projects {
             ProjectList::Invalid => {
                 self.status = RegistryStatus::InvalidSnapshot;
@@ -551,5 +556,61 @@ mod registry_order_tests {
         assert!(state.refresh(first));
         assert!(state.refresh(second));
         assert_eq!(state.visible()[0].id.registered_id(), Some(2));
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SelectionTicket {
+    epoch: u64,
+    sequence: u64,
+    request: OpenProject,
+}
+
+impl RegisteredProjects {
+    pub(crate) fn begin_selection(&mut self, id: &ProjectId) -> Option<SelectionTicket> {
+        self.pending_selection = None;
+        if !self.available || id.registered_id().is_none() { return None; }
+        let epoch = self.connection_epoch()?;
+        let request = self.latest.as_ref()?.request_open(id)?;
+        self.selection_sequence = self.selection_sequence.checked_add(1)?;
+        let ticket = SelectionTicket { epoch, sequence: self.selection_sequence, request };
+        self.pending_selection = Some(ticket.clone());
+        Some(ticket)
+    }
+
+    pub(crate) fn cancel_selection(&mut self) {
+        self.pending_selection = None;
+    }
+
+    pub(crate) fn finish_selection(&mut self, ticket: &SelectionTicket, outcome: OpenOutcome) -> Option<ProjectId> {
+        if self.pending_selection.as_ref() != Some(ticket) { return None; }
+        self.pending_selection = None;
+        if !self.available || self.connection_epoch() != Some(ticket.epoch)
+            || self.latest.as_ref()?.revision != ticket.request.observed_revision { return None; }
+        match outcome {
+            OpenOutcome::Confirmed(id) if id == ticket.request.id => Some(id),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod pending_selection_tests {
+    use super::*;
+    #[test]
+    fn stale_and_cancelled_confirmations_cannot_navigate() {
+        let mut state = RegisteredProjects::default();
+        let id = ProjectId::from_registered(1);
+        assert!(state.refresh(registered_snapshot(1, true, vec![(1,"repo".into(),"Registered".into())])));
+        let old = state.begin_selection(&id).unwrap();
+        let current = state.begin_selection(&id).unwrap();
+        assert_eq!(state.finish_selection(&old, OpenOutcome::Confirmed(id.clone())), None);
+        assert_eq!(state.finish_selection(&current, OpenOutcome::Confirmed(id.clone())), Some(id.clone()));
+        let cancelled = state.begin_selection(&id).unwrap();
+        state.cancel_selection();
+        assert_eq!(state.finish_selection(&cancelled, OpenOutcome::Confirmed(id.clone())), None);
+        let disconnected = state.begin_selection(&id).unwrap();
+        state.disconnect();
+        assert_eq!(state.finish_selection(&disconnected, OpenOutcome::Confirmed(id)), None);
     }
 }
