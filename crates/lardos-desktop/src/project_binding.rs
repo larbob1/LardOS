@@ -134,7 +134,7 @@ pub(crate) struct RegisteredProjects {
 
 impl RegisteredProjects {
     /// Called only for a controller-confirmed committed registration.
-    pub(crate) fn registration_committed(&mut self, revision: u64) {
+    fn registration_committed(&mut self, revision: u64) {
         self.required_revision = self.required_revision.max(revision);
         if self.latest.as_ref().map_or(true, |s| s.revision < self.required_revision) {
             self.available = false;
@@ -176,7 +176,7 @@ impl RegisteredProjects {
         true
     }
 
-    pub(crate) fn refresh(&mut self, snapshot: ProjectSnapshot) -> bool {
+    fn refresh(&mut self, snapshot: ProjectSnapshot) -> bool {
         if self.epoch_exhausted {
             return false;
         }
@@ -184,6 +184,8 @@ impl RegisteredProjects {
             || self.latest.as_ref().is_some_and(|s| snapshot.revision < s.revision) {
             return false;
         }
+        // Even unavailable or invalid newer responses advance the revision floor.
+        self.required_revision = self.required_revision.max(snapshot.revision);
         match &snapshot.projects {
             ProjectList::Unavailable => {
                 self.status = RegistryStatus::Unavailable;
@@ -192,7 +194,15 @@ impl RegisteredProjects {
             }
             ProjectList::Ready(tiles) => {
                 let mut ids = std::collections::HashSet::new();
-                if tiles.iter().any(|tile| !ids.insert(&tile.id)) {
+                if tiles.len() > 256 || tiles.iter().any(|tile| {
+                    !ids.insert(&tile.id)
+                        || tile.id.0.is_empty() || tile.id.0.len() > 256
+                        || tile.name.is_empty() || tile.name.len() > 256
+                        || tile.scope.len() > 256 || tile.status.len() > 256
+                        || tile.progress_percent.is_some_and(|p| p > 100)
+                        || [&tile.id.0, &tile.name, &tile.scope, &tile.status]
+                            .iter().any(|s| s.chars().any(char::is_control))
+                }) {
                     self.status = RegistryStatus::InvalidSnapshot;
                     self.available = false;
                     return false;
@@ -376,5 +386,36 @@ mod recovery_tests {
         assert!(!state.registration_for_connection(old, 99));
         assert!(state.refresh_for_connection(new, fixture_snapshot()));
         assert_eq!(state.visible().len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn newer_unavailable_snapshot_prevents_older_replay() {
+        let mut state = RegisteredProjects::default();
+        assert!(state.refresh(fixture_snapshot()));
+        assert!(!state.refresh(ProjectSnapshot { revision: 3, projects: ProjectList::Unavailable }));
+        assert!(!state.refresh(fixture_snapshot()));
+        assert!(state.visible().is_empty());
+    }
+
+    #[test]
+    fn duplicate_and_invalid_metadata_are_rejected() {
+        let mut state = RegisteredProjects::default();
+        let mut snapshot = fixture_snapshot();
+        if let ProjectList::Ready(tiles) = &mut snapshot.projects {
+            tiles.push(tiles[0].clone());
+        }
+        assert!(!state.refresh(snapshot));
+        assert_eq!(state.status(), RegistryStatus::InvalidSnapshot);
+        let mut snapshot = fixture_snapshot();
+        if let ProjectList::Ready(tiles) = &mut snapshot.projects {
+            tiles[0].progress_percent = Some(101);
+        }
+        assert!(!state.refresh(snapshot));
+        assert!(state.visible().is_empty());
     }
 }
