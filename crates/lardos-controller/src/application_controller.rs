@@ -101,6 +101,20 @@ pub struct ApplicationController {
     clock: Instant,
     _fixture_lease: Option<FixtureLease>,
     repository: Option<(i64, File)>,
+    repository_request: Option<FixtureRepositoryRequest>,
+    repository_sequence: u64,
+}
+
+/// Opaque fixture request identifier; never a production authorization token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixtureRepositoryTicket(u64);
+
+struct FixtureRepositoryRequest {
+    ticket: FixtureRepositoryTicket,
+    lease: ProjectLease,
+    stop_generation: u64,
+    expires_at: u64,
+    proposal: crate::tool_proposal::ToolProposal,
 }
 
 impl ApplicationController {
@@ -177,6 +191,8 @@ impl ApplicationController {
             clock: Instant::now(),
             _fixture_lease: lease,
             repository: None,
+            repository_request: None,
+            repository_sequence: 0,
         })
     }
 
@@ -249,6 +265,7 @@ impl ApplicationController {
         self.core.storage_failed();
         self.active = None;
         self.repository = None;
+        self.repository_request = None;
         self.pending = None;
         self.pending_proposal = None;
         // Preserve both errors while keeping the instance permanently locked.
@@ -283,6 +300,7 @@ impl ApplicationController {
         })?;
         self.active = None;
         self.repository = None;
+        self.repository_request = None;
         self.pending = None;
         self.pending_proposal = None;
         self.commit_latch(next)
@@ -295,6 +313,7 @@ impl ApplicationController {
         let result = self.core.stop(incident);
         self.active = None;
         self.repository = None;
+        self.repository_request = None;
         self.pending = None;
         self.pending_proposal = None;
         match result {
@@ -385,6 +404,7 @@ impl ApplicationController {
             }
             self.active = None;
             self.repository = None;
+            self.repository_request = None;
         }
         let lease = match self.core.activate(actor, project_id) {
             Ok(lease) => lease,
@@ -413,8 +433,114 @@ impl ApplicationController {
         if !root.metadata().map_err(StoreError::from)?.is_dir() {
             return Err(ControllerError::InvalidInput);
         }
+        self.repository_request = None;
         self.repository = Some((project, root));
         Ok(())
+    }
+
+    /// Candidate preflight using exclusively synthetic controller evidence.
+    fn repository_preflight(
+        &self, actor: MockRole, project: i64, proposal: &crate::tool_proposal::ToolProposal,
+    ) -> Result<()> {
+        use lardos_core::repository_permissions::{
+            candidate_preflight, CapabilityEvidence, Evidence as CapabilityState, RepositoryOperation,
+        };
+        use crate::tool_proposal::ToolProposal;
+        Self::lead(actor)?;
+        self.read_scope(actor, project)?;
+        let operation = match proposal {
+            ToolProposal::ReadFile { .. } => RepositoryOperation::Read,
+            ToolProposal::ListFiles { .. } => RepositoryOperation::List,
+            _ => return Err(ControllerError::InvalidInput),
+        };
+        let (_, root) = self.repository.as_ref()
+            .filter(|(selected, _)| *selected == project)
+            .ok_or(ControllerError::WrongProject)?;
+        if !root.metadata().map_err(StoreError::from)?.is_dir() {
+            return Err(ControllerError::InvalidInput);
+        }
+        let evidence = CapabilityEvidence {
+            portable_storage: CapabilityState::Verified,
+            repository_read: CapabilityState::Verified,
+            ..CapabilityEvidence::default()
+        };
+        candidate_preflight(self.mode(), operation, &evidence)
+            .map_err(|_| ControllerError::Inactive)
+    }
+
+    /// Admit one exact bounded read request in the synthetic controller.
+    /// Caller identity remains a fixture input, not authenticated transport.
+    pub fn admit_fixture_repository_request(
+        &mut self, actor: MockRole, project: i64, raw: &str,
+    ) -> Result<FixtureRepositoryTicket> {
+        Self::lead(actor)?;
+        let proposal = crate::tool_proposal::parse(raw)
+            .map_err(|_| ControllerError::InvalidInput)?;
+        self.repository_preflight(actor, project, &proposal)?;
+        let now = self.clock.elapsed().as_secs();
+        if self.repository_request.as_ref().is_some_and(|r| now < r.expires_at) {
+            return Err(ControllerError::Busy);
+        }
+        let (_, lease) = self.active.ok_or(ControllerError::WrongProject)?;
+        let sequence = self.repository_sequence.checked_add(1)
+            .ok_or(ControllerError::InconsistentState)?;
+        let expires_at = now.checked_add(30).ok_or(ControllerError::InconsistentState)?;
+        let ticket = FixtureRepositoryTicket(sequence);
+        self.repository_sequence = sequence;
+        self.repository_request = Some(FixtureRepositoryRequest {
+            ticket, lease, stop_generation: self.acknowledged.generation, expires_at, proposal,
+        });
+        Ok(ticket)
+    }
+
+    /// Consume the exact stored request once. No caller-supplied replacement parameters.
+    pub fn execute_fixture_repository_request(
+        &mut self, actor: MockRole, project: i64, ticket: FixtureRepositoryTicket,
+    ) -> Result<String> {
+        Self::lead(actor)?;
+        self.read_scope(actor, project)?;
+        let (_, lease) = self.active.ok_or(ControllerError::WrongProject)?;
+        let request = self.repository_request.as_ref().ok_or(ControllerError::InvalidInput)?;
+        if request.ticket != ticket || request.lease != lease
+            || request.stop_generation != self.acknowledged.generation
+            || self.clock.elapsed().as_secs() >= request.expires_at {
+            return Err(ControllerError::InvalidInput);
+        }
+        let request = self.repository_request.take().ok_or(ControllerError::InvalidInput)?;
+        self.repository_preflight(actor, project, &request.proposal)?;
+        use lardos_core::repository_budget::{RepositoryBudget, RepositoryJob};
+        let remaining = std::time::Duration::from_secs(request.expires_at)
+            .saturating_sub(self.clock.elapsed());
+        let mut job = RepositoryJob::new(RepositoryBudget {
+            wall_time: remaining,
+            input_bytes: 64 * 1024,
+            output_bytes: 64 * 1024,
+            entries: 256,
+        }, Instant::now()).map_err(|_| ControllerError::InvalidInput)?;
+        let input = match &request.proposal {
+            crate::tool_proposal::ToolProposal::ReadFile { path }
+            | crate::tool_proposal::ToolProposal::ListFiles { path } => path.len() as u64,
+            _ => return Err(ControllerError::InvalidInput),
+        };
+        job.charge(Instant::now(), input, 0, 0).map_err(|_| ControllerError::InvalidInput)?;
+        let (_, root) = self.repository.as_ref()
+            .filter(|(selected, _)| *selected == project)
+            .ok_or(ControllerError::WrongProject)?;
+        let result = crate::repository_reader::read_structured_checked(root, &request.proposal, &|| {
+            job.check(Instant::now()).map_err(|_| std::io::Error::other("repository job expired or cancelled"))
+        }).map_err(StoreError::from)?;
+        let entries = match &request.proposal {
+            crate::tool_proposal::ToolProposal::ListFiles { .. } => result.lines().count() as u64,
+            _ => 1,
+        };
+        job.charge(Instant::now(), 0, result.len() as u64, entries)
+            .map_err(|_| ControllerError::InvalidInput)?;
+        job.may_publish(Instant::now()).map_err(|_| ControllerError::InvalidInput)?;
+        self.repository_preflight(actor, project, &request.proposal)?;
+        if self.clock.elapsed().as_secs() >= request.expires_at {
+            return Err(ControllerError::InvalidInput);
+        }
+        Ok(result)
     }
 
     /// Dispatch structured file-read and directory-listing proposals within the selected fixture.
@@ -427,7 +553,9 @@ impl ApplicationController {
         let (_, root) = self.repository.as_ref()
             .filter(|(selected, _)| *selected == project)
             .ok_or(ControllerError::WrongProject)?;
-        crate::repository_reader::read_proposal(root, proposal)
+        let parsed = crate::tool_proposal::parse(proposal).map_err(|_| ControllerError::InvalidInput)?;
+        self.repository_preflight(actor, project, &parsed)?;
+        crate::repository_reader::read_structured(root, &parsed)
             .map_err(StoreError::from)
             .map_err(ControllerError::from)
     }
@@ -452,6 +580,7 @@ impl ApplicationController {
         let (_, root) = self.repository.as_ref()
             .filter(|(selected, _)| *selected == project)
             .ok_or(ControllerError::WrongProject)?;
+        self.repository_preflight(actor, project, proposal)?;
         crate::repository_reader::read_structured(root, proposal)
             .map_err(StoreError::from)
             .map_err(ControllerError::from)
@@ -821,6 +950,29 @@ mod remediation_tests {
         let project = controller.create_project(MockRole::Owner, "Fixture", "").unwrap();
         controller.select_project(MockRole::Owner, project).unwrap();
         (controller, project)
+    }
+
+    #[test]
+    fn ticketed_repository_requests_are_single_use_and_revoked_on_rebind() {
+        let (mut controller, project) = fixture();
+        let root = std::env::temp_dir().join(format!("lardos-ticket-test-{}-{:?}",
+            std::process::id(), std::thread::current().id()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("sample.txt"), "fixture").unwrap();
+        controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
+        let raw = r#"{"tool":"read_file","path":"sample.txt"}"#;
+        assert!(controller.admit_fixture_repository_request(MockRole::Worker, project, raw).is_err());
+        let ticket = controller.admit_fixture_repository_request(MockRole::Lead, project, raw).unwrap();
+        assert!(controller.admit_fixture_repository_request(MockRole::Lead, project, raw).is_err());
+        assert_eq!(controller.execute_fixture_repository_request(MockRole::Lead, project, ticket).unwrap(), "fixture");
+        assert!(controller.execute_fixture_repository_request(MockRole::Lead, project, ticket).is_err());
+        let stale = controller.admit_fixture_repository_request(MockRole::Lead, project, raw).unwrap();
+        controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
+        assert!(controller.execute_fixture_repository_request(MockRole::Lead, project, stale).is_err());
+        let stopped = controller.admit_fixture_repository_request(MockRole::Lead, project, raw).unwrap();
+        controller.stop(MockRole::Owner, false).unwrap();
+        assert!(controller.execute_fixture_repository_request(MockRole::Lead, project, stopped).is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
