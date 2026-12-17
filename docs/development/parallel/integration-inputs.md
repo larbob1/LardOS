@@ -73,3 +73,6 @@ Agent 5 branch absent. Pins are observed, not verified ancestry or final approva
 - crates/lardos-controller/src/supervised/mod.rs: agents 4, 8
 
 Review shared controller and module exports manually before applying changes. No live activation or protected branch promotion.
+
+## Active context reconciliation blocker
+Agent 4's read_fixture_context_request directly calls repository_reader::read_structured and takes &self; Agent 8 introduces mutable ticket admission/execution and budget accounting. Do not transplant the direct dispatch unchanged. Bind issued context to ticket admission and execution, revoke both on Stop/switch, and test legacy entrypoints cannot bypass the gate. Supervisor foreground session methods depend on this reconciliation. Project binding source can be staged independently; do not enable selection until controller wiring is reviewed.
