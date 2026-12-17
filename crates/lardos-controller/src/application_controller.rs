@@ -710,9 +710,15 @@ impl ApplicationController {
             budget.cancel();
             return Err(ControllerError::InvalidInput);
         }
-        let result = crate::repository_reader::read_structured_limited(&root, &proposal, bytes, entries, &|| {
+        let result = match crate::repository_reader::read_structured_limited(&root, &proposal, bytes, entries, &|| {
             budget.may_publish(Instant::now()).map_err(|_| std::io::Error::other("Inventory expired"))
-        }).map_err(StoreError::from)?;
+        }) {
+            Ok(result) => result,
+            Err(error) => {
+                budget.cancel();
+                return Err(StoreError::from(error).into());
+            }
+        };
         budget.charge_results(Instant::now(), result.len() as u64, result.lines().count() as u64)
             .map_err(|_| ControllerError::InvalidInput)?;
         self.validate_inventory_binding(actor, project, &lease, epoch)?;
@@ -1199,11 +1205,15 @@ mod remediation_tests {
         assert!(controller.approve_fixture_inventory(MockRole::Owner, project).is_err());
         assert!(controller.list_fixture_inventory_directory(MockRole::Worker, id, ".").is_err());
         assert_eq!(controller.list_fixture_inventory_directory(MockRole::Lead, id, ".").unwrap(), "sample.txt");
-        assert!(controller.list_fixture_inventory_directory(MockRole::Lead, id, "..").is_err());
         controller.finish_fixture_inventory(MockRole::Lead, id).unwrap();
         assert!(controller.list_fixture_inventory_directory(MockRole::Lead, id, ".").is_err());
         let next = controller.approve_fixture_inventory(MockRole::Owner, project).unwrap();
         assert_ne!(id, next);
+        controller.consume_fixture_inventory(MockRole::Lead, next).unwrap();
+        assert!(controller.list_fixture_inventory_directory(MockRole::Lead, next, "..").is_err());
+        assert!(controller.finish_fixture_inventory(MockRole::Lead, next).is_err());
+        assert!(controller.list_fixture_inventory_directory(MockRole::Lead, next, ".").is_err());
+        let next = controller.approve_fixture_inventory(MockRole::Owner, project).unwrap();
         controller.consume_fixture_inventory(MockRole::Lead, next).unwrap();
         controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
         assert!(controller.list_fixture_inventory_directory(MockRole::Lead, next, ".").is_err());

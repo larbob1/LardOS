@@ -89,3 +89,6 @@ Reviewed Agent A controller at 8aac4a8cf1d23e5156a90890caf08c95f4b656a5. Intent 
 
 ## Registry implementation review
 A f4124146491ec3e61cd660d8b18dea30ce19dad3 includes migration 0009 and checked revision increments in registration, sync intent admission and resolution transactions. Internal owner-only snapshot uses one read transaction and rejects count above 256. B 5e5294b28d24393b9063ff01a705585f1c557e5f agrees on migration ownership, signed i64 revision, bounded atomic projection and stale selection rejection. C confirms no migration collision on its branch. Require coverage of every future visible mutation, no-op semantics, overflow rollback, aggregate wire byte limits and trusted registry identity before acceptance. No compilation/tests executed; no live operations or merge.
+
+## Terminal inventory reader failure
+Any confined listing error now cancels the inventory budget, preventing further reads or successful completion under the same approval. Updated lifecycle regression to distinguish successful completion from failed traversal and require a fresh owner approval after terminal failure. Synchronous fixture only; no compilation/tests executed.
