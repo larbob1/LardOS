@@ -77,3 +77,6 @@ Commit 557ad4a4938f617df86a10a023cbf261b634c7ba adds a conservative case-insensi
 
 ### Resource and remote intent review
 Commits 1469c2228e4c9db1279713e199f4d1db848d9f and a6b5567fc2422beed6c7b21caca43f054de314a2 add cumulative budget boundary tests and enforce listing output limits before accumulation. Remote intent regression coverage now checks replay watermark, changed stop generation and malformed target names. Remote policy still always denies live execution; watermark is caller-supplied synthetic evidence, not durable approval consumption. Tests not executed. No network adapter added.
+
+### Incident recovery review
+Reviewed state transition guards: Incident cannot select, reset, start or accept; interrupted running/draining sessions already enter incident on reopen. Added synthetic regression covering active cancellation, late worker failure, reset/select denial and persistence across reopen. No new recovery override or runtime verification. Process-global cleanup ownership remains provisional; no descendant proof.
