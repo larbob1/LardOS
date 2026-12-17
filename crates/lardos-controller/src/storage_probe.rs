@@ -156,6 +156,48 @@ fn identity_of(directory: &File) -> Result<RootIdentity, StorageError> {
     })
 }
 
+/// Compare Linux mount identities, not merely device numbers. Bind mounts
+/// can share a device with their source and must not cross this boundary.
+pub(crate) fn same_mount(root: &File, child: &File) -> Result<bool, StorageError> {
+    Ok(identity_of(root)?.mount == identity_of(child)?.mount)
+}
+
+/// Open a repository only beneath the fixed managed project namespace.
+/// This is a candidate storage primitive, not authorization or a sandbox.
+/// The controller must supply the registered project ID, never model input.
+impl VerifiedStorageRoot {
+    pub(crate) fn open_project_repository(&self, project: u64) -> Result<File, StorageError> {
+        use nix::{fcntl::{openat, OFlag}, sys::stat::Mode, unistd::geteuid};
+        if project == 0 {
+            return Err(StorageError::RootChanged);
+        }
+        self.revalidate()?;
+        let root = self.directory.metadata()
+            .map_err(|e| StorageError::RootUnavailable(e.kind()))?;
+        let uid = geteuid().as_raw();
+        if root.uid() != uid || root.mode() & 0o077 != 0 {
+            return Err(StorageError::RootChanged);
+        }
+        let id = project.to_string();
+        let mut current = self.duplicate_directory()
+            .map_err(|e| StorageError::RootUnavailable(e.kind()))?;
+        for name in ["projects", id.as_str(), "repository"] {
+            let next = File::from(openat(&current, name,
+                OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+                Mode::empty()).map_err(|e| StorageError::RootUnavailable(
+                    io::Error::from_raw_os_error(e as i32).kind()))?);
+            let info = next.metadata().map_err(|e| StorageError::RootUnavailable(e.kind()))?;
+            if !info.is_dir() || info.uid() != uid || info.dev() != root.dev()
+                || info.mode() & 0o022 != 0 || !same_mount(&self.directory, &next)? {
+                return Err(StorageError::RootChanged);
+            }
+            current = next;
+        }
+        self.revalidate()?;
+        Ok(current)
+    }
+}
+
 fn require_same_root(root: &Path, expected: &RootIdentity) -> Result<(), StorageError> {
     if identity_of(&open_directory(root)?)? != *expected {
         return Err(StorageError::RootChanged);
