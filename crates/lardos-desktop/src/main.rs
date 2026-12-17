@@ -7,7 +7,7 @@ mod project_binding;
 mod supervision;
 use lardos_controller::supervised::Supervisor;
 use supervision::{Action, Session};
-use project_binding::{ProjectList, ProjectSnapshot, ProjectTile};
+use project_binding::{ProjectList, ProjectSnapshot, ProjectTile, RegisteredProjects};
 
 use iced::{
     font::{Font, Weight},
@@ -89,6 +89,7 @@ enum Message {
 struct App {
     page: Page,
     project_snapshot: ProjectSnapshot,
+    registered_projects: RegisteredProjects,
     models: Vec<Choice>,
     selected: Option<Choice>,
     input: String,
@@ -122,6 +123,7 @@ impl App {
         let app = Self {
             page: Page::Workspace,
             project_snapshot: project_binding::fixture_snapshot(),
+            registered_projects: RegisteredProjects::default(),
             models: Vec::new(),
             selected: None,
             input: String::new(),
@@ -841,6 +843,10 @@ impl App {
                 };
                 projects = projects.push(tile(project, action));
             }
+        }
+        // Registered records never enter the fixture action dispatch.
+        for project in self.registered_projects.visible() {
+            projects = projects.push(tile(project, None));
         }
         column![heading, projects].spacing(24).height(Fill).into()
     }
