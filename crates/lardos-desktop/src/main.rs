@@ -100,6 +100,7 @@ struct App {
     github_connecting: bool,
     github_opening: Option<Arc<AtomicBool>>,
     github_checkout: Option<Arc<lardos_controller::github_catalog::ChatCheckout>>,
+    github_active_name: Option<String>,
     page: Page,
     models: Vec<Choice>,
     selected: Option<Choice>,
@@ -141,7 +142,8 @@ impl App {
             github_connecting: false,
             github_opening: None,
             github_checkout: None,
-            page: Page::Workspace,
+            github_active_name: None,
+            page: Page::Dashboard,
             models: Vec::new(),
             selected: None,
             input: String::new(),
@@ -340,6 +342,10 @@ impl App {
                 if let Some(path) = self.input.trim().strip_prefix("/repo ") {
                     let path = path.trim().to_owned();
                     let result = self.session.select_repository(std::path::Path::new(&path));
+                    if result.is_ok() {
+                        self.github_active_name = None;
+                        self.github_checkout = None;
+                    }
                     self.input.clear();
                     self.editor = text_editor::Content::new();
                     self.messages.push(("You".into(), format!("/repo {path}")));
@@ -409,6 +415,8 @@ impl App {
             }
             Message::Stop => {
                 if let Some(cancel) = &self.github_opening { cancel.store(true, Ordering::Release); }
+                self.github_active_name = None;
+                self.github_checkout = None;
                 if let Some(cancel) = &self.active {
                     cancel.store(true, Ordering::Release);
                 }
@@ -423,6 +431,7 @@ impl App {
     fn bind_github_checkout(&mut self, name: &str, path: &std::path::Path) -> Result<(), String> {
         self.job_action(Action::Chat);
         self.session.select_repository(path)?;
+        self.github_active_name = Some(name.to_owned());
         self.page = Page::Workspace;
         self.messages.push(("LardOS".into(), format!("Opened {name} for read-only chat. The checkout is a temporary local copy.")));
         self.github_status = format!("Opened {name} for chat.");
@@ -830,33 +839,33 @@ impl App {
                     icon_box(54.0),
                     column![
                         kicker("Active project"),
-                        bold(self.session.title(), 31),
-                        muted(self.session.subtitle(), 15)
+                        bold(self.github_active_name.as_deref().unwrap_or("No project selected"), 31),
+                        muted(if self.github_active_name.is_some() { "GitHub repository • Read-only chat" } else { "Choose a repository in Projects" }, 15)
                     ],
                     Space::new().width(Fill),
-                    pill(self.session.summary())
+                    pill(if self.github_active_name.is_some() { "Read only" } else { "Not selected" })
                 ]
                 .spacing(12)
                 .align_y(iced::Alignment::Center),
                 Space::new().height(Fill),
                 column![
                     row![
-                        bold("Tested patches", 14),
+                        bold("Repository access", 14),
                         Space::new().width(Fill),
-                        muted(self.session.test_count(), 15)
+                        muted(if self.github_active_name.is_some() { "Read-only" } else { "None" }, 15)
                     ],
-                    self.test_bar(10.0)
+                    rule()
                 ]
                 .spacing(24),
                 Space::new().height(Fill),
                 row![
                     muted("No integration permissions", 15),
                     Space::new().width(Fill),
-                    button(center_label("Open project  →", 15))
+                    button(center_label(if self.github_active_name.is_some() { "Open project  →" } else { "Choose project  →" }, 15))
                         .height(42)
                         .padding([0, 16])
                         .style(primary_style)
-                        .on_press(Message::Navigate(Page::Workspace))
+                        .on_press(Message::Navigate(if self.github_active_name.is_some() { Page::Workspace } else { Page::Projects }))
                 ]
                 .align_y(iced::Alignment::Center)
             ]
@@ -1412,6 +1421,13 @@ mod tests {
         assert!(personality_prompt("Be concise", &"x".repeat(MAX_PROMPT)).is_err());
     }
 
+    #[test]
+    fn starts_on_dashboard_without_a_selected_github_project() {
+        let (app, _) = App::with_controller(Err("fixture unavailable".into()));
+        assert_eq!(app.page, Page::Dashboard);
+        assert!(app.github_active_name.is_none());
+    }
+
     pub(super) struct Root(pub(super) std::path::PathBuf);
 
     impl Drop for Root {
@@ -1433,7 +1449,8 @@ mod tests {
             .create(&path)
             .unwrap();
         let root = Root(path);
-        let (app, _) = App::with_controller(Ok(Supervisor::open_in(&root.0).unwrap()));
+        let (mut app, _) = App::with_controller(Ok(Supervisor::open_in(&root.0).unwrap()));
+        app.page = Page::Workspace;
         (root, app)
     }
 
@@ -1478,6 +1495,7 @@ mod tests {
             node.children()[0].children()[1].children()[0].bounds()
         }
         let (_root, mut app) = fixture_app();
+        app.page = Page::Workspace;
         let mut renderer = iced::Renderer::new(Font::with_name("Noto Sans"), 15.0.into());
         let normal = content_child(&layout_for(&app, &mut renderer));
         assert_eq!(normal.width, 1352.0);

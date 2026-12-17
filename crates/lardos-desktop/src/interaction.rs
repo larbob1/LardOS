@@ -83,8 +83,7 @@ fn click(app: &mut App, label: &str) {
 fn owner_selects_approves_inspects_and_accepts_exact_rehearsal() {
     let (root, mut app) = fixture_app();
     app.size = iced::Size::new(900., 600.);
-    click(&mut app, "Projects");
-    click(&mut app, "Addition fixture");
+    click(&mut app, "Open fixture");
     assert!(app.session.selecting());
     click(&mut app, "Rehearse");
     assert_eq!(app.session.stage(), Stage::Approved);
@@ -174,6 +173,7 @@ fn stop_survives_reopen_and_queued_work_cannot_restart_it() {
     assert!(!app.focus);
     drop(app);
     let (mut reopened, _) = App::with_controller(Supervisor::open_in(&root.0));
+    reopened.page = Page::Workspace;
     assert_eq!(reopened.session.stage(), Stage::Stopped);
     assert!(!reopened.loading);
     click(&mut reopened, "Acknowledge stop");

@@ -317,7 +317,7 @@ impl Session {
             return "Open the workspace to inspect the controller report.";
         }
         if !self.shown {
-            return "Select the addition fixture in Projects for a supervised job.";
+            return "Select a GitHub repository in Projects for read-only chat.";
         }
         match self.stage() {
             Stage::Selected => "Review the task and limits before approving one attempt.",
