@@ -86,3 +86,26 @@ mod tests {
         assert_eq!(snapshot.request_open(&ProjectId("same name".into())), None);
     }
 }
+
+/// Existing development fixtures, deliberately separate from registered projects.
+pub(crate) fn fixture_snapshot() -> ProjectSnapshot {
+    ProjectSnapshot {
+        revision: 0,
+        projects: ProjectList::Ready(vec![
+            ProjectTile {
+                id: ProjectId("fixture:lardos".into()),
+                name: "LardOS".into(),
+                scope: "Local chat".into(),
+                status: "Self-development disabled".into(),
+                progress_percent: None,
+            },
+            ProjectTile {
+                id: ProjectId("fixture:addition".into()),
+                name: "Addition fixture".into(),
+                scope: "Disposable Git project".into(),
+                status: "One supervised task".into(),
+                progress_percent: None,
+            },
+        ]),
+    }
+}
