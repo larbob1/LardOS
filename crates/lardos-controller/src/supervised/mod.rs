@@ -83,7 +83,8 @@ struct Controller {
     app: ApplicationController,
     // Session-only admission. The journal owns execution and review.
     admission: Option<(u64, i64, i64)>,
-    foreground_context: Option<(u64, lardos_core::project_context::ProjectContext)>,
+    foreground_context: Option<(u64, u64, lardos_core::project_context::ProjectContext)>,
+    foreground_sequence: u64,
     preflight: Option<(i64, i64)>,
     journal: Journal,
     state: State,
@@ -255,6 +256,7 @@ impl Engine {
             app,
             admission: None,
             foreground_context: None,
+            foreground_sequence: 0,
             preflight: None,
             journal,
             state,
@@ -354,16 +356,18 @@ impl Engine {
             return Err("Foreground context already issued".into());
         }
         let description = context.model_description();
-        c.foreground_context = Some((id, context));
-        Ok(description)
+        let session = c.foreground_sequence.checked_add(1).ok_or(LOCKED)?;
+        c.foreground_sequence = session;
+        c.foreground_context = Some((id, session, context));
+        Ok(format!("{session}\n{description}"))
     }
 
     /// Read only against the context retained when the foreground session began.
-    fn read_fixture_context(&self, id: u64, request: &str) -> Result<String, String> {
+    fn read_fixture_context(&self, id: u64, session: u64, request: &str) -> Result<String, String> {
         let mut c = self.controller();
         c.check_approval(id, Stage::Approved, state::APPROVAL_SECONDS)?;
-        let (issued_id, issued) = c.foreground_context.as_ref().ok_or(LOCKED)?;
-        if *issued_id != id {
+        let (issued_id, issued_session, issued) = c.foreground_context.as_ref().ok_or(LOCKED)?;
+        if *issued_id != id || *issued_session != session {
             return Err(STALE.into());
         }
         c.app.read_fixture_context_request(MockRole::Lead, issued, request)
@@ -371,11 +375,11 @@ impl Engine {
     }
 
     /// Consume the foreground session on completion; stale results are denied.
-    fn finish_fixture_context(&self, id: u64) -> Result<String, String> {
+    fn finish_fixture_context(&self, id: u64, session: u64) -> Result<String, String> {
         let mut c = self.controller();
         c.check_approval(id, Stage::Approved, state::APPROVAL_SECONDS)?;
-        let (issued_id, issued) = c.foreground_context.as_ref().ok_or(LOCKED)?;
-        if *issued_id != id {
+        let (issued_id, issued_session, issued) = c.foreground_context.as_ref().ok_or(LOCKED)?;
+        if *issued_id != id || *issued_session != session {
             return Err(STALE.into());
         }
         c.app.validate_fixture_context(MockRole::Lead, issued)
