@@ -8,6 +8,9 @@ pub mod mock_workflow;
 pub mod platform;
 pub mod protocol;
 pub mod reply_wire;
+pub mod repository_budget;
+pub mod repository_permissions;
+pub mod repository_remote;
 pub mod stop_gate;
 pub mod wire;
 
