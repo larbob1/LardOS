@@ -13,3 +13,8 @@ Static source inspection only. No code changed, compilation, runtime or visual t
 
 ## Next
 Batch 2: confirm common baseline and data contract with Agents 2 and 4 via their branch handoffs; use synthetic fixtures pending implementation. Do not merge or promote.
+
+## Batch 2 — provisional binding implementation
+Added desktop project_binding.rs and included it in main.rs. Contract: ProjectId, ProjectTile, ProjectList, ProjectSnapshot, OpenProject, OpenOutcome and ProjectBinding. Agent 2 should supply controller-owned snapshots after committed registration; Agent 4 should implement controller-mediated open by ID and observed revision. Refresh is a new snapshot request, not a local database mutation. Controller must enforce bounds, authorization, lease and Stop; desktop contract does not enforce these. Revision and IDs are provisional representations, not authority. Only navigate after confirmed matching selection. No adapter or rendering changes yet.
+
+Both feature/local-projects and feature/project-context returned 404 on handoff lookup. Baseline and contract agreement remain pending. Reconcile types before integration; do not create competing controller APIs. Commits 5453eab7766e4a4104808e6519988d65133a2080 and 64bb5c6ad8d84ce57e9499b584e683b880594fc0. Two synthetic unit tests authored, not compiled or executed. Batch 2 local implementation complete; cross-agent agreement outstanding. Batch 3: connect synthetic snapshot presentation to existing tiles without changing frozen styling; real adapter pending Agent 2.
