@@ -25,9 +25,17 @@ pub(crate) struct Response {
 pub(crate) fn retrieve(db:&mut Connection,s:&Snapshot,q:Query<'_>,limits:Limits,
     cancelled:impl Fn()->bool)->Result<Response> {
     if cancelled() { return Err(rusqlite::Error::InvalidQuery); }
+    let mut inventory_more=None;
     let candidates:Vec<Hit>=match q {
-        Query::Inventory{after}=>Inventory::fixture(db)?.page(s,after,limits.rows())?
-            .into_iter().map(|(path,blob,size,kind)|Hit::File{path,blob,size,kind}).collect(),
+        Query::Inventory{after}=>{
+            let inv=Inventory::fixture(db)?;
+            let page=inv.page(s,after,limits.rows())?;
+            let more=if page.len()==limits.rows() {
+                !inv.page(s,&page.last().unwrap().0,1)?.is_empty()
+            } else { false };
+            inventory_more=Some(more);
+            page.into_iter().map(|(path,blob,size,kind)|Hit::File{path,blob,size,kind}).collect()
+        },
         Query::Literal{needle,after}=>SourceIndex::fixture(db)?.search(s,needle,after,limits)?
             .into_iter().map(|(path,blob)|Hit::Source{path,blob}).collect(),
         Query::Symbol{name}=>SourceIndex::fixture(db)?.symbols(s,name,limits)?
@@ -37,7 +45,7 @@ pub(crate) fn retrieve(db:&mut Connection,s:&Snapshot,q:Query<'_>,limits:Limits,
     let mut used=0usize;
     let mut hits=Vec::new();
     // Conservative flag: underlying queries can truncate on their own budgets.
-    let mut possibly_truncated=true;
+    let mut possibly_truncated=inventory_more.unwrap_or(true);
     for hit in candidates {
         if cancelled() { return Err(rusqlite::Error::InvalidQuery); }
         let cost=match &hit {
@@ -47,7 +55,7 @@ pub(crate) fn retrieve(db:&mut Connection,s:&Snapshot,q:Query<'_>,limits:Limits,
                 text.len()+sources.iter().map(|r|r.path().len()+r.blob().as_str().len()).sum::<usize>(),
             Hit::Summary(_)=>return Err(rusqlite::Error::InvalidQuery),
         };
-        if hits.len()>=limits.rows() || used.saturating_add(cost)>limits.bytes() { break; }
+        if hits.len()>=limits.rows() || used.saturating_add(cost)>limits.bytes() { possibly_truncated=true; break; }
         used+=cost;
         if matches!(&hit,Hit::Summary(_)) { possibly_truncated=false; }
         hits.push(hit);
@@ -70,6 +78,7 @@ mod tests {
         let result=retrieve(&mut db,&s,Query::Inventory{after:""},Limits::new(1,4096).unwrap(),||false).unwrap();
         assert_eq!(result.snapshot,s);
         assert_eq!(result.hits.len(),1);
+        assert!(!result.possibly_truncated);
         assert!(matches!(&result.hits[0],Hit::File{path,..} if path=="lib.rs"));
         let result=retrieve(&mut db,&s,Query::Inventory{after:""},Limits::new(1,1).unwrap(),||false).unwrap();
         assert!(result.hits.is_empty());
