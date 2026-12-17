@@ -419,3 +419,31 @@ mod review_tests {
         assert!(state.visible().is_empty());
     }
 }
+
+impl ProjectId {
+    /// Presentation encoding of Agent 2's candidate i64 controller identity.
+    /// Never use this conversion as authorization.
+    pub(crate) fn from_registered(id: i64) -> Self {
+        Self(format!("registered:{id}"))
+    }
+
+    pub(crate) fn registered_id(&self) -> Option<i64> {
+        let id: i64 = self.0.strip_prefix("registered:")?.parse().ok()?;
+        (Self::from_registered(id) == *self).then_some(id)
+    }
+}
+
+#[cfg(test)]
+mod identity_contract_tests {
+    use super::*;
+
+    #[test]
+    fn registered_ids_round_trip_without_fixture_aliases() {
+        for id in [i64::MIN, -1, 0, 1, i64::MAX] {
+            assert_eq!(ProjectId::from_registered(id).registered_id(), Some(id));
+        }
+        for value in ["fixture:lardos", "registered:01", "registered:+1", "registered:"] {
+            assert_eq!(ProjectId(value.into()).registered_id(), None);
+        }
+    }
+}
