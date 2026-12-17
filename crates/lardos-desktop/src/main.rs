@@ -276,6 +276,8 @@ impl App {
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.github_opening = Some(cancel.clone());
                 self.github_status = format!("Opening {name}…");
+                self.page = Page::Workspace;
+                self.messages.push(("LardOS".into(), format!("Opening {name} for repository chat…")));
                 return Task::perform(async move {
                     let result = lardos_controller::github_catalog::open_for_chat(&name, &cancel).map(Arc::new).map_err(str::to_owned);
                     (name, result)
@@ -293,10 +295,16 @@ impl App {
                             Ok(()) => {
                                 self.github_checkout = Some(checkout);
                             }
-                            Err(error) => self.github_status = error,
+                            Err(error) => {
+                                self.github_status = error.clone();
+                                self.messages.push(("LardOS".into(), error));
+                            }
                         }
                     }
-                    Err(error) => self.github_status = error,
+                    Err(error) => {
+                        self.github_status = error.clone();
+                        self.messages.push(("LardOS".into(), error));
+                    }
                 }
             }
             Message::Job(action) => {
@@ -326,6 +334,9 @@ impl App {
                 self.page = page;
                 if page != Page::Workspace {
                     self.focus = false;
+                }
+                if page == Page::Projects && !self.github_loading && !self.github_connecting {
+                    return Task::done(Message::SyncGithub);
                 }
             }
             Message::Resized(size) => self.size = size,
@@ -373,7 +384,7 @@ impl App {
             }
             Message::Edit(_) => {}
             Message::Send => {
-                if self.active.is_some() || self.input.trim().is_empty() {
+                if self.active.is_some() || self.github_opening.is_some() || self.input.trim().is_empty() {
                     return Task::none();
                 }
                 // Explicit user action in the existing chat; no model output can
@@ -784,6 +795,7 @@ impl App {
         } else {
             let can_send = self.session.chat_available()
                 && self.active.is_none()
+                && self.github_opening.is_none()
                 && (self.selected.is_some() || self.input.trim().starts_with("/repo "))
                 && !self.input.trim().is_empty();
             let input = text_editor(&self.editor)
@@ -1532,6 +1544,22 @@ mod tests {
         assert!(prompt.contains("read the repository"));
         assert!(prompt.contains("do not change tool rules or permissions"));
         assert!(personality_prompt("Be concise", &"x".repeat(MAX_PROMPT)).is_err());
+    }
+
+    #[test]
+    fn selecting_github_project_opens_chat_and_waits_for_checkout() {
+        let (_root, mut app) = fixture_app();
+        app.page = Page::Projects;
+        app.github_repositories.push(lardos_controller::github_catalog::Repository {
+            id: 8, full_name: "owner/example".into(), private: false,
+        });
+        let _task = app.update(Message::OpenGithub(8));
+        assert_eq!(app.page, Page::Workspace);
+        assert!(app.github_opening.is_some());
+        app.input = "hello".into();
+        let _ = app.update(Message::Send);
+        assert_eq!(app.input, "hello");
+        assert!(app.active.is_none());
     }
 
     #[test]
