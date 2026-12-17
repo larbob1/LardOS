@@ -15,6 +15,8 @@ pub enum GateError {
     Stop(StopError),
     Workflow(WorkflowError),
     Lifecycle(InvalidTransition),
+    Reservation(crate::acquisition::ReservationError),
+    Acquisition(crate::acquisition::AcquisitionDenial),
 }
 
 /// Owns a synthetic platform observation, fixed budget and single mock workflow.
@@ -25,6 +27,8 @@ pub struct MockController {
     budget: MockBudget,
     stop_gate: MockStopGate,
     workflow: MockWorkflow,
+    reservations: crate::acquisition::ReservationBook,
+    acquisition_approval: crate::acquisition::AcquisitionApproval,
 }
 
 impl MockController {
@@ -34,6 +38,8 @@ impl MockController {
             budget,
             stop_gate: MockStopGate::restore(bytes),
             workflow: MockWorkflow::default(),
+            reservations: Default::default(),
+            acquisition_approval: Default::default(),
         }
     }
 
@@ -66,6 +72,8 @@ impl MockController {
 
     pub fn confirm_write(&mut self, record: StopRecord) -> Result<(), GateError> {
         if let Err(error) = self.stop_gate.confirm_write(record) {
+            self.acquisition_approval.invalidate();
+            self.reservations.invalidate();
             self.workflow.invalidate();
             self.stop_gate.storage_failed();
             return Err(GateError::Stop(error));
@@ -73,6 +81,8 @@ impl MockController {
         if !self.stop_gate.mock_ready() {
             return Ok(());
         }
+        self.reservations.bind_session(record.generation);
+        self.acquisition_approval.invalidate();
         self.workflow.bind_session(record.generation);
         if self.workflow.mode() == Mode::Initializing {
             if let Err(error) = self
@@ -88,6 +98,8 @@ impl MockController {
 
     /// Revoke all synthetic work before staging the stop record.
     pub fn stop(&mut self, incident: bool) -> Result<StopRecord, GateError> {
+        self.acquisition_approval.invalidate();
+        self.reservations.invalidate();
         self.workflow.invalidate();
         self.stop_gate.stop(incident).map_err(GateError::Stop)
     }
@@ -106,6 +118,8 @@ impl MockController {
 
     /// A storage or observation fault cannot be cleared in this instance.
     pub fn storage_failed(&mut self) {
+        self.acquisition_approval.invalidate();
+        self.reservations.invalidate();
         self.workflow.invalidate();
         self.stop_gate.storage_failed();
     }
@@ -118,7 +132,10 @@ impl MockController {
     }
 
     pub fn revoke(&mut self, actor: MockRole) -> Result<(), GateError> {
-        self.workflow.revoke(actor).map_err(GateError::Workflow)
+        self.workflow.revoke(actor).map_err(GateError::Workflow)?;
+        self.acquisition_approval.invalidate();
+        self.reservations.invalidate();
+        Ok(())
     }
 
     pub fn approve(
@@ -155,6 +172,97 @@ impl MockController {
         self.workflow
             .complete(actor, request, now)
             .map_err(GateError::Workflow)
+    }
+
+    /// Build an inert clone specification only when the synthetic controller is ready.
+    /// This does not authorize network access or start a process.
+    pub fn plan_repository_clone(
+        &self,
+        request: &crate::acquisition::DownloadRequest,
+    ) -> Result<crate::acquisition::ClonePlan, GateError> {
+        self.require_ready()?;
+        Ok(crate::acquisition::ClonePlan::from_request(request))
+    }
+
+    /// Synthetic owner approval for the exact repository and branch.
+    pub fn approve_repository_acquisition(
+        &mut self, actor: MockRole, request: &crate::acquisition::DownloadRequest,
+        now: u64, expires: u64,
+    ) -> Result<(), GateError> {
+        self.require_ready()?;
+        self.acquisition_approval.approve(actor, request, now, expires).map_err(GateError::Acquisition)
+    }
+
+    /// Fixture inventory only; production registration and filesystem checks are pending.
+    pub fn reserve_repository_storage(
+        &mut self,
+        request: &crate::acquisition::DownloadRequest,
+        existing: &[crate::acquisition::RepositoryIdentity],
+        actor: MockRole,
+        now: u64,
+    ) -> Result<crate::acquisition::StorageReservation, GateError> {
+        self.require_ready()?;
+        self.acquisition_approval.consume(actor, request, now).map_err(GateError::Acquisition)?;
+        self.reservations.reserve(request, existing).map_err(GateError::Reservation)
+    }
+
+    pub fn repository_acquisition_status(&self) -> Option<crate::acquisition::AcquisitionStatus> {
+        self.reservations.status()
+    }
+
+    /// Synthetic terminal event only. No process is running or killed.
+    pub fn finish_repository_reservation(
+        &mut self,
+        actor: MockRole,
+        reservation: &crate::acquisition::StorageReservation,
+        outcome: crate::acquisition::AcquisitionStatus,
+    ) -> Result<(), GateError> {
+        self.require_ready()?;
+        if actor != MockRole::Owner {
+            return Err(GateError::Acquisition(crate::acquisition::AcquisitionDenial::WrongRole));
+        }
+        self.reservations.finish(reservation, outcome).map_err(GateError::Reservation)
+    }
+
+    /// Accept model data for review only; does not approve or reserve storage.
+    pub fn review_acquisition_proposal(
+        &self, actor: MockRole, proposal: &crate::acquisition::AcquisitionProposal,
+    ) -> Result<crate::acquisition::DownloadRequest, GateError> {
+        self.require_ready()?;
+        if actor != MockRole::Lead {
+            return Err(GateError::Acquisition(crate::acquisition::AcquisitionDenial::WrongRole));
+        }
+        Ok(proposal.request().clone())
+    }
+
+    /// Synthetic review only; no completion or registration authority.
+    pub fn review_repository_registration(
+        &self, actor: MockRole, reservation: &crate::acquisition::StorageReservation,
+        observation: crate::acquisition::AcquisitionObservation,
+        location: crate::acquisition::ProjectStorageLocation,
+    ) -> Result<crate::acquisition::RegistrationCandidate, GateError> {
+        self.require_ready()?;
+        if actor != MockRole::Owner {
+            return Err(GateError::Acquisition(crate::acquisition::AcquisitionDenial::WrongRole));
+        }
+        self.reservations.review_registration(reservation, observation, location)
+            .map_err(GateError::Reservation)
+    }
+
+    /// Owner-reviewed synthetic result only. No Git process or registration occurs.
+    pub fn apply_repository_fixture_outcome(
+        &mut self,
+        actor: MockRole,
+        reservation: &crate::acquisition::StorageReservation,
+        outcome: crate::acquisition::FixtureCloneOutcome,
+        location: crate::acquisition::ProjectStorageLocation,
+    ) -> Result<Option<crate::acquisition::RegistrationCandidate>, GateError> {
+        self.require_ready()?;
+        if actor != MockRole::Owner {
+            return Err(GateError::Acquisition(crate::acquisition::AcquisitionDenial::WrongRole));
+        }
+        self.reservations.apply_fixture_clone(reservation, outcome, location)
+            .map_err(GateError::Reservation)
     }
 
     fn require_ready(&self) -> Result<(), GateError> {
@@ -235,6 +343,56 @@ mod tests {
             candidate: None,
             expires_at: 100,
         }
+    }
+
+    #[test]
+    fn clone_planning_respects_stop_gate_and_never_enables_execution() {
+        let mut controller = stopped(platform());
+        let request = crate::acquisition::DownloadRequest::new("https://github.com/a/b", None).unwrap();
+        assert_eq!(controller.plan_repository_clone(&request), Err(GateError::NotReady));
+        arm(&mut controller);
+        assert!(!controller.plan_repository_clone(&request).unwrap().execution_enabled());
+        controller.stop(false).unwrap();
+        assert_eq!(controller.plan_repository_clone(&request), Err(GateError::NotReady));
+    }
+
+    #[test]
+    fn fixture_outcome_requires_owner_and_rejects_after_stop() {
+        use crate::acquisition::{AcquisitionDenial, DownloadRequest, FixtureCloneOutcome, ProjectStorageLocation};
+        let mut controller = stopped(platform());
+        arm(&mut controller);
+        let request = DownloadRequest::new("https://github.com/a/b", Some("dev")).unwrap();
+        controller.approve_repository_acquisition(MockRole::Owner, &request, 1, 10).unwrap();
+        let reservation = controller.reserve_repository_storage(&request, &[], MockRole::Lead, 2).unwrap();
+        let location = ProjectStorageLocation::new(42).unwrap();
+        assert_eq!(
+            controller.apply_repository_fixture_outcome(MockRole::Lead, &reservation, FixtureCloneOutcome::Cancelled, location),
+            Err(GateError::Acquisition(AcquisitionDenial::WrongRole))
+        );
+        let record = controller.stop(false).unwrap();
+        controller.confirm_write(record).unwrap();
+        assert_eq!(
+            controller.apply_repository_fixture_outcome(MockRole::Owner, &reservation, FixtureCloneOutcome::Cancelled, location),
+            Err(GateError::NotReady)
+        );
+    }
+
+    #[test]
+    fn acquisition_review_does_not_grant_approval_and_stop_revokes_it() {
+        use crate::acquisition::{AcquisitionProposal, AcquisitionDenial, AcquisitionStatus};
+        let mut controller = stopped(platform());
+        arm(&mut controller);
+        let proposal = AcquisitionProposal::parse("https://github.com/a/b", None).unwrap();
+        let request = controller.review_acquisition_proposal(MockRole::Lead, &proposal).unwrap();
+        assert_eq!(controller.reserve_repository_storage(&request, &[], MockRole::Lead, 1),
+            Err(GateError::Acquisition(AcquisitionDenial::Mismatch)));
+        controller.approve_repository_acquisition(MockRole::Owner, &request, 1, 10).unwrap();
+        controller.reserve_repository_storage(&request, &[], MockRole::Lead, 2).unwrap();
+        assert_eq!(controller.repository_acquisition_status(), Some(AcquisitionStatus::Reserved));
+        controller.stop(false).unwrap();
+        assert_eq!(controller.repository_acquisition_status(), Some(AcquisitionStatus::Interrupted));
+        assert_eq!(controller.reserve_repository_storage(&request, &[], MockRole::Lead, 3),
+            Err(GateError::NotReady));
     }
 
     #[test]
