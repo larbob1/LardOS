@@ -88,5 +88,7 @@ mod tests {
         assert!(result.hits.is_empty());
         assert!(result.possibly_truncated);
         assert!(retrieve(&mut db,&s,Query::Inventory{after:""},Limits::new(1,4096).unwrap(),||true).is_err());
+        crate::repository_invalidation::retire(&mut db,&s).unwrap();
+        assert!(retrieve(&mut db,&s,Query::Inventory{after:""},Limits::new(1,4096).unwrap(),||false).is_err());
     }
 }
