@@ -1097,6 +1097,34 @@ mod checkpoint_tests {
     const OWNER: MockRole = MockRole::Owner;
 
     #[test]
+    fn local_project_checkpoint_retains_metadata_not_authority() {
+        let root = DisposableFixture::new().unwrap();
+        let mut app = ApplicationController::open_disposable_fixture(&root).unwrap();
+        let metadata = crate::local_projects::RepositoryMetadata {
+            name: "Fixture".into(),
+            remote_url: "https://github.com/owner/repo".into(),
+            relative_path: "repositories/fixture".into(),
+            branch: Some("dev".into()),
+            revision: "a".repeat(40),
+        };
+        assert!(app.register_fixture_repository(OWNER, &metadata, 1).is_err());
+        app.restart_fixture(OWNER, false).unwrap();
+        assert!(app.register_fixture_repository(MockRole::Lead, &metadata, 1).is_err());
+        let id = app.register_fixture_repository(OWNER, &metadata, 1).unwrap();
+        app.select_project(OWNER, id).unwrap();
+        let before = app.local_projects_after(OWNER, 0).unwrap();
+        assert!(app.local_projects_after(MockRole::Lead, 0).is_err());
+        assert_eq!(app.active_local_project(MockRole::Lead).unwrap().unwrap().id, id);
+        app.checkpoint_fixture(OWNER).unwrap();
+        drop(app);
+        let copy = ApplicationController::restore_checkpoint(OWNER, &root).unwrap();
+        assert_eq!(copy.mode(), Mode::SecurityLockdown);
+        assert_eq!(copy.local_projects_after(OWNER, 0).unwrap(), before);
+        assert!(copy.active_project().is_none());
+        assert!(copy.active_local_project(MockRole::Lead).is_err());
+    }
+
+    #[test]
     fn owner_checkpoint_restores_into_a_new_locked_copy_without_replaying() {
         let root = DisposableFixture::new().unwrap();
         let mut app = ApplicationController::open_disposable_fixture(&root).unwrap();
