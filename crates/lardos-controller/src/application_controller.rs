@@ -443,6 +443,7 @@ impl ApplicationController {
             return Err(self.fail_closed(error.into()));
         }
         self.pending_proposal = None;
+        self.clear_fixture_inventory();
         self.active = Some((project, lease));
         self.repository_admissions_remaining = 8;
         self.repository_bytes_remaining = 128 * 1024;
@@ -467,6 +468,7 @@ impl ApplicationController {
         self.repository_sequence = self.repository_sequence.checked_add(1)
             .ok_or(ControllerError::InconsistentState)?;
         self.repository_request = None;
+        self.clear_fixture_inventory();
         self.repository = Some((project, root));
         Ok(())
     }
@@ -652,6 +654,9 @@ impl ApplicationController {
         &mut self, actor: MockRole, project: i64,
     ) -> Result<u64> {
         Self::owner(actor)?;
+        if self.inventory_pending.as_ref().is_some_and(|p| Instant::now() >= p.expires) {
+            self.inventory_pending = None;
+        }
         if self.inventory_pending.is_some() || self.inventory_active.is_some() {
             return Err(ControllerError::InvalidInput);
         }

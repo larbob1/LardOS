@@ -52,3 +52,6 @@ Added owner-only approval bound to project, lease, epoch and 30-second expiry; c
 
 ## Controller-owned inventory lifecycle
 Pending approval and active budget now retained in controller, checked monotonic approval ID, exclusive admission, owner cancellation, clearing on repository removal/Stop/fail-closed. No executable dispatch yet. Rebind paths not removing repository and expiry cleanup need review. No compilation/tests executed.
+
+## Inventory revocation cleanup
+Clear pending and active inventory state at project activation and repository binding replacement. Owner approval admission discards expired pending approval before exclusivity check. Active jobs still require explicit cancellation/completion; no dispatch yet. No compilation/tests executed.
