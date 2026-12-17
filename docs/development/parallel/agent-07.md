@@ -1,0 +1,24 @@
+# Agent 07 — Repository synchronization
+
+## Batch 1: static infrastructure inspection
+Baseline: 5a5c7ae094d54b8b94d9296aa7f11787adbe3788 (dev, verified before branch creation).
+Branch: feature/repo-sync. Cross-agent baseline agreement remains unverified; compare endpoint rejected requests. Do not rebase or merge independently.
+
+Reviewed current AGENTS.md, STATUS.md, phase-1 development guidance, relevant sections of pinned planning specification, backlog and security acceptance criteria (planning revision b3adfbd7f1d299b759d25f5402f6604f1128d54c), and controller/Git infrastructure.
+
+## Findings
+- supervised/repository.rs: generated disposable SHA-256 Git fixtures, fixed Git binary, cleared environment, network protocols disabled, manifest verification, cancellation and timeout. Not a general repository executor. Preserve restrictions.
+- supervised/mod.rs and journal.rs: controller-owned operation lifecycle, durable intent, root checks, headroom, cancellation and recovery. Reuse policy concepts; do not introduce an independent authority.
+- application_controller.rs: project selection, scoped repository handles, simulated roles and stop/recovery. Real project authority is not yet established.
+- application_store.rs: existing project and memory persistence; no independent synchronization database.
+- private_probe/owned_child.rs: direct-child ownership and bounded reap; not evidence of descendant containment.
+- Existing SHA-256 fixture parser is insufficient for GitHub SHA-1 repositories. Candidate interfaces must distinguish object formats.
+
+## Proposed integration boundaries (not implemented)
+Agent 1 supplies controller-owned repository handle and approved Git execution boundary. Agent 2 supplies stable project/repository identity and revision metadata. Agent 6 supplies revision-keyed invalidation. Agent 8 supplies independently enforced authorization, resource, network and cancellation boundaries. Confirm shared signatures before integration.
+
+Fetch and local revision updates are separate operations. Fetch must not modify worktree, index, local branches or HEAD; use explicitly scoped remote metadata/ref handling, no implicit pruning or arbitrary refspecs. Local update requires distinct exact-revision approval and fresh worktree/lease checks. No automatic push, merge, force-update, discard or protected branch modification. Dirty or divergent state blocks update. Unknown outcomes require reconciliation before retry. No raw model-supplied command, URL or filesystem authority.
+
+## Status
+Batch 1 static inspection complete; shared baseline agreement pending. No functional code, compilation or runtime validation yet. Live network remains disabled; no production database, UI changes, new dependencies or host modifications. No merges.
+Next: Batch 2 typed synchronization request/status contracts, fixture-only and fail-closed. Batches 3–8 pending.
