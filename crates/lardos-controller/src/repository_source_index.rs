@@ -57,6 +57,27 @@ impl<'a> SourceIndex<'a> {
         }
         tx.commit()
     }
+    /// Reuse cached bytes for one unchanged file from a published prior revision.
+    /// Caller must establish verified inventories and exclusive controller ownership.
+    pub(crate) fn reuse_unchanged(&mut self,old:&Snapshot,target:&SourceRef)->Result<bool> {
+        let new=target.snapshot();
+        if old.project()!=new.project() || old.repository()!=new.repository() || old==new {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let mut stmt=self.db.prepare("SELECT x.body FROM repo_source_fixture x
+            JOIN repo_index_fixture f USING(project,repository,revision,path,blob)
+            JOIN repo_index_ready r USING(project,repository,revision)
+            JOIN repo_index_fixture n ON n.project=x.project AND n.repository=x.repository
+                AND n.path=x.path AND n.blob=x.blob AND n.size=f.size
+            JOIN repo_index_ready nr ON nr.project=n.project AND nr.repository=n.repository AND nr.revision=n.revision
+            WHERE x.project=?1 AND x.repository=?2 AND x.revision=?3 AND x.path=?4 AND x.blob=?5
+                AND n.revision=?6 AND length(CAST(x.body AS BLOB))=f.size")?;
+        let mut rows=stmt.query(params![old.project(),old.repository(),old.revision().as_str(),target.path(),target.blob().as_str(),new.revision().as_str()])?;
+        let body:Option<String>=match rows.next()? { Some(row)=>Some(row.get(0)?),None=>None };
+        drop(rows);
+        drop(stmt);
+        match body { Some(body)=>{self.ingest(target,&body)?;Ok(true)},None=>Ok(false) }
+    }
     /// Exact-name candidate lookup; never represents compiler resolution.
     pub(crate) fn symbols(&self,s:&Snapshot,name:&str,limits:Limits)->Result<Vec<(String,String,i64,String)>> {
         if name.is_empty() || name.len()>128 { return Err(rusqlite::Error::InvalidQuery); }
