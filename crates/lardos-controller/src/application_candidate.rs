@@ -9,6 +9,7 @@ pub mod repository_knowledge;
 mod repository_inventory;
 mod repository_source_index;
 mod repository_summaries;
+mod repository_retrieval;
 
 use lardos_controller::repository_reader;
 
