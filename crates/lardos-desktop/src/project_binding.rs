@@ -777,3 +777,33 @@ mod assembly_lifecycle_tests {
         assert!(!state.registry_chunk(epoch,request,3,0,vec![],true));
     }
 }
+
+
+/// Fixture adapter for projected controller metadata, never repository paths.
+/// Encoded IPC frame limits must be enforced separately by the transport.
+pub(crate) fn registry_chunks(
+    revision: u64, mut records: Vec<(i64, String, String)>,
+) -> Result<Vec<Vec<(i64, String, String)>>, ()> {
+    let snapshot = registered_snapshot(revision, true, records.clone());
+    if !matches!(snapshot.projects, ProjectList::Ready(_)) { return Err(()); }
+    records.sort_by_key(|record| record.0);
+    if records.is_empty() { return Ok(vec![Vec::new()]); }
+    Ok(records.chunks(32).map(|chunk| chunk.to_vec()).collect())
+}
+
+#[cfg(test)]
+mod registry_chunk_projection_tests {
+    use super::*;
+    #[test]
+    fn projection_is_sorted_bounded_and_complete() {
+        let records = (1..=65).rev().map(|id| (id, format!("repo-{id}"), "Registered".into())).collect();
+        let chunks = registry_chunks(1, records).unwrap();
+        assert_eq!(chunks.iter().map(Vec::len).collect::<Vec<_>>(), vec![32,32,1]);
+        assert_eq!(chunks.into_iter().flatten().map(|r| r.0).collect::<Vec<_>>(), (1..=65).collect::<Vec<_>>());
+        assert_eq!(registry_chunks(1, vec![]).unwrap().len(), 1);
+    }
+    #[test]
+    fn invalid_projection_is_not_chunked() {
+        assert!(registry_chunks(1, vec![(0,"repo".into(),"Registered".into())]).is_err());
+    }
+}
