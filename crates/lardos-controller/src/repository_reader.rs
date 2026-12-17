@@ -27,6 +27,11 @@ fn denied() -> io::Error {
 /// The caller must separately authorize the project and control the lifetime
 /// of the root handle. The path is data and does not grant authority.
 pub fn read_file(root: &File, path: &str) -> io::Result<String> {
+    read_file_checked(root, path, &|| Ok(()))
+}
+
+fn read_file_checked(root: &File, path: &str, check: &impl Fn() -> io::Result<()>) -> io::Result<String> {
+    check()?;
     if path.is_empty() || path.len() > MAX_PATH_BYTES || path.split('/').any(|part| {
         part.is_empty() || part.starts_with('.') || !part.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_-. ".contains(&b))
@@ -40,6 +45,7 @@ pub fn read_file(root: &File, path: &str) -> io::Result<String> {
     let mut current = root.try_clone()?;
     let parts: Vec<_> = path.split('/').collect();
     for (index, name) in parts.iter().enumerate() {
+        check()?;
         let is_dir = index + 1 < parts.len();
         let mut flags = OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
         if is_dir {
@@ -61,7 +67,15 @@ pub fn read_file(root: &File, path: &str) -> io::Result<String> {
     let before = current.metadata()?;
     if before.nlink() != 1 || !same_mount(root, &current)? { return Err(denied()); }
     let mut data = Vec::new();
-    (&current).take(MAX_FILE_BYTES + 1).read_to_end(&mut data)?;
+    let mut reader = (&current).take(MAX_FILE_BYTES + 1);
+    let mut buffer = [0u8; 4096];
+    loop {
+        check()?;
+        let count = reader.read(&mut buffer)?;
+        if count == 0 { break; }
+        data.extend_from_slice(&buffer[..count]);
+    }
+    check()?;
     let after = current.metadata()?;
     if after.nlink() != 1 || before.len() != after.len()
         || before.mtime() != after.mtime() || before.mtime_nsec() != after.mtime_nsec()
@@ -75,6 +89,11 @@ pub fn read_file(root: &File, path: &str) -> io::Result<String> {
 
 /// List one directory below the controller-selected handle without following links.
 pub fn list_files(root: &File, path: &str) -> io::Result<String> {
+    list_files_checked(root, path, &|| Ok(()))
+}
+
+fn list_files_checked(root: &File, path: &str, check: &impl Fn() -> io::Result<()>) -> io::Result<String> {
+    check()?;
     let root_info = root.metadata()?;
     if !root_info.is_dir() || root_info.uid() != geteuid().as_raw() {
         return Err(denied());
@@ -88,6 +107,7 @@ pub fn list_files(root: &File, path: &str) -> io::Result<String> {
             return Err(denied());
         }
         for part in path.split('/') {
+            check()?;
             let child = File::from(openat(
                 &current, part,
                 OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
@@ -105,6 +125,7 @@ pub fn list_files(root: &File, path: &str) -> io::Result<String> {
     let mut scanned = 0usize;
     let directory = format!("/proc/self/fd/{}", current.as_raw_fd());
     for entry in std::fs::read_dir(directory)? {
+        check()?;
         scanned += 1;
         if scanned > 512 {
             return Err(denied());
@@ -128,6 +149,7 @@ pub fn list_files(root: &File, path: &str) -> io::Result<String> {
     if result.len() > 16 * 1024 {
         return Err(denied());
     }
+    check()?;
     Ok(result)
 }
 
@@ -144,6 +166,19 @@ pub fn read_structured(root: &File, proposal: &crate::tool_proposal::ToolProposa
     match proposal {
         crate::tool_proposal::ToolProposal::ReadFile { path } => read_file(root, path),
         crate::tool_proposal::ToolProposal::ListFiles { path } => list_files(root, path),
+        _ => Err(denied()),
+    }
+}
+
+/// Cooperative cancellation at traversal and bounded I/O boundaries.
+/// Does not interrupt a kernel call already blocked in the filesystem.
+pub(crate) fn read_structured_checked(
+    root: &File, proposal: &ToolProposal, check: &impl Fn() -> io::Result<()>,
+) -> io::Result<String> {
+    check()?;
+    match proposal {
+        ToolProposal::ReadFile { path } => read_file_checked(root, path, check),
+        ToolProposal::ListFiles { path } => list_files_checked(root, path, check),
         _ => Err(denied()),
     }
 }
