@@ -19,6 +19,17 @@ fn same_mount(root: &File, child: &File) -> io::Result<bool> {
     crate::storage_probe::same_mount(root, child).map_err(|_| denied())
 }
 
+// Conservative fixture-only name filter. Not a secret scanner: arbitrary
+// source files may still contain credentials and must remain local.
+fn protected_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(lower.as_str(), "credentials" | "credentials.json" | "secrets" |
+        "secrets.json" | "id_rsa" | "id_ed25519" | "id_ecdsa" | "id_dsa" |
+        "private.key" | "service-account.json")
+        || [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"]
+            .iter().any(|suffix| lower.ends_with(*suffix))
+}
+
 fn denied() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "Repository file unavailable")
 }
@@ -33,7 +44,7 @@ pub fn read_file(root: &File, path: &str) -> io::Result<String> {
 fn read_file_checked(root: &File, path: &str, check: &impl Fn() -> io::Result<()>) -> io::Result<String> {
     check()?;
     if path.is_empty() || path.len() > MAX_PATH_BYTES || path.split('/').any(|part| {
-        part.is_empty() || part.starts_with('.') || !part.bytes()
+        part.is_empty() || part.starts_with('.') || protected_name(part) || !part.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_-. ".contains(&b))
     }) {
         return Err(denied());
@@ -101,7 +112,7 @@ fn list_files_checked(root: &File, path: &str, check: &impl Fn() -> io::Result<(
     let mut current = root.try_clone()?;
     if path != "." {
         if path.is_empty() || path.len() > MAX_PATH_BYTES || path.split('/').any(|part| {
-            part.is_empty() || part.starts_with('.') || !part.bytes()
+            part.is_empty() || part.starts_with('.') || protected_name(part) || !part.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
         }) {
             return Err(denied());
@@ -132,7 +143,7 @@ fn list_files_checked(root: &File, path: &str, check: &impl Fn() -> io::Result<(
         }
         let entry = entry?;
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
-        if name.is_empty() || name.len() > MAX_PATH_BYTES || name.starts_with('.')
+        if name.is_empty() || name.len() > MAX_PATH_BYTES || name.starts_with('.') || protected_name(&name)
             || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b)) {
             continue;
         }
@@ -211,9 +222,13 @@ mod tests {
         fs::write(dir.join("large"), vec![b'x'; MAX_FILE_BYTES as usize + 1]).unwrap();
         fs::hard_link(dir.join("src/main.rs"), dir.join("hardlink")).unwrap();
         fs::write(dir.join("binary"), [0xff, 0xfe]).unwrap();
+        fs::write(dir.join("private.PEM"), "synthetic placeholder").unwrap();
+        assert!(protected_name("private.PEM"));
         symlink("/etc/passwd", dir.join("link")).unwrap();
         symlink("/etc", dir.join("outside")).unwrap();
         let root = File::open(&dir).unwrap();
+        assert!(read_file(&root, "private.PEM").is_err());
+        assert!(!list_files(&root, ".").unwrap().lines().any(|name| name == "private.PEM"));
         assert!(list_files(&root, ".").unwrap().lines().any(|name| name == "src/"));
         assert!(!list_files(&root, ".").unwrap().lines().any(|name| name == "link"));
         assert!(list_files(&root, "outside").is_err());
