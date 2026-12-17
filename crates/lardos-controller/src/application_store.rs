@@ -288,6 +288,44 @@ impl ApplicationStore {
         self.projects_after(0)
     }
 
+    /// Bounded metadata listing; records confer no filesystem authority.
+    pub(crate) fn local_projects_after(&self, after: i64) -> Result<Vec<crate::local_projects::LocalProject>> {
+        use crate::local_projects::{LocalProject, RepositoryMetadata, RepositorySyncStatus};
+        if after < 0 { return Err(StoreError::InvalidInput); }
+        let mut statement = self.db.prepare(
+            "SELECT p.id,p.name,l.remote_url,l.relative_path,l.branch,l.revision,l.sync_status,l.created_at,l.updated_at FROM local_projects l JOIN projects p ON p.id=l.project_id WHERE p.archived=0 AND p.id>? ORDER BY p.id LIMIT ?"
+        )?;
+        let rows = statement.query_map(params![after, MAX_ROWS], |r| {
+            let status: String = r.get(6)?;
+            let sync_status = match status.as_str() {
+                "unknown" => RepositorySyncStatus::Unknown,
+                "registered" => RepositorySyncStatus::Registered,
+                "up_to_date" => RepositorySyncStatus::UpToDate,
+                "behind" => RepositorySyncStatus::Behind,
+                "diverged" => RepositorySyncStatus::Diverged,
+                "unavailable" => RepositorySyncStatus::Unavailable,
+                _ => return Err(rusqlite::Error::InvalidQuery),
+            };
+            Ok(LocalProject {
+                id: r.get(0)?,
+                repository: RepositoryMetadata {
+                    name: r.get(1)?, remote_url: r.get(2)?, relative_path: r.get(3)?,
+                    branch: r.get(4)?, revision: r.get(5)?,
+                },
+                sync_status, created_at: r.get(7)?, updated_at: r.get(8)?,
+            })
+        })?;
+        let records = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        for record in &records {
+            record.repository.validate_syntax().map_err(|_| StoreError::InvalidSchema)?;
+            if crate::local_projects::canonical_remote(&record.repository.remote_url)
+                .map_err(|_| StoreError::InvalidSchema)? != record.repository.remote_url {
+                return Err(StoreError::InvalidSchema);
+            }
+        }
+        Ok(records)
+    }
+
     pub fn projects_after(&self, after: i64) -> Result<Vec<Project>> {
         if after < 0 { return Err(StoreError::InvalidInput); }
         let mut statement = self.db.prepare(
