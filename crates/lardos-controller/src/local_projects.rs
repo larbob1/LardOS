@@ -80,3 +80,20 @@ impl RepositoryMetadata {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn canonical_identity_collapses_case_and_git_suffix() {
+        assert_eq!(canonical_remote("https://github.com/Owner/Repo.git").unwrap(),
+                   canonical_remote("https://github.com/owner/repo").unwrap());
+    }
+    #[test]
+    fn ambiguous_remotes_are_rejected() {
+        for url in ["https://github.com/a/b/c", "https://github.com/a/b?x",
+                    "https://github.com/a/..", "https://example.com/a/b"] {
+            assert!(canonical_remote(url).is_err());
+        }
+    }
+}
