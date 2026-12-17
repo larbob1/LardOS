@@ -103,6 +103,7 @@ pub struct ApplicationController {
     repository: Option<(i64, File)>,
     repository_request: Option<FixtureRepositoryRequest>,
     repository_sequence: u64,
+    repository_ticket_sequence: u64,
     repository_admissions_remaining: u8,
     repository_bytes_remaining: u64,
     repository_entries_remaining: u64,
@@ -209,6 +210,7 @@ impl ApplicationController {
             repository: None,
             repository_request: None,
             repository_sequence: 0,
+            repository_ticket_sequence: 0,
             repository_admissions_remaining: 0,
             repository_bytes_remaining: 0,
             repository_entries_remaining: 0,
@@ -517,14 +519,14 @@ impl ApplicationController {
             return Err(ControllerError::Busy);
         }
         let (_, lease) = self.active.ok_or(ControllerError::WrongProject)?;
-        let sequence = self.repository_sequence.checked_add(1)
+        let sequence = self.repository_ticket_sequence.checked_add(1)
             .ok_or(ControllerError::InconsistentState)?;
         let expires_at = now.checked_add(30).ok_or(ControllerError::InconsistentState)?;
         // Reserve an attempt at admission; expiry, failure and rebind do not refund it.
         self.repository_admissions_remaining = self.repository_admissions_remaining
             .checked_sub(1).ok_or(ControllerError::InvalidInput)?;
         let ticket = FixtureRepositoryTicket(sequence);
-        self.repository_sequence = sequence;
+        self.repository_ticket_sequence = sequence;
         self.repository_request = Some(FixtureRepositoryRequest {
             ticket, lease, stop_generation: self.acknowledged.generation, expires_at, proposal,
         });
@@ -1165,7 +1167,10 @@ mod remediation_tests {
         controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
         let raw = r#"{"tool":"read_file","path":"sample.txt"}"#;
         assert!(controller.admit_fixture_repository_request(MockRole::Worker, project, raw).is_err());
+        let (_, _, binding_before) = controller.fixture_repository_snapshot(MockRole::Lead, project).unwrap();
         let ticket = controller.admit_fixture_repository_request(MockRole::Lead, project, raw).unwrap();
+        let (_, _, binding_after) = controller.fixture_repository_snapshot(MockRole::Lead, project).unwrap();
+        assert_eq!(binding_before, binding_after);
         assert!(controller.admit_fixture_repository_request(MockRole::Lead, project, raw).is_err());
         assert_eq!(controller.execute_fixture_repository_request(MockRole::Lead, project, ticket).unwrap(), "fixture");
         assert!(controller.execute_fixture_repository_request(MockRole::Lead, project, ticket).is_err());
