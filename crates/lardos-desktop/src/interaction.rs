@@ -75,6 +75,21 @@ fn chat_shows_thinking_while_response_is_pending() {
     assert!(labels.0.iter().any(|(text, bounds)| text == "Thinking…" && bounds.height > 0.0));
 }
 
+#[test]
+fn sample_task_has_its_own_screen_instead_of_chat() {
+    let (_root, mut app) = fixture_app();
+    click(&mut app, "Open sample task");
+    let renderer = iced::Renderer::new(Font::with_name("Noto Sans"), 15.0.into());
+    let mut view = app.view();
+    let mut tree = Tree::new(view.as_widget());
+    let node = view.as_widget_mut().layout(&mut tree, &renderer, &layout::Limits::new(iced::Size::ZERO, app.size));
+    let mut labels = Labels::default();
+    view.as_widget_mut().operate(&mut tree, Layout::new(&node), &renderer, &mut labels);
+    assert!(labels.0.iter().any(|(text, _)| text == "Sample task"));
+    assert!(labels.0.iter().any(|(text, _)| text == "Sample controls"));
+    assert!(!labels.0.iter().any(|(text, _)| text == "Local AI lead"));
+}
+
 impl Operation for Labels {
     fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
         visit(self);
@@ -323,7 +338,7 @@ fn malformed_import_remains_unapproved_and_never_enters_a_report() {
         .as_ref()
         .unwrap()
         .contains("synthetic-private-token"));
-    click(&mut app, "Decline");
+    click(&mut app, "Cancel sample");
     assert_eq!(app.session.stage(), Stage::Rejected);
     assert!(app.session.draft.text().is_empty());
 }

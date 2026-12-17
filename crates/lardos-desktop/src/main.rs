@@ -521,7 +521,7 @@ impl App {
                 ..Padding::ZERO
             })
             .height(if compact { 49 } else { 58 });
-        let content: Element<'_, Message> = if self.page == Page::Workspace && self.focus {
+        let content: Element<'_, Message> = if self.page == Page::Workspace && self.focus && !self.session.shown {
             self.chat().into()
         } else {
             let content = match self.page {
@@ -563,6 +563,7 @@ impl App {
     }
 
     fn workspace(&self) -> Element<'_, Message> {
+        if self.session.shown { return self.sample_workspace(); }
         let actions = row![
             pill(self.session.summary()),
             button(center_label("Projects", 15))
@@ -635,6 +636,47 @@ impl App {
             .into()
         };
         column![heading, body].spacing(16).height(Fill).into()
+    }
+
+    fn sample_workspace(&self) -> Element<'_, Message> {
+        let heading = row![
+            column![bold("Sample task", 31), muted("Test workflow • Does not edit your GitHub repository", 14)].spacing(3),
+            Space::new().width(Fill),
+            button(center_label("Projects", 14)).style(secondary_style).height(42).padding([0, 14])
+                .on_press(Message::Navigate(Page::Projects)),
+            button(center_label("Back to chat", 14)).style(secondary_style).height(42).padding([0, 14])
+                .on_press_maybe(self.session.chat_available().then_some(Message::Job(Action::Chat)))
+        ].spacing(10).align_y(iced::Alignment::Center);
+        let mut details = column![bold("Task details", 19)].spacing(10).height(Fill);
+        if let Some(problem) = &self.project_open_problem {
+            details = details.push(muted(problem, 14));
+        }
+        details = details.push(self.report());
+        if self.session.selecting() {
+            let editing = self.session.source.is_some();
+            let proposal = text_editor(self.session.buffer())
+                .placeholder("Optional sample proposal JSON")
+                .on_action(Message::Proposal).style(editor_style).padding(8).height(58);
+            let proposal = if editing { proposal.font(Font::MONOSPACE) } else { proposal };
+            let tools = row![
+                button(bold(if editing { "Back to JSON" } else { "Edit src/lib.rs" }, 13))
+                    .style(secondary_style).padding([8, 10]).on_press_maybe(self.session.switch_editor()),
+                Space::new().width(Fill),
+                button(center_label(if editing { "Approve edit" } else { "Approve JSON" }, 13))
+                    .style(primary_style).height(38).padding([0, 12]).on_press_maybe(self.imported_approval())
+            ].spacing(8);
+            details = details.push(container(column![bold("Optional test proposal", 14), proposal, tools].spacing(6))
+                .padding(10).style(compose_style));
+        }
+        let model = pick_list(&self.models[..], self.selected.clone(), Message::Select)
+            .placeholder(if self.loading { "Loading models…" } else { "No local models" })
+            .style(model_style).text_size(12).padding([6, 8]);
+        let side = column![
+            panel(column![bold("Sample controls", 18), self.approvals(), model].spacing(10)).padding(14),
+            panel(self.activity()).padding(14).height(Fill)
+        ].spacing(12).width(Length::FillPortion(2)).height(Fill);
+        column![heading, row![panel(details).padding(16).width(Length::FillPortion(5)).height(Fill), side]
+            .spacing(12).height(Fill)].spacing(16).height(Fill).into()
     }
 
     fn panel_padding(&self) -> f32 {

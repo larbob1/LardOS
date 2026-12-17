@@ -497,7 +497,7 @@ impl App {
             return action("Open sample task", Action::Open).into();
         }
         let id = s.id;
-        let decline = || action("Decline", Action::Decide(id, String::new(), false));
+        let decline = || action("Cancel sample", Action::Decide(id, String::new(), false));
         match s.stage {
             Stage::Selected if state.source.is_some() => {
                 let build = state
