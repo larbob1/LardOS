@@ -55,3 +55,25 @@ pub(crate) fn retrieve(db:&mut Connection,s:&Snapshot,q:Query<'_>,limits:Limits,
     if cancelled() { return Err(rusqlite::Error::InvalidQuery); }
     Ok(Response{snapshot:s.clone(),hits,possibly_truncated})
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repository_knowledge::{Revision,SourceRef};
+    use crate::repository_inventory::FileKind;
+    #[test]
+    fn retrieval_budget_and_cancellation() {
+        let mut db=Connection::open_in_memory().unwrap();
+        let s=Snapshot::new(1,"repo",Revision::parse(&"a".repeat(40)).unwrap()).unwrap();
+        let source=SourceRef::new(s.clone(),"lib.rs",Revision::parse(&"b".repeat(40)).unwrap()).unwrap();
+        Inventory::fixture(&mut db).unwrap().publish(&s,&[(source,42,FileKind::Regular)]).unwrap();
+        let result=retrieve(&mut db,&s,Query::Inventory{after:""},Limits::new(1,4096).unwrap(),||false).unwrap();
+        assert_eq!(result.snapshot,s);
+        assert_eq!(result.hits.len(),1);
+        assert!(matches!(&result.hits[0],Hit::File{path,..} if path=="lib.rs"));
+        let result=retrieve(&mut db,&s,Query::Inventory{after:""},Limits::new(1,1).unwrap(),||false).unwrap();
+        assert!(result.hits.is_empty());
+        assert!(result.possibly_truncated);
+        assert!(retrieve(&mut db,&s,Query::Inventory{after:""},Limits::new(1,4096).unwrap(),||true).is_err());
+    }
+}
