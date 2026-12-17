@@ -8,6 +8,7 @@ mod task_proposal;
 pub mod repository_knowledge;
 mod repository_inventory;
 mod repository_source_index;
+mod repository_summaries;
 
 use lardos_controller::repository_reader;
 
