@@ -329,6 +329,14 @@ impl ApplicationController {
         Ok(self.store.projects()?)
     }
 
+    /// Owner-only fixture metadata; reading records does not activate a project.
+    pub fn local_projects_after(
+        &self, actor: MockRole, after: i64,
+    ) -> Result<Vec<crate::local_projects::LocalProject>> {
+        Self::owner(actor)?;
+        Ok(self.store.local_projects_after(after)?)
+    }
+
     pub fn projects_after(&self, actor: MockRole, after: i64) -> Result<Vec<Project>> {
         Self::owner(actor)?;
         Ok(self.store.projects_after(after)?)
