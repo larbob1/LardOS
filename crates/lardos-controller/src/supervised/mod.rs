@@ -428,11 +428,25 @@ impl Engine {
     fn read_model_request(
         &self, job: &Job, request: &crate::tool_proposal::ToolProposal,
     ) -> std::io::Result<String> {
-        self.read_model_request_with(job, |root| crate::repository_reader::read_structured(root, request))
+        self.read_model_request_with(job, |root| {
+            crate::repository_reader::read_structured_checked(root, request, &|| {
+                if job.cancel.load(Ordering::Acquire) {
+                    Err(std::io::Error::other(STALE))
+                } else {
+                    Ok(())
+                }
+            })
+        })
     }
 
     fn finish(&self, job: &Job, result: Result<Outcome, &'static str>) -> Result<(), &'static str> {
         let mut c = self.controller();
+        // Persist incident before retirement or approval checks can classify
+        // an unresolved process as an ordinary stopped/blocked job.
+        if isolation::cleanup_unconfirmed() {
+            c.incident();
+            return Err(isolation::CLEANUP_UNCONFIRMED);
+        }
         c.retire(job.id, &job.cancel)?;
         c.check_approval(job.id, Stage::Running, state::APPROVAL_SECONDS)?;
         match result {
@@ -547,6 +561,10 @@ impl Engine {
     pub fn reset(&self, id: u64) -> Result<(), String> {
         let mut c = self.controller();
         c.validate()?;
+        if isolation::cleanup_unconfirmed() {
+            c.incident();
+            return Err(isolation::CLEANUP_UNCONFIRMED.into());
+        }
         if c.active.is_some() {
             return Err("Wait for the stopped job to exit.".into());
         }
