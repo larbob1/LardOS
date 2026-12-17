@@ -255,7 +255,9 @@ impl ApplicationController {
         self.core.storage_failed();
         self.active = None;
         self.repository = None;
-        self.sync_fixture = None;
+        if !self.sync_fixture.as_ref().is_some_and(|f| f.needs_reconciliation()) {
+            self.sync_fixture = None;
+        }
         self.sync_lease = None;
         self.pending = None;
         self.pending_proposal = None;
@@ -281,6 +283,9 @@ impl ApplicationController {
     /// describe this disposable fixture, not real platform capabilities.
     pub fn restart_fixture(&mut self, actor: MockRole, incident_reviewed: bool) -> Result<()> {
         Self::owner(actor)?;
+        if self.sync_fixture.as_ref().is_some_and(|f| f.needs_reconciliation()) {
+            return Err(ControllerError::Busy);
+        }
         let next = self.core.request_restart(actor, RestartChecks {
             root_and_storage_verified: true,
             prior_work_quiesced: true,
@@ -302,10 +307,11 @@ impl ApplicationController {
     /// No process or external operation is performed by this fixture.
     pub fn stop(&mut self, actor: MockRole, incident: bool) -> Result<()> {
         Self::owner(actor)?;
-        let result = self.core.stop(incident);
+        let uncertain = self.sync_fixture.as_ref().is_some_and(|f| f.needs_reconciliation());
+        let result = self.core.stop(incident || uncertain);
         self.active = None;
         self.repository = None;
-        self.sync_fixture = None;
+        if !uncertain { self.sync_fixture = None; }
         self.sync_lease = None;
         self.pending = None;
         self.pending_proposal = None;
