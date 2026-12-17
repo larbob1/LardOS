@@ -477,7 +477,13 @@ impl ApplicationController {
             .map_or(true, |cancel| cancel.load(Ordering::Acquire)) {
             return Err(ControllerError::Inactive);
         }
-        self.repository_context.clone().ok_or(ControllerError::WrongProject)
+        let context = self.repository_context.as_ref().ok_or(ControllerError::WrongProject)?;
+        if self.repository.as_ref().map(|(id, _)| *id) != Some(project)
+            || i64::try_from(context.project_id()).ok() != Some(project)
+        {
+            return Err(ControllerError::InconsistentState);
+        }
+        Ok(context.clone())
     }
 
     /// Trusted foreground client obtains a cancellation signal for this activation.
@@ -1104,6 +1110,13 @@ mod remediation_tests {
             MockRole::Lead, &third, "stopped".into(),
         ).is_err());
         assert!(controller.fixture_project_context(MockRole::Lead, project).is_err());
+        controller.restart_fixture(MockRole::Owner, false).unwrap();
+        controller.select_project(MockRole::Owner, other).unwrap();
+        let fourth = bind(&mut controller, MockRole::Owner, other).unwrap();
+        let fourth_cancel = controller.fixture_context_cancellation(MockRole::Lead, &fourth).unwrap();
+        assert!(controller.validate_fixture_context(MockRole::Lead, &third).is_err());
+        drop(controller);
+        assert!(fourth_cancel.load(Ordering::Acquire));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
