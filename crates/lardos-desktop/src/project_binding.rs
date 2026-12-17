@@ -133,11 +133,14 @@ pub(crate) struct RegisteredProjects {
     epoch_exhausted: bool,
     selection_sequence: u64,
     pending_selection: Option<SelectionTicket>,
+    assembly: Option<RegistryAssembly>,
+    refresh_sequence: u64,
 }
 
 impl RegisteredProjects {
     /// Called only for a controller-confirmed committed registration.
     fn registration_committed(&mut self, revision: u64) {
+        self.assembly = None;
         self.pending_selection = None;
         self.required_revision = self.required_revision.max(revision);
         if self.latest.as_ref().map_or(true, |s| s.revision < self.required_revision) {
@@ -151,6 +154,7 @@ impl RegisteredProjects {
     /// Invalidate all presentation state on disconnect or controller replacement.
     /// Epochs are local correlation tokens, not controller authorization.
     pub(crate) fn disconnect(&mut self) {
+        self.assembly = None;
         self.pending_selection = None;
         self.latest = None;
         self.required_revision = 0;
@@ -170,6 +174,7 @@ impl RegisteredProjects {
         if self.connection_epoch() != Some(epoch) {
             return false;
         }
+        self.assembly = None;
         self.refresh(snapshot)
     }
 
@@ -661,6 +666,7 @@ mod registry_transport_tests {
 
 /// Candidate assembly for a single correlated registry response.
 /// Transport must authenticate the sender and bound frames before decoding.
+#[derive(Debug)]
 pub(crate) struct RegistryAssembly {
     epoch: u64,
     request: u64,
@@ -719,5 +725,55 @@ mod assembly_tests {
         assert_eq!(a.push(1,2,3,0,vec![(1,"one".into(),"Registered".into())],false),Ok(None));
         assert!(matches!(a.push(1,2,3,1,vec![],true),Ok(Some(_))));
         assert!(a.push(1,2,3,0,vec![],true).is_err());
+    }
+}
+
+impl RegisteredProjects {
+    pub(crate) fn begin_registry_assembly(&mut self, revision: u64) -> Option<(u64,u64)> {
+        self.assembly = None;
+        self.pending_selection = None;
+        self.available = false;
+        self.status = RegistryStatus::RefreshPending;
+        if revision < self.required_revision { return None; }
+        let epoch = self.connection_epoch()?;
+        self.refresh_sequence = self.refresh_sequence.checked_add(1)?;
+        self.assembly = Some(RegistryAssembly::new(epoch,self.refresh_sequence,revision)?);
+        Some((epoch,self.refresh_sequence))
+    }
+
+    pub(crate) fn registry_chunk(&mut self, epoch:u64, request:u64, revision:u64,
+        offset:usize, records:Vec<(i64,String,String)>, last:bool) -> bool {
+        if self.connection_epoch() != Some(epoch) { return false; }
+        let Some(assembly) = self.assembly.as_mut() else { return false; };
+        if assembly.request != request { return false; }
+        match assembly.push(epoch,request,revision,offset,records,last) {
+            Ok(None) => true,
+            Ok(Some(snapshot)) => { self.assembly = None; self.refresh(snapshot) }
+            Err(()) => {
+                self.assembly = None;
+                self.available = false;
+                self.status = RegistryStatus::InvalidSnapshot;
+                false
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod assembly_lifecycle_tests {
+    use super::*;
+    #[test]
+    fn disconnect_and_new_refresh_discard_partial_assembly() {
+        let mut state = RegisteredProjects::default();
+        let (epoch,old) = state.begin_registry_assembly(1).unwrap();
+        assert!(state.registry_chunk(epoch,old,1,0,vec![(1,"one".into(),"Registered".into())],false));
+        assert!(state.visible().is_empty());
+        let (_,new) = state.begin_registry_assembly(2).unwrap();
+        assert!(!state.registry_chunk(epoch,old,1,1,vec![],true));
+        assert!(state.registry_chunk(epoch,new,2,0,vec![],true));
+        assert_eq!(state.status(),RegistryStatus::Empty);
+        let (epoch,request) = state.begin_registry_assembly(3).unwrap();
+        state.disconnect();
+        assert!(!state.registry_chunk(epoch,request,3,0,vec![],true));
     }
 }
