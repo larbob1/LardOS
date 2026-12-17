@@ -395,7 +395,7 @@ impl ApplicationController {
             }
             self.active = None;
             self.repository = None;
-        self.sync_fixture = None;
+            self.sync_fixture = None;
         }
         let lease = match self.core.activate(actor, project_id) {
             Ok(lease) => lease,
@@ -462,7 +462,7 @@ impl ApplicationController {
         self.read_scope(actor, project)?;
         let fixture = self.sync_fixture.as_ref().filter(|f| f.scope() == scope)
             .ok_or(ControllerError::WrongProject)?;
-        Ok(fixture.fetched().to_vec())
+        fixture.fetched().map(|refs| refs.to_vec()).map_err(|_| ControllerError::InvalidInput)
     }
 
 
@@ -529,7 +529,7 @@ impl ApplicationController {
         self.read_scope(actor, project)?;
         let fixture = self.sync_fixture.as_ref().filter(|f| f.scope() == scope)
             .ok_or(ControllerError::WrongProject)?;
-        Ok(fixture.local().cloned())
+        fixture.local().map(|local| local.cloned()).map_err(|_| ControllerError::InvalidInput)
     }
 
 
