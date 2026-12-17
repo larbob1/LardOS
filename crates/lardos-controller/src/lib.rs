@@ -27,6 +27,7 @@ pub mod application {
 }
 
 pub mod development_loop;
+pub mod github_catalog;
 pub mod local_model;
 #[cfg(target_os = "linux")]
 pub mod local_ui;

@@ -25,6 +25,14 @@ This is a foreground CLI prototype. The server is trusted to run locally. The ad
 
 ## Native desktop development window
 
+### GitHub repository chat candidate
+
+The Projects screen can discover repositories using an already installed GitHub CLI (`gh`) signed in to github.com. Use `gh auth login` to sign in before starting the desktop, then choose **Projects → Sync GitHub** and select a listed repository. Git and GitHub CLI must be on PATH, and the signed-in account must have access to the repository. Organization access can require additional authorization. The selection makes a shallow checkout in a private temporary directory and opens it in the existing read-only chat; it does not push, open pull requests, or enable autonomous development. The app attempts to remove its temporary checkout on normal close or replacement; an abnormal exit can leave private data in the temporary directory. Local model output remains untrusted; the existing Ollama isolation and server-side cancellation limitations apply.
+
+This is a development candidate, not a production GitHub integration. Live private repository discovery, desktop selection, credential handling on the target host, download size limits and complete process-tree cancellation remain unverified. The CLI integration uses the user's existing `gh` configuration and does not implement an in-app GitHub App sign-in. Do not put credentials in chat or repository files.
+
+Local candidate evidence: desktop compilation passed; five catalog fixture tests and a headless selection/stop test passed. A public checkout of `larbob1/LardOS` produced its README and was removed on release, and a simulated GitHub CLI response produced two catalog entries. These checks did not validate a real account, private repository, live model or target-host GUI. The prior desktop suite passed 17 tests with two ignored before the new selection test was added.
+
 Start the native Iced desktop with the reviewed dependencies already cached.
 
 ```sh

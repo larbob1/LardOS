@@ -69,6 +69,10 @@ enum Page {
 
 #[derive(Debug, Clone)]
 enum Message {
+    SyncGithub,
+    GithubLoaded(Result<Vec<lardos_controller::github_catalog::Repository>, String>),
+    OpenGithub(u64),
+    GithubOpened(String, Result<Arc<lardos_controller::github_catalog::ChatCheckout>, String>),
     Navigate(Page),
     Job(Action),
     Proposal(text_editor::Action),
@@ -85,6 +89,11 @@ enum Message {
 }
 
 struct App {
+    github_repositories: Vec<lardos_controller::github_catalog::Repository>,
+    github_status: String,
+    github_loading: bool,
+    github_opening: Option<Arc<AtomicBool>>,
+    github_checkout: Option<Arc<lardos_controller::github_catalog::ChatCheckout>>,
     page: Page,
     models: Vec<Choice>,
     selected: Option<Choice>,
@@ -105,6 +114,7 @@ impl Drop for App {
         if let Some(cancel) = &self.active {
             cancel.store(true, Ordering::Release);
         }
+        if let Some(cancel) = &self.github_opening { cancel.store(true, Ordering::Release); }
     }
 }
 
@@ -117,6 +127,11 @@ impl App {
         let session = Session::new(result);
         let loading = !session.stopped();
         let app = Self {
+            github_repositories: Vec::new(),
+            github_status: "Sign in with GitHub CLI, then sync repositories.".into(),
+            github_loading: false,
+            github_opening: None,
+            github_checkout: None,
             page: Page::Workspace,
             models: Vec::new(),
             selected: None,
@@ -158,6 +173,57 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::SyncGithub if !self.github_loading => {
+                self.github_loading = true;
+                self.github_status = "Loading repositories…".into();
+                return Task::perform(async {
+                    lardos_controller::github_catalog::discover(&mut lardos_controller::github_catalog::GithubCli)
+                        .map_err(|_| "Could not load GitHub repositories. Check GitHub CLI sign-in and network access.".to_string())
+                }, Message::GithubLoaded);
+            }
+            Message::SyncGithub => {}
+            Message::GithubLoaded(result) => {
+                self.github_loading = false;
+                match result {
+                    Ok(repositories) => {
+                        self.github_status = format!("{} repositories found. Select one for read-only chat.", repositories.len());
+                        self.github_repositories = repositories;
+                    }
+                    Err(error) => { self.github_repositories.clear(); self.github_status = error; }
+                }
+            }
+            Message::OpenGithub(id) => {
+                if self.github_opening.is_some() || self.active.is_some() || !self.session.chat_available() {
+                    return Task::none();
+                }
+                let Some(repo) = self.github_repositories.iter().find(|repo| repo.id == id) else { return Task::none(); };
+                let name = repo.full_name.clone();
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.github_opening = Some(cancel.clone());
+                self.github_status = format!("Opening {name}…");
+                return Task::perform(async move {
+                    let result = lardos_controller::github_catalog::open_for_chat(&name, &cancel).map(Arc::new).map_err(str::to_owned);
+                    (name, result)
+                }, |(name, result)| Message::GithubOpened(name, result));
+            }
+            Message::GithubOpened(name, result) => {
+                let Some(cancel) = self.github_opening.take() else { return Task::none(); };
+                if cancel.load(Ordering::Acquire) || self.session.stopped() {
+                    self.github_status = "Repository opening stopped.".into();
+                    return Task::none();
+                }
+                match result {
+                    Ok(checkout) => {
+                        match self.bind_github_checkout(&name, checkout.path()) {
+                            Ok(()) => {
+                                self.github_checkout = Some(checkout);
+                            }
+                            Err(error) => self.github_status = error,
+                        }
+                    }
+                    Err(error) => self.github_status = error,
+                }
+            }
             Message::Job(action) => {
                 let reset = matches!(action, Action::Reset(_));
                 if let Some(dispatch) = self.job_action(action) {
@@ -305,6 +371,7 @@ impl App {
                 return iced::widget::operation::snap_to_end("chat-history");
             }
             Message::Stop => {
+                if let Some(cancel) = &self.github_opening { cancel.store(true, Ordering::Release); }
                 if let Some(cancel) = &self.active {
                     cancel.store(true, Ordering::Release);
                 }
@@ -314,6 +381,15 @@ impl App {
             }
         }
         Task::none()
+    }
+
+    fn bind_github_checkout(&mut self, name: &str, path: &std::path::Path) -> Result<(), String> {
+        self.job_action(Action::Chat);
+        self.session.select_repository(path)?;
+        self.page = Page::Workspace;
+        self.messages.push(("LardOS".into(), format!("Opened {name} for read-only chat. The checkout is a temporary local copy.")));
+        self.github_status = format!("Opened {name} for chat.");
+        Ok(())
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -791,7 +867,8 @@ impl App {
             button(center_label("Sync GitHub", 15))
                 .height(42)
                 .padding([0, 16])
-                .style(secondary_style),
+                .style(secondary_style)
+                .on_press_maybe((!self.github_loading).then_some(Message::SyncGithub)),
             button(center_label("+ New project", 15))
                 .height(42)
                 .padding([0, 16])
@@ -841,7 +918,13 @@ impl App {
             )
         ]
         .spacing(18);
-        column![heading, projects].spacing(24).height(Fill).into()
+        let mut github = column![muted(&self.github_status, 14)].spacing(8);
+        for repo in &self.github_repositories {
+            github = github.push(button(text(format!("{}{}", repo.full_name, if repo.private { " • private" } else { "" })).size(14))
+                .style(secondary_style)
+                .on_press_maybe((self.github_opening.is_none() && self.active.is_none() && self.session.chat_available()).then_some(Message::OpenGithub(repo.id))));
+        }
+        column![heading, projects, scrollable(github).height(Fill)].spacing(24).height(Fill).into()
     }
 
     fn settings(&self) -> Element<'_, Message> {
@@ -1327,6 +1410,21 @@ mod tests {
             renderer,
             &iced::advanced::layout::Limits::new(iced::Size::ZERO, app.size),
         )
+    }
+
+    #[test]
+    fn github_checkout_opens_read_only_chat_and_stopped_open_is_ignored() {
+        let (root, mut app) = fixture_app();
+        let repo = root.0.join("repository");
+        std::fs::create_dir(&repo).unwrap();
+        std::fs::write(repo.join("README.md"), "fixture").unwrap();
+        app.bind_github_checkout("owner/repo", &repo).unwrap();
+        assert_eq!(app.page, Page::Workspace);
+        assert!(app.session.repository_chat().is_some());
+
+        app.github_opening = Some(Arc::new(AtomicBool::new(true)));
+        let _ = app.update(Message::GithubOpened("owner/other".into(), Err("stopped".into())));
+        assert_eq!(app.github_status, "Repository opening stopped.");
     }
 
     #[test]
