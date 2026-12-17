@@ -1049,6 +1049,40 @@ mod remediation_tests {
     }
 
     #[test]
+    fn interrupted_sync_requires_stopped_owner_reconciliation() {
+        use crate::repository_sync::{Branch, FixtureRef, Operation, Request, Revision, Status, VERSION};
+        let (mut controller, project) = fixture();
+        let branch = Branch::parse("feature/example").unwrap();
+        let old = FixtureRef { branch: branch.clone(), revision: Revision::Sha1([1; 20]) };
+        let new = FixtureRef { branch: branch.clone(), revision: Revision::Sha1([2; 20]) };
+        let scope = controller.configure_fixture_fetch(MockRole::Owner, project, 1, 1,
+            vec![new.clone()]).unwrap();
+        controller.seed_fixture_local_revision(MockRole::Owner, scope, old.clone(), false,
+            Some((old.revision, new.revision))).unwrap();
+        let fetch = Request { version: VERSION, id: 1, scope, expires_at: u64::MAX,
+            operation: Operation::Fetch { remote_id: 1 } };
+        assert_eq!(controller.fetch_fixture_remote(MockRole::Lead, &fetch).unwrap().status,
+            Status::Completed);
+        let update = Request { id: 2, operation: Operation::UpdateLocal {
+            branch, expected: old.revision, target: new.revision }, ..fetch };
+        controller.approve_fixture_revision_update(MockRole::Owner, &update).unwrap();
+        controller.interrupt_fixture_update(MockRole::Owner, &update).unwrap();
+        controller.stop(MockRole::Owner, false).unwrap();
+        assert_eq!(controller.mode(), Mode::SecurityLockdown);
+        assert!(controller.restart_fixture(MockRole::Owner, true).is_err());
+        assert!(controller.reconcile_stopped_fixture_update(MockRole::Lead, scope, old.clone(), false).is_err());
+        assert!(controller.reconcile_stopped_fixture_update(MockRole::Owner, scope, old.clone(), true).is_err());
+        assert_eq!(controller.reconcile_stopped_fixture_update(MockRole::Owner, scope, old, false).unwrap().status,
+            Status::Cancelled);
+        assert_eq!(controller.mode(), Mode::SecurityLockdown);
+        assert!(controller.active_project().is_none());
+        assert!(controller.update_fixture_revision(MockRole::Lead, &update).is_err());
+        controller.restart_fixture(MockRole::Owner, true).unwrap();
+        controller.select_project(MockRole::Owner, project).unwrap();
+        assert!(controller.update_fixture_revision(MockRole::Lead, &update).is_err());
+    }
+
+    #[test]
     fn fixture_repository_reads_follow_active_project_and_stop() {
         let (mut controller, project) = fixture();
         let stamp = std::time::SystemTime::now()
