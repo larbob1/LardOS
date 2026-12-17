@@ -22,3 +22,6 @@ Ticketed reader now receives remaining payload and returned-entry limits, capped
 
 ## Supervised reservation candidate
 Reserve worst-case bounded bytes and entries plus one attempt under controller lock before supervised read. No refunds; conservative availability tradeoff. Existing unlocked I/O and post-read checks retained. Remaining race: bind reservation to exact snapshot captured under same lock before dispatch; legacy routes still unaccounted. No compilation/tests executed.
+
+## Atomic reservation snapshot
+Supervised read captures handle, lease and epoch under the same controller lock as reservation, passes captured snapshot to unlocked read helper, and retains post-read identity validation. Revocation after unlock can still allow in-flight local I/O before cooperative cancellation; publication remains gated. No compilation/tests executed. Legacy routes pending.

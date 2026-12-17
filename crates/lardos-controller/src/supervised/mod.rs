@@ -413,8 +413,18 @@ impl Engine {
 
     fn read_model_request_with<F>(&self, job: &Job, read: F) -> std::io::Result<String>
     where F: FnOnce(&std::fs::File) -> std::io::Result<String> {
+        let snapshot = self.model_read_authority(job)?;
+        self.read_model_snapshot_with(job, snapshot, read)
+    }
+
+    fn read_model_snapshot_with<F>(
+        &self, job: &Job,
+        snapshot: (std::fs::File, lardos_core::authorization::ProjectLease, u64),
+        read: F,
+    ) -> std::io::Result<String>
+    where F: FnOnce(&std::fs::File) -> std::io::Result<String> {
         use std::os::unix::fs::MetadataExt;
-        let (root, lease, epoch) = self.model_read_authority(job)?;
+        let (root, lease, epoch) = snapshot;
         let identity = root.metadata()?;
         // The controller lock is not held over filesystem I/O.
         let text = read(&root)?;
@@ -430,7 +440,7 @@ impl Engine {
     fn read_model_request(
         &self, job: &Job, request: &crate::tool_proposal::ToolProposal,
     ) -> std::io::Result<String> {
-        let (bytes, entries) = {
+        let (snapshot, bytes, entries) = {
             let mut c = self.controller();
             c.check_approval(job.id, Stage::Running, state::APPROVAL_SECONDS)
                 .map_err(std::io::Error::other)?;
@@ -438,10 +448,13 @@ impl Engine {
                 || !c.active.as_ref().is_some_and(|flag| Arc::ptr_eq(flag, &job.cancel)) {
                 return Err(std::io::Error::other(STALE));
             }
-            c.app.reserve_fixture_model_read(MockRole::Lead, job.project, request)
-                .map_err(|_| std::io::Error::other("Repository allowance exhausted"))?
+            let snapshot = c.app.fixture_repository_snapshot(MockRole::Lead, job.project)
+                .map_err(|_| std::io::Error::other("Repository request denied"))?;
+            let (bytes, entries) = c.app.reserve_fixture_model_read(MockRole::Lead, job.project, request)
+                .map_err(|_| std::io::Error::other("Repository allowance exhausted"))?;
+            (snapshot, bytes, entries)
         };
-        self.read_model_request_with(job, |root| {
+        self.read_model_snapshot_with(job, snapshot, |root| {
             crate::repository_reader::read_structured_limited(root, request, bytes, entries, &|| {
                 if job.cancel.load(Ordering::Acquire) {
                     Err(std::io::Error::other(STALE))
