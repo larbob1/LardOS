@@ -31,3 +31,6 @@ Summary storage f610bab, module inclusion 2dbcf68, regression tests 95586a9. Tra
 
 ## Batch 6 — bounded retrieval
 Unified fixture query and response types (e6cd8a9), module inclusion (60c4c9f), tests (471dfc0), inventory lookahead (24b8483). Payload budgets and cancellation checkpoints only; no mid-query interruption or serialized envelope bound. Literal/symbol truncation conservative. Tests not executed. Candidate authoring complete. Batch 7: transactional invalidation and bounded cleanup, with controller revision notifications still required.
+
+## Batch 7 — revision lifecycle
+Invalidation and bounded cleanup b3e8508; unchanged source reuse 0f76b09; module inclusion a735deb; guarded transition dd8bff2; regression coverage 0e24a3b. Reuse requires both inventories published and same project/repository/path/blob/size; summaries are not copied. Retirement removes readiness; cleanup is retryable in transactions of at most 1000 rows. All fixture schemas must be initialized first. Replacement inventory readiness is not derived-index completeness. Controller must serialize operations, authorize revision transitions and prevent retired snapshot republication during cleanup. Crash recovery and compilation not executed. Batch 8 must review these contracts and prepare integration acceptance gates.
