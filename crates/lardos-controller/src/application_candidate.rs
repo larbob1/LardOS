@@ -10,6 +10,8 @@ mod repository_inventory;
 
 use lardos_controller::repository_reader;
 pub use lardos_controller::local_projects;
+pub use lardos_controller::repository_sync;
+pub use lardos_controller::tool_proposal;
 
 pub use fixture_disk::DisposableFixture;
 pub use application_controller::{ApplicationController, ControllerError, DraftReview, FixtureStatus, Result, ReviewStage};
