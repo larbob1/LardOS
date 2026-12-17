@@ -804,3 +804,45 @@ mod pagination_tests {
         assert!(store.tasks_after(project, -1).is_err());
     }
 }
+
+#[cfg(test)]
+mod local_project_registration_tests {
+    use super::*;
+    use crate::local_projects::RepositoryMetadata;
+
+    fn metadata() -> RepositoryMetadata {
+        RepositoryMetadata {
+            name: "Fixture".into(),
+            remote_url: "https://github.com/Owner/Repo.git".into(),
+            relative_path: "repositories/fixture".into(),
+            branch: Some("dev".into()),
+            revision: "a".repeat(40),
+        }
+    }
+
+    #[test]
+    fn registration_round_trip_and_duplicate_rollback() {
+        let mut store = ApplicationStore::new_fixture().unwrap();
+        let mut m = metadata();
+        let id = store.register_fixture_repository(&m, 1).unwrap();
+        let records = store.local_projects_after(0).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id, id);
+        assert_eq!(records[0].repository.remote_url, "https://github.com/owner/repo");
+        m.remote_url = "https://github.com/owner/repo".into();
+        assert!(matches!(store.register_fixture_repository(&m, 2), Err(StoreError::DuplicateRepository)));
+        m.remote_url = "https://github.com/owner/other".into();
+        assert!(matches!(store.register_fixture_repository(&m, 2), Err(StoreError::DuplicateLocation)));
+        assert_eq!(store.projects_after(0).unwrap().len(), 1);
+        assert_eq!(store.local_projects_after(id).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn invalid_metadata_leaves_no_project() {
+        let mut store = ApplicationStore::new_fixture().unwrap();
+        let mut m = metadata();
+        m.relative_path = "../outside".into();
+        assert!(store.register_fixture_repository(&m, 1).is_err());
+        assert!(store.projects_after(0).unwrap().is_empty());
+    }
+}
