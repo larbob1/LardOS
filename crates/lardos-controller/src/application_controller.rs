@@ -1168,7 +1168,17 @@ mod remediation_tests {
     #[test]
     fn interrupted_sync_requires_stopped_owner_reconciliation() {
         use crate::repository_sync::{Branch, FixtureRef, Operation, Request, Revision, Status, VERSION};
-        let (mut controller, project) = fixture();
+        let mut controller = ApplicationController::new_fixture().unwrap();
+        let metadata = crate::local_projects::RepositoryMetadata {
+            name: "Sync fixture".into(),
+            remote_url: "https://github.com/owner/repo".into(),
+            relative_path: "repositories/fixture".into(),
+            branch: Some("feature/example".into()),
+            revision: "01".repeat(20),
+        };
+        let project = controller.register_fixture_repository(MockRole::Owner, &metadata, 1).unwrap();
+        controller.restart_fixture(MockRole::Owner, true).unwrap();
+        controller.select_project(MockRole::Owner, project).unwrap();
         let branch = Branch::parse("feature/example").unwrap();
         let old = FixtureRef { branch: branch.clone(), revision: Revision::Sha1([1; 20]) };
         let new = FixtureRef { branch: branch.clone(), revision: Revision::Sha1([2; 20]) };
@@ -1184,6 +1194,7 @@ mod remediation_tests {
             branch, expected: old.revision, target: new.revision }, ..fetch };
         controller.approve_fixture_revision_update(MockRole::Owner, &update).unwrap();
         controller.interrupt_fixture_update(MockRole::Owner, &update).unwrap();
+        assert!(controller.store.has_unresolved_sync().unwrap());
         controller.stop(MockRole::Owner, false).unwrap();
         assert_eq!(controller.mode(), Mode::SecurityLockdown);
         assert!(controller.restart_fixture(MockRole::Owner, true).is_err());
@@ -1191,6 +1202,7 @@ mod remediation_tests {
         assert!(controller.reconcile_stopped_fixture_update(MockRole::Owner, scope, old.clone(), true).is_err());
         assert_eq!(controller.reconcile_stopped_fixture_update(MockRole::Owner, scope, old, false).unwrap().status,
             Status::Cancelled);
+        assert!(!controller.store.has_unresolved_sync().unwrap());
         assert_eq!(controller.mode(), Mode::SecurityLockdown);
         assert!(controller.active_project().is_none());
         assert!(controller.update_fixture_revision(MockRole::Lead, &update).is_err());
