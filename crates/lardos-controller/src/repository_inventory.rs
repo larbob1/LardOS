@@ -43,3 +43,45 @@ impl<'a> Inventory<'a> {
         rows.collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repository_knowledge::Revision;
+    fn snap(project: i64, digit: &str) -> Snapshot {
+        Snapshot::new(project, "repo", Revision::parse(&digit.repeat(40)).unwrap()).unwrap()
+    }
+    fn file(s: &Snapshot, path: &str) -> (SourceRef, i64) {
+        (SourceRef::new(s.clone(), path, Revision::parse(&"b".repeat(40)).unwrap()).unwrap(), 42)
+    }
+    #[test]
+    fn publication_rollback_and_pagination() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let s = snap(1, "a");
+        let mut inv = Inventory::fixture(&mut db).unwrap();
+        inv.publish(&s, &[file(&s,"b.rs"),file(&s,"a.rs")]).unwrap();
+        assert_eq!(inv.page(&s,"",1).unwrap()[0].0,"a.rs");
+        assert_eq!(inv.page(&s,"a.rs",1).unwrap()[0].0,"b.rs");
+        assert!(inv.page(&s,"b.rs",1).unwrap().is_empty());
+        assert!(inv.publish(&s,&[file(&s,"c.rs"),file(&s,"c.rs")]).is_err());
+        assert_eq!(inv.page(&s,"",100).unwrap().len(),2);
+        assert!(inv.page(&s,"",0).is_err());
+    }
+    #[test]
+    fn isolation_and_reopen() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let s = snap(1,"a");
+        let other = snap(2,"a");
+        let newer = snap(1,"c");
+        {
+            let mut inv = Inventory::fixture(&mut db).unwrap();
+            inv.publish(&s,&[file(&s,"a.rs")]).unwrap();
+            assert!(inv.publish(&s,&[file(&other,"b.rs")]).is_err());
+            inv.publish(&newer,&[file(&newer,"c.rs")]).unwrap();
+        }
+        let inv = Inventory::fixture(&mut db).unwrap();
+        assert!(inv.page(&other,"",100).unwrap().is_empty());
+        assert_eq!(inv.page(&s,"",100).unwrap()[0].0,"a.rs");
+        assert_eq!(inv.page(&newer,"",100).unwrap()[0].0,"c.rs");
+    }
+}
