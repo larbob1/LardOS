@@ -1004,6 +1004,41 @@ mod local_project_registration_tests {
         assert!(!store.has_unresolved_sync().unwrap());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn durable_sync_survives_disposable_reopen() {
+        use crate::repository_sync::{Branch, FixtureRef, Operation, RecoveryRecord, Request, Revision, Scope, Status, VERSION};
+        let fixture = crate::fixture_disk::DisposableFixture::new().unwrap();
+        let lease = fixture.acquire().unwrap();
+        let (path, fresh) = lease.prepare_database().unwrap();
+        let mut store = ApplicationStore::open_disposable(&path, fresh).unwrap();
+        let mut m = metadata();
+        m.branch = Some("feature/fixture".into());
+        let id = store.register_fixture_repository(&m, 1).unwrap();
+        let branch = Branch::parse("feature/fixture").unwrap();
+        let expected = Revision::parse(&"a".repeat(40)).unwrap();
+        let target = Revision::parse(&"b".repeat(40)).unwrap();
+        let request = Request {
+            version: VERSION, id: 1, expires_at: 100,
+            scope: Scope { project: id as u64, repository: 1, lease_generation: 1 },
+            operation: Operation::UpdateLocal { branch: branch.clone(), expected, target },
+        };
+        let record = RecoveryRecord::from_interrupted(&request).unwrap();
+        store.begin_sync_recovery(&record).unwrap();
+        assert!(store.has_unresolved_sync().unwrap());
+        drop(store);
+        lease.verify_database().unwrap();
+        let mut store = ApplicationStore::open_disposable(&path, false).unwrap();
+        assert!(store.has_unresolved_sync().unwrap());
+        let (remote, loaded) = store.load_sync_recovery().unwrap().unwrap();
+        assert_eq!(loaded.request(), &request);
+        let observed = FixtureRef { branch, revision: target };
+        assert!(store.resolve_sync_recovery(&remote, &loaded, &observed, true).is_err());
+        assert!(store.has_unresolved_sync().unwrap());
+        assert_eq!(store.resolve_sync_recovery(&remote, &loaded, &observed, false).unwrap(), Status::Completed);
+        assert!(!store.has_unresolved_sync().unwrap());
+    }
+
     #[test]
     fn invalid_metadata_leaves_no_project() {
         let mut store = ApplicationStore::new_fixture().unwrap();
