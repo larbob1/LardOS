@@ -136,7 +136,10 @@ pub(crate) fn publish_complete_scoped(
     files: &[(SourceRef, i64, FileKind)],
     lease_current: impl Fn() -> bool,
 ) -> Result<()> {
-    if paths.len() != files.len() || paths.len() > 4096 || !lease_current() {
+    if issued != active || paths.len() != files.len() || paths.len() > 4096
+        || !lease_current()
+        || files.iter().any(|(source, size, _)| source.snapshot() != active || *size < 0)
+    {
         return Err(rusqlite::Error::InvalidQuery);
     }
     let expected: std::collections::BTreeSet<&str> =
@@ -167,6 +170,13 @@ mod tests {
         assert!(publish_complete_scoped(&mut db, &s, &s, &["a.rs".into()], &files, || true).is_err());
         assert!(publish_complete_scoped(&mut db, &s, &s, &["a.rs".into(), "a.rs".into()], &files, || true).is_err());
         assert!(publish_complete_scoped(&mut db, &s, &s, &["a.rs".into(), "b.rs".into()], &files, || false).is_err());
+        let other = snap(2, "a");
+        let newer = snap(1, "c");
+        for foreign in [&other, &newer] {
+            let mixed = [file(&s, "a.rs"), file(foreign, "b.rs")];
+            assert!(publish_complete_scoped(&mut db, &s, &s, &["a.rs".into(), "b.rs".into()], &mixed, || true).is_err());
+        }
+        assert!(publish_complete_scoped(&mut db, &s, &newer, &["a.rs".into(), "b.rs".into()], &files, || true).is_err());
         publish_complete_scoped(&mut db, &s, &s, &["b.rs".into(), "a.rs".into()], &files, || true).unwrap();
         assert_eq!(Inventory::fixture(&mut db).unwrap().page(&s, "", 100).unwrap().len(), 2);
     }
