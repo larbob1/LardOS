@@ -19,3 +19,6 @@ Provisional activation limits: 128 KiB combined path and returned payload, 512 r
 
 ## Dynamic reader ceilings
 Ticketed reader now receives remaining payload and returned-entry limits, capped by existing hard ceilings. File metadata and bounded read reject oversized files (one-byte overflow probe); listing checks output size and returned entries before accumulation. Fixed scan ceiling remains separate. Four regression assertions authored, not executed. Legacy/supervised paths still use fixed ceilings; no production activation.
+
+## Supervised reservation candidate
+Reserve worst-case bounded bytes and entries plus one attempt under controller lock before supervised read. No refunds; conservative availability tradeoff. Existing unlocked I/O and post-read checks retained. Remaining race: bind reservation to exact snapshot captured under same lock before dispatch; legacy routes still unaccounted. No compilation/tests executed.

@@ -600,6 +600,30 @@ impl ApplicationController {
         root.try_clone().map_err(StoreError::from).map_err(ControllerError::from)
     }
 
+    /// Reserve a conservative non-refundable allowance before unlocked fixture I/O.
+    pub(crate) fn reserve_fixture_model_read(
+        &mut self, actor: MockRole, project: i64, proposal: &crate::tool_proposal::ToolProposal,
+    ) -> Result<(u64, u64)> {
+        self.repository_preflight(actor, project, proposal)?;
+        use crate::tool_proposal::ToolProposal;
+        let (path, max_bytes, max_entries) = match proposal {
+            ToolProposal::ReadFile { path } => (path, 64 * 1024, 1),
+            ToolProposal::ListFiles { path } => (path, 16 * 1024, 256),
+            _ => return Err(ControllerError::InvalidInput),
+        };
+        let attempts = self.repository_admissions_remaining.checked_sub(1)
+            .ok_or(ControllerError::InvalidInput)?;
+        let available = self.repository_bytes_remaining.checked_sub(path.len() as u64)
+            .ok_or(ControllerError::InvalidInput)?;
+        let bytes = available.min(max_bytes);
+        let entries = self.repository_entries_remaining.min(max_entries);
+        if bytes == 0 || entries == 0 { return Err(ControllerError::InvalidInput); }
+        self.repository_admissions_remaining = attempts;
+        self.repository_bytes_remaining = available - bytes;
+        self.repository_entries_remaining -= entries;
+        Ok((bytes, entries))
+    }
+
     /// Snapshot the active lease and binding epoch alongside the authorized handle.
     pub(crate) fn fixture_repository_snapshot(&self, actor: MockRole, project: i64)
         -> Result<(File, ProjectLease, u64)> {

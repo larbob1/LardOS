@@ -430,8 +430,19 @@ impl Engine {
     fn read_model_request(
         &self, job: &Job, request: &crate::tool_proposal::ToolProposal,
     ) -> std::io::Result<String> {
+        let (bytes, entries) = {
+            let mut c = self.controller();
+            c.check_approval(job.id, Stage::Running, state::APPROVAL_SECONDS)
+                .map_err(std::io::Error::other)?;
+            if job.cancel.load(Ordering::Acquire)
+                || !c.active.as_ref().is_some_and(|flag| Arc::ptr_eq(flag, &job.cancel)) {
+                return Err(std::io::Error::other(STALE));
+            }
+            c.app.reserve_fixture_model_read(MockRole::Lead, job.project, request)
+                .map_err(|_| std::io::Error::other("Repository allowance exhausted"))?
+        };
         self.read_model_request_with(job, |root| {
-            crate::repository_reader::read_structured_checked(root, request, &|| {
+            crate::repository_reader::read_structured_limited(root, request, bytes, entries, &|| {
                 if job.cancel.load(Ordering::Acquire) {
                     Err(std::io::Error::other(STALE))
                 } else {
