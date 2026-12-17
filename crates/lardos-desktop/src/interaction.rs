@@ -34,6 +34,47 @@ fn repository_tile_dispatches_selected_repository() {
 #[derive(Default)]
 struct Labels(Vec<(String, iced::Rectangle)>);
 
+#[test]
+fn focused_chat_editor_dispatches_enter_to_send() {
+    use iced::keyboard::{self, key::{Code, Named, Physical}, Key, Location, Modifiers};
+    struct FocusComposer;
+    impl Operation for FocusComposer {
+        fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) { visit(self); }
+        fn focusable(&mut self, id: Option<&Id>, _: iced::Rectangle, state: &mut dyn iced::advanced::widget::operation::Focusable) {
+            if id == Some(&Id::new("chat-input")) { state.focus(); }
+        }
+    }
+    let (_root, app) = fixture_app();
+    let renderer = iced::Renderer::new(Font::with_name("Noto Sans"), 15.0.into());
+    let mut view = app.view();
+    let mut tree = Tree::new(view.as_widget());
+    let node = view.as_widget_mut().layout(&mut tree, &renderer, &layout::Limits::new(iced::Size::ZERO, app.size));
+    view.as_widget_mut().operate(&mut tree, Layout::new(&node), &renderer, &mut FocusComposer);
+    let event = iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key: Key::Named(Named::Enter), modified_key: Key::Named(Named::Enter),
+        physical_key: Physical::Code(Code::Enter), location: Location::Standard,
+        modifiers: Modifiers::empty(), text: None, repeat: false,
+    });
+    let mut messages = Vec::new();
+    view.as_widget_mut().update(&mut tree, &event, Layout::new(&node), mouse::Cursor::Unavailable,
+        &renderer, &mut clipboard::Null, &mut Shell::new(&mut messages), &iced::Rectangle::with_size(app.size));
+    assert!(messages.iter().any(|message| matches!(message, Message::Send)));
+}
+
+#[test]
+fn chat_shows_thinking_while_response_is_pending() {
+    let (_root, mut app) = fixture_app();
+    app.add_message("You", "Hello".into());
+    app.active = Some(Arc::new(AtomicBool::new(false)));
+    let renderer = iced::Renderer::new(Font::with_name("Noto Sans"), 15.0.into());
+    let mut view = app.view();
+    let mut tree = Tree::new(view.as_widget());
+    let node = view.as_widget_mut().layout(&mut tree, &renderer, &layout::Limits::new(iced::Size::ZERO, app.size));
+    let mut labels = Labels::default();
+    view.as_widget_mut().operate(&mut tree, Layout::new(&node), &renderer, &mut labels);
+    assert!(labels.0.iter().any(|(text, bounds)| text == "Thinking…" && bounds.height > 0.0));
+}
+
 impl Operation for Labels {
     fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
         visit(self);
@@ -107,7 +148,7 @@ fn click(app: &mut App, label: &str) {
 fn owner_selects_approves_inspects_and_accepts_exact_rehearsal() {
     let (root, mut app) = fixture_app();
     app.size = iced::Size::new(900., 600.);
-    click(&mut app, "Open fixture");
+    click(&mut app, "Open sample task");
     assert!(app.session.selecting());
     click(&mut app, "Rehearse");
     assert_eq!(app.session.stage(), Stage::Approved);
@@ -141,7 +182,7 @@ fn owner_selects_approves_inspects_and_accepts_exact_rehearsal() {
 fn imported_proposal_is_separate_from_chat_and_can_be_rejected() {
     let (_root, mut app) = fixture_app();
     app.input = "private draft".into();
-    click(&mut app, "Open fixture");
+    click(&mut app, "Open sample task");
     let proposal = r#"{"tool":"propose_patch","path":"src/lib.rs","patch":"left + right"}"#;
     let _ = app.update(Message::Proposal(text_editor::Action::Edit(
         text_editor::Edit::Paste(Arc::new(proposal.into())),
@@ -169,7 +210,7 @@ fn local_selection_binds_digest_and_cannot_bypass_isolation() {
         digest: "b".repeat(64),
     };
     let _ = app.update(Message::ModelsLoaded(Ok(vec![Choice(model.clone())])));
-    click(&mut app, "Open fixture");
+    click(&mut app, "Open sample task");
     click(&mut app, "Approve local job");
     assert_eq!(
         app.session.snapshot.as_ref().unwrap().mode,
@@ -184,7 +225,7 @@ fn local_selection_binds_digest_and_cannot_bypass_isolation() {
 #[test]
 fn stop_survives_reopen_and_queued_work_cannot_restart_it() {
     let (root, mut app) = fixture_app();
-    click(&mut app, "Open fixture");
+    click(&mut app, "Open sample task");
     click(&mut app, "Rehearse");
     let Message::Job(start) = pointer(&app, "Start rehearsal") else {
         panic!()
@@ -208,7 +249,7 @@ fn stop_survives_reopen_and_queued_work_cannot_restart_it() {
 #[test]
 fn closing_before_dispatch_revokes_approval_and_missing_controller_denies_work() {
     let (root, mut app) = fixture_app();
-    click(&mut app, "Open fixture");
+    click(&mut app, "Open sample task");
     click(&mut app, "Rehearse");
     let Message::Job(start) = pointer(&app, "Start rehearsal") else {
         panic!()
@@ -233,7 +274,7 @@ fn closing_before_dispatch_revokes_approval_and_missing_controller_denies_work()
 #[test]
 fn stop_revokes_queued_acceptance_after_review() {
     let (_root, mut app) = fixture_app();
-    click(&mut app, "Open fixture");
+    click(&mut app, "Open sample task");
     click(&mut app, "Rehearse");
     click(&mut app, "Start rehearsal");
     click(&mut app, "Inspect patch");
@@ -266,7 +307,7 @@ fn stale_chat_view_cannot_send_after_controller_stop() {
 #[test]
 fn malformed_import_remains_unapproved_and_never_enters_a_report() {
     let (_root, mut app) = fixture_app();
-    click(&mut app, "Open fixture");
+    click(&mut app, "Open sample task");
     let raw = r#"{"tool":"run","command":"synthetic-private-token"}"#;
     let _ = app.update(Message::Proposal(text_editor::Action::Edit(
         text_editor::Edit::Paste(Arc::new(raw.into())),
@@ -291,7 +332,7 @@ fn malformed_import_remains_unapproved_and_never_enters_a_report() {
 fn edit_source_preview_revert_and_accept_only_the_current_buffer() {
     let (_root, mut app) = fixture_app();
     app.size = iced::Size::new(900., 600.);
-    click(&mut app, "Open fixture");
+    click(&mut app, "Open sample task");
     let stale = pointer(&app, "Rehearse");
     click(&mut app, "Edit src/lib.rs");
     assert_eq!(app.session.buffer().text(), fixture_source());
@@ -329,7 +370,7 @@ fn edit_source_preview_revert_and_accept_only_the_current_buffer() {
 fn build_preflight_binds_the_edit_and_never_shows_a_pass() {
     let (root, mut app) = fixture_app();
     app.size = iced::Size::new(900., 600.);
-    click(&mut app, "Open fixture");
+    click(&mut app, "Open sample task");
     click(&mut app, "Edit src/lib.rs");
     let edit = fixture_source().replace("left -", "left +");
     *app.session.buffer_mut() = text_editor::Content::with_text(&edit);

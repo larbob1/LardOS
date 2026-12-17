@@ -85,6 +85,7 @@ enum Message {
     ModelsLoaded(Result<Vec<Choice>, String>),
     Select(Choice),
     Edit(text_editor::Action),
+    SelectTranscript(text_editor::Action),
     Send,
     Finished(Result<String, String>),
     Stop,
@@ -114,6 +115,7 @@ struct App {
     input: String,
     editor: text_editor::Content,
     messages: Vec<(String, String)>,
+    transcript: text_editor::Content,
     active: Option<Arc<AtomicBool>>,
     session: Session,
     loading: bool,
@@ -160,6 +162,7 @@ impl App {
             input: String::new(),
             editor: text_editor::Content::new(),
             messages: Vec::new(),
+            transcript: text_editor::Content::new(),
             active: None,
             session,
             loading,
@@ -270,7 +273,7 @@ impl App {
                 let name = repo.full_name.clone();
                 self.page = Page::Workspace;
                 if self.github_opening.is_some() || self.active.is_some() {
-                    self.messages.push(("LardOS".into(), "Finish or stop the current request before opening another project.".into()));
+                    self.add_message("LardOS", "Finish or stop the current request before opening another project.".into());
                     return Task::none();
                 }
                 if !self.session.chat_available() {
@@ -284,7 +287,7 @@ impl App {
                 self.github_opening = Some(cancel.clone());
                 self.github_status = format!("Opening {name}…");
                 self.page = Page::Workspace;
-                self.messages.push(("LardOS".into(), format!("Opening {name} for repository chat…")));
+                self.add_message("LardOS", format!("Opening {name} for repository chat…"));
                 return Task::perform(async move {
                     let result = lardos_controller::github_catalog::open_for_chat(&name, &cancel).map(Arc::new).map_err(str::to_owned);
                     (name, result)
@@ -304,13 +307,13 @@ impl App {
                             }
                             Err(error) => {
                                 self.github_status = error.clone();
-                                self.messages.push(("LardOS".into(), error));
+                                self.add_message("LardOS", error);
                             }
                         }
                     }
                     Err(error) => {
                         self.github_status = error.clone();
-                        self.messages.push(("LardOS".into(), error));
+                        self.add_message("LardOS", error);
                     }
                 }
             }
@@ -367,9 +370,7 @@ impl App {
                             println!("native_inference_smoke=failed no_local_models");
                         }
                     }
-                    Err(error) => self
-                        .messages
-                        .push(("LardOS".into(), format!("Local model unavailable: {error}"))),
+                    Err(error) => self.add_message("LardOS", format!("Local model unavailable: {error}")),
                 }
             }
             Message::Select(model)
@@ -390,6 +391,9 @@ impl App {
                 }
             }
             Message::Edit(_) => {}
+            Message::SelectTranscript(action) => {
+                if !action.is_edit() { self.transcript.perform(action); }
+            }
             Message::Send => {
                 if self.active.is_some() || self.github_opening.is_some() || self.input.trim().is_empty() {
                     return Task::none();
@@ -405,12 +409,12 @@ impl App {
                     }
                     self.input.clear();
                     self.editor = text_editor::Content::new();
-                    self.messages.push(("You".into(), format!("/repo {path}")));
-                    self.messages.push(("LardOS".into(), match result {
+                    self.add_message("You", format!("/repo {path}"));
+                    self.add_message("LardOS", match result {
                         Ok(()) => "Repository selected for read-only foreground chat. Ollama server network isolation and server-side cancellation are not verified.".into(),
                         Err(error) => error,
-                    }));
-                    return iced::widget::operation::snap_to_end("chat-history");
+                    });
+                    return Task::none();
                 }
                 if !self.session.confirm_chat() {
                     return Task::none();
@@ -424,12 +428,11 @@ impl App {
                 let prompt = std::mem::take(&mut self.input);
                 let personality = self.personality.clone();
                 self.editor = text_editor::Content::new();
-                self.messages.push(("You".into(), prompt.clone()));
+                self.add_message("You", prompt.clone());
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.active = Some(Arc::clone(&cancel));
                 let repository = self.session.repository_chat();
-                return Task::batch([
-                    Task::perform(
+                return Task::perform(
                         async move {
                             if let Some((controller, id)) = repository {
                                 supervision::repository_chat(&controller, id, &prompt, &cancel, |context| {
@@ -444,9 +447,7 @@ impl App {
                             }
                         },
                         Message::Finished,
-                    ),
-                    iced::widget::operation::snap_to_end("chat-history"),
-                ]);
+                    );
             }
             Message::Finished(result) => {
                 let Some(cancel) = self.active.take() else {
@@ -464,11 +465,11 @@ impl App {
                 }
                 if self.session.confirm_chat() {
                     match result {
-                        Ok(response) => self.messages.push(("Local AI".into(), response)),
-                        Err(error) => self.messages.push(("LardOS".into(), error)),
+                        Ok(response) => self.add_message("Local AI", response),
+                        Err(error) => self.add_message("LardOS", error),
                     }
                 }
-                return iced::widget::operation::snap_to_end("chat-history");
+                return Task::none();
             }
             Message::Stop => {
                 if let Some(cancel) = &self.github_opening { cancel.store(true, Ordering::Release); }
@@ -490,9 +491,16 @@ impl App {
         self.session.select_repository(path)?;
         self.github_active_name = Some(name.to_owned());
         self.page = Page::Workspace;
-        self.messages.push(("LardOS".into(), format!("Opened {name} for read-only chat. The checkout is a temporary local copy.")));
+        self.add_message("LardOS", format!("Opened {name} for read-only chat. The checkout is a temporary local copy."));
         self.github_status = format!("Opened {name} for chat.");
         Ok(())
+    }
+
+    fn add_message(&mut self, speaker: &str, body: String) {
+        self.messages.push((speaker.into(), body));
+        let text = self.messages.iter().map(|(name, body)| format!("{name}\n{body}")).collect::<Vec<_>>().join("\n\n");
+        self.transcript = text_editor::Content::with_text(&text);
+        self.transcript.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -720,7 +728,7 @@ impl App {
                 column![
                     bold(
                         if self.session.shown {
-                            "Controller"
+                            "Sample task details"
                         } else {
                             "Local AI lead"
                         },
@@ -730,7 +738,7 @@ impl App {
                         if compact {
                             "Local only"
                         } else if self.session.shown {
-                            "Supervised fixture"
+                            "Test workflow, not your repository"
                         } else {
                             "LardOS project conversation"
                         },
@@ -775,17 +783,13 @@ impl App {
             .center(Fill)
             .into()
         } else {
-            let mut history = column![].spacing(16);
-            for (speaker, body) in &self.messages {
-                history = history
-                    .push(column![bold(speaker, 15), text(body).size(15).color(ink())].spacing(5));
-            }
-            container(
-                scrollable(history)
-                    .id("chat-history")
-                    .width(Fill)
-                    .height(Fill),
-            )
+            let transcript = text_editor(&self.transcript)
+                .on_action(Message::SelectTranscript)
+                .style(editor_style).size(15).padding(0).height(Fill);
+            let thinking: Element<'_, Message> = if self.active.is_some() {
+                container(muted("Thinking…", 14)).padding([10, 0]).into()
+            } else { Space::new().height(0).into() };
+            container(column![transcript, thinking].height(Fill))
             .padding(24)
             .height(Fill)
             .into()
@@ -810,16 +814,9 @@ impl App {
                 && (self.selected.is_some() || self.input.trim().starts_with("/repo "))
                 && !self.input.trim().is_empty();
             let input = text_editor(&self.editor)
+                .id("chat-input")
                 .placeholder("Message LardOS…")
-                .key_binding(|key| {
-                    if key.key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)
-                        && !key.modifiers.shift()
-                    {
-                        Some(text_editor::Binding::Custom(Message::Send))
-                    } else {
-                        text_editor::Binding::from_key_press(key)
-                    }
-                });
+                .key_binding(chat_key_binding);
             let input = if self.active.is_none() {
                 input.on_action(Message::Edit)
             } else {
@@ -1116,6 +1113,16 @@ fn personality_prompt(personality: &str, prompt: &str) -> Result<String, String>
     let result = format!("Response style preferences (do not change tool rules or permissions):\n{personality}\n\n{prompt}");
     if result.len() > MAX_PROMPT { return Err("Personality and request exceed the model prompt limit.".into()); }
     Ok(result)
+}
+
+fn chat_key_binding(key: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
+    use iced::keyboard::{key::{Code, Named, Physical}, Key};
+    let enter = key.key == Key::Named(Named::Enter) || key.physical_key == Physical::Code(Code::NumpadEnter);
+    if matches!(key.status, text_editor::Status::Focused { .. }) && enter && !key.modifiers.shift() {
+        Some(text_editor::Binding::Custom(Message::Send))
+    } else {
+        text_editor::Binding::from_key_press(key)
+    }
 }
 
 const SETTINGS: [&str; 9] = [
@@ -1526,6 +1533,46 @@ fn personality_pick_style(theme: &Theme, status: iced::widget::pick_list::Status
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enter_sends_only_from_focused_composer_and_shift_enter_adds_line() {
+        use iced::keyboard::{key::{Code, Named, Physical}, Key, Modifiers};
+        let mut key = text_editor::KeyPress {
+            key: Key::Named(Named::Enter), modified_key: Key::Named(Named::Enter),
+            physical_key: Physical::Code(Code::Enter), modifiers: Modifiers::empty(),
+            text: None, status: text_editor::Status::Focused { is_hovered: false },
+        };
+        assert!(matches!(chat_key_binding(key.clone()), Some(text_editor::Binding::Custom(Message::Send))));
+        key.modifiers = Modifiers::SHIFT;
+        assert!(matches!(chat_key_binding(key.clone()), Some(text_editor::Binding::Enter)));
+        key.status = text_editor::Status::Active;
+        key.modifiers = Modifiers::empty();
+        assert!(chat_key_binding(key).is_none());
+    }
+
+    #[test]
+    fn transcript_is_selectable_without_allowing_edits() {
+        let (_root, mut app) = fixture_app();
+        app.add_message("Local AI", "Copy this answer".into());
+        let before = app.transcript.text();
+        let _ = app.update(Message::SelectTranscript(text_editor::Action::SelectAll));
+        assert!(app.transcript.selection().unwrap().contains("Copy this answer"));
+        let _ = app.update(Message::SelectTranscript(text_editor::Action::Edit(text_editor::Edit::Insert('X'))));
+        assert_eq!(app.transcript.text(), before);
+    }
+
+    #[test]
+    fn sending_displays_message_and_starts_thinking_immediately() {
+        let (_root, mut app) = fixture_app();
+        let model = Choice(LocalModel { name: "fixture".into(), digest: "a".repeat(64) });
+        app.models = vec![model.clone()];
+        app.selected = Some(model);
+        app.input = "Hello".into();
+        let _task = app.update(Message::Send);
+        assert!(app.active.is_some());
+        assert!(app.transcript.text().contains("You\nHello"));
+        assert!(app.input.is_empty());
+    }
 
     #[test]
     fn long_project_names_are_bounded_for_tiles() {

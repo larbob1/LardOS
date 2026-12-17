@@ -494,7 +494,7 @@ impl App {
             return muted("Waiting for the job to finish.", 13).into();
         }
         if !state.shown {
-            return action("Open fixture", Action::Open).into();
+            return action("Open sample task", Action::Open).into();
         }
         let id = s.id;
         let decline = || action("Decline", Action::Decide(id, String::new(), false));
@@ -583,7 +583,7 @@ impl App {
                 .color(ink())
                 .wrapping(text::Wrapping::WordOrGlyph)
         };
-        let mut history = column![bold("Controller report", 16)]
+        let mut history = column![bold("Sample task details", 16), muted("This is a test workflow, separate from your GitHub project.", 13)]
             .spacing(12)
             .width(Fill);
         if let Some(error) = &state.error {
