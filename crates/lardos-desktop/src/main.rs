@@ -7,6 +7,7 @@ mod project_binding;
 mod supervision;
 use lardos_controller::supervised::Supervisor;
 use supervision::{Action, Session};
+use project_binding::{ProjectList, ProjectSnapshot, ProjectTile};
 
 use iced::{
     font::{Font, Weight},
@@ -87,6 +88,7 @@ enum Message {
 
 struct App {
     page: Page,
+    project_snapshot: ProjectSnapshot,
     models: Vec<Choice>,
     selected: Option<Choice>,
     input: String,
@@ -119,6 +121,7 @@ impl App {
         let loading = !session.stopped();
         let app = Self {
             page: Page::Workspace,
+            project_snapshot: project_binding::fixture_snapshot(),
             models: Vec::new(),
             selected: None,
             input: String::new(),
@@ -800,12 +803,12 @@ impl App {
         ]
         .spacing(12)
         .align_y(iced::Alignment::Start);
-        let tile = |title, scope, status, action| {
+        fn tile(project: &ProjectTile, action: Option<Message>) -> iced::widget::Button<'_, Message> {
             button(
                 column![
                     icon_box(48.0),
-                    column![bold(title, 22), muted(scope, 15)].spacing(3),
-                    column![bar(8.0), muted(status, 12)].spacing(6),
+                    column![bold(&project.name, 22), muted(&project.scope, 15)].spacing(3),
+                    column![bar(8.0), muted(&project.status, 12)].spacing(6),
                     column![
                         rule(),
                         row![
@@ -824,24 +827,21 @@ impl App {
             .width(254)
             .height(254)
             .on_press_maybe(action)
-        };
-        let projects = row![
-            tile(
-                "LardOS",
-                "Local chat",
-                "Self-development disabled",
-                self.session
-                    .chat_available()
-                    .then_some(Message::Job(Action::Chat))
-            ),
-            tile(
-                "Addition fixture",
-                "Disposable Git project",
-                "One supervised task",
-                self.active.is_none().then_some(Message::Job(Action::Open))
-            )
-        ]
-        .spacing(18);
+        }
+        let mut projects = row![].spacing(18);
+        if let ProjectList::Ready(records) = &self.project_snapshot.projects {
+            for project in records {
+                // Only the two existing synthetic fixtures retain their old actions.
+                let action = match project.id.0.as_str() {
+                    "fixture:lardos" => self.session.chat_available()
+                        .then_some(Message::Job(Action::Chat)),
+                    "fixture:addition" => self.active.is_none()
+                        .then_some(Message::Job(Action::Open)),
+                    _ => None,
+                };
+                projects = projects.push(tile(project, action));
+            }
+        }
         column![heading, projects].spacing(24).height(Fill).into()
     }
 
