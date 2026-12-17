@@ -191,6 +191,91 @@ pub(crate) fn bounded_inventory(
     Ok(files)
 }
 
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SearchHit {
+    pub path: String,
+    pub line: usize,
+}
+
+/// Candidate literal search. Every listing and read must be independently
+/// authorized by the caller; results contain locations, not source excerpts.
+#[allow(dead_code)]
+pub(crate) fn bounded_search(
+    query: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+    list: impl FnMut(&str) -> io::Result<String>,
+    mut read: impl FnMut(&str) -> io::Result<String>,
+) -> io::Result<Vec<SearchHit>> {
+    use std::sync::atomic::Ordering;
+    if query.is_empty() || query.len() > 256 || query.chars().any(char::is_control) {
+        return Err(denied());
+    }
+    let paths = bounded_inventory(cancel, list)?;
+    let mut hits = Vec::new();
+    let mut bytes = 0usize;
+    for path in paths {
+        if cancel.load(Ordering::Acquire) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "Search stopped"));
+        }
+        let source = read(&path)?;
+        bytes = bytes.checked_add(source.len()).ok_or_else(denied)?;
+        if source.len() as u64 > MAX_FILE_BYTES || bytes > 8 * 1024 * 1024 {
+            return Err(denied());
+        }
+        for (index, line) in source.lines().enumerate() {
+            if cancel.load(Ordering::Acquire) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "Search stopped"));
+            }
+            if line.contains(query) {
+                if hits.len() >= 128 {
+                    return Err(denied());
+                }
+                hits.push(SearchHit { path: path.clone(), line: index + 1 });
+            }
+        }
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "Search stopped"));
+    }
+    Ok(hits)
+}
+
+#[cfg(test)]
+mod exploration_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn search_returns_sorted_locations() {
+        let hits = bounded_search("needle", &AtomicBool::new(false),
+            |_| Ok("z.rs\na.rs".into()),
+            |path| Ok(if path == "a.rs" { "other\nneedle" } else { "needle" }.into())
+        ).unwrap();
+        assert_eq!(hits, vec![
+            SearchHit { path: "a.rs".into(), line: 2 },
+            SearchHit { path: "z.rs".into(), line: 1 },
+        ]);
+    }
+
+    #[test]
+    fn search_rejects_incomplete_and_cancelled_reads() {
+        let cancel = AtomicBool::new(false);
+        assert!(bounded_search("x", &cancel, |_| Ok("a".into()), |_| Err(denied())).is_err());
+        assert!(bounded_search("x", &cancel, |_| Ok("a".into()), |_| {
+            cancel.store(true, Ordering::Release);
+            Ok("x".into())
+        }).is_err());
+    }
+
+    #[test]
+    fn inventory_rejects_duplicate_and_invalid_entries() {
+        for listing in ["a\na/", "../", "a/b"] {
+            assert!(bounded_inventory(&AtomicBool::new(false), |_| Ok(listing.into())).is_err());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
