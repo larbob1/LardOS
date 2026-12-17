@@ -23,6 +23,8 @@ impl<'a> Inventory<'a> {
             project INTEGER NOT NULL, repository TEXT NOT NULL, revision TEXT NOT NULL,
             PRIMARY KEY(project, repository, revision)
         ) STRICT;")?;
+        // Reject incompatible older fixture schemas rather than silently losing data.
+        db.prepare("SELECT project,repository,revision,path,blob,size,kind FROM repo_index_fixture LIMIT 0")?;
         Ok(Self { db })
     }
     /// Begin a fixture-only replacement. Dropping the session rolls back.
@@ -120,6 +122,38 @@ mod tests {
         stage.append(&[file(&s,"b.rs")]).unwrap();
         stage.finish().unwrap();
         assert_eq!(inv.page(&s,"",100).unwrap().len(),2);
+    }
+    #[test]
+    fn disk_reopen_preserves_committed_inventory() {
+        let dir = std::env::temp_dir().join(format!("lardos-inventory-{}-{:?}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let cleanup = Cleanup(dir);
+        let path = cleanup.0.join("fixture.sqlite");
+        let s = snap(1,"a");
+        {
+            let mut db = Connection::open(&path).unwrap();
+            let mut inv = Inventory::fixture(&mut db).unwrap();
+            inv.publish(&s,&[file(&s,"committed.rs")]).unwrap();
+            let mut stage = inv.stage(&s).unwrap();
+            stage.append(&[file(&s,"unfinished.rs")]).unwrap();
+        }
+        {
+            let mut db = Connection::open(&path).unwrap();
+            let inv = Inventory::fixture(&mut db).unwrap();
+            let rows = inv.page(&s,"",100).unwrap();
+            assert_eq!(rows.len(),1);
+            assert_eq!(rows[0].0,"committed.rs");
+        }
+    }
+    #[test]
+    fn rejects_old_fixture_without_kind() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE repo_index_fixture(project INTEGER, repository TEXT, revision TEXT, path TEXT, blob TEXT, size INTEGER)").unwrap();
+        assert!(Inventory::fixture(&mut db).is_err());
     }
     #[test]
     fn isolation_and_reopen() {
