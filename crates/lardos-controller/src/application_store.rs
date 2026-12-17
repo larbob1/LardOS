@@ -10,6 +10,7 @@ const SCHEMA_2: &str = include_str!("../migrations/0002_scheduler.sql");
 const SCHEMA_3: &str = include_str!("../migrations/0003_scheduler_integrity.sql");
 const SCHEMA_4: &str = include_str!("../migrations/0004_fixture_controller.sql");
 const SCHEMA_5: &str = include_str!("../migrations/0005_fixture_review.sql");
+const SCHEMA_7: &str = include_str!("../migrations/0007_local_projects.sql");
 const SCHEMA_6: &str = include_str!("../migrations/0006_fixture_proposals.sql");
 const MAX_ROWS: i64 = 100;
 
@@ -21,6 +22,8 @@ pub enum StoreError {
     InvalidSchema,
     NotAvailable,
     StaleAssignment,
+    DuplicateRepository,
+    DuplicateLocation,
 }
 
 impl From<std::io::Error> for StoreError {
@@ -185,6 +188,7 @@ impl ApplicationStore {
                 (3, SCHEMA_4),
                 (4, SCHEMA_5),
                 (5, SCHEMA_6),
+                (6, SCHEMA_7),
             ] {
                 let actual: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
                 if actual != version {
@@ -202,7 +206,7 @@ impl ApplicationStore {
         }
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         let foreign_keys: i64 = db.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
-        if version != 6 || foreign_keys != 1 {
+        if version != 7 || foreign_keys != 1 {
             return Err(StoreError::InvalidSchema);
         }
         let store = Self { db };
@@ -240,6 +244,35 @@ impl ApplicationStore {
         Ok(())
     }
 
+    /// Synthetic metadata registration only; caller owns authorization.
+    pub(crate) fn register_fixture_repository(
+        &mut self, metadata: &crate::local_projects::RepositoryMetadata, now: i64,
+    ) -> Result<i64> {
+        metadata.validate_syntax().map_err(|_| StoreError::InvalidInput)?;
+        if now < 0 { return Err(StoreError::InvalidInput); }
+        let remote = crate::local_projects::canonical_remote(&metadata.remote_url)
+            .map_err(|_| StoreError::InvalidInput)?;
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let duplicate_remote: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_projects WHERE remote_url=?)",
+            params![remote], |r| r.get(0),
+        )?;
+        if duplicate_remote { return Err(StoreError::DuplicateRepository); }
+        let duplicate_path: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_projects WHERE relative_path=?)",
+            params![metadata.relative_path], |r| r.get(0),
+        )?;
+        if duplicate_path { return Err(StoreError::DuplicateLocation); }
+        tx.execute("INSERT INTO projects(name) VALUES (?)", params![metadata.name])?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO local_projects(project_id,remote_url,relative_path,branch,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
+            params![id, remote, metadata.relative_path, metadata.branch, metadata.revision.to_ascii_lowercase(), now, now],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
     pub fn create_project(&mut self, name: &str, description: &str) -> Result<i64> {
         if !valid_text(name, 120) || description.len() > 4000 || description.contains('\0') {
             return Err(StoreError::InvalidInput);
@@ -253,6 +286,57 @@ impl ApplicationStore {
 
     pub fn projects(&self) -> Result<Vec<Project>> {
         self.projects_after(0)
+    }
+
+    /// Bounded metadata listing; records confer no filesystem authority.
+    pub(crate) fn local_projects_after(&self, after: i64) -> Result<Vec<crate::local_projects::LocalProject>> {
+        self.query_local_projects(after, None)
+    }
+
+    pub(crate) fn local_project(&self, id: i64) -> Result<Option<crate::local_projects::LocalProject>> {
+        if id <= 0 { return Err(StoreError::InvalidInput); }
+        Ok(self.query_local_projects(id - 1, Some(id))?.into_iter().next())
+    }
+
+    fn query_local_projects(&self, after: i64, exact: Option<i64>) -> Result<Vec<crate::local_projects::LocalProject>> {
+        use crate::local_projects::{LocalProject, RepositoryMetadata, RepositorySyncStatus};
+        if after < 0 { return Err(StoreError::InvalidInput); }
+        let mut statement = self.db.prepare(
+            "SELECT p.id,p.name,l.remote_url,l.relative_path,l.branch,l.revision,l.sync_status,l.created_at,l.updated_at FROM local_projects l JOIN projects p ON p.id=l.project_id WHERE p.archived=0 AND p.id>? AND (?2 IS NULL OR p.id=?2) ORDER BY p.id LIMIT ?3"
+        )?;
+        let rows = statement.query_map(params![after, exact, MAX_ROWS], |r| {
+            let status: String = r.get(6)?;
+            let sync_status = match status.as_str() {
+                "unknown" => RepositorySyncStatus::Unknown,
+                "registered" => RepositorySyncStatus::Registered,
+                "up_to_date" => RepositorySyncStatus::UpToDate,
+                "behind" => RepositorySyncStatus::Behind,
+                "diverged" => RepositorySyncStatus::Diverged,
+                "unavailable" => RepositorySyncStatus::Unavailable,
+                _ => return Err(rusqlite::Error::InvalidQuery),
+            };
+            Ok(LocalProject {
+                id: r.get(0)?,
+                repository: RepositoryMetadata {
+                    name: r.get(1)?, remote_url: r.get(2)?, relative_path: r.get(3)?,
+                    branch: r.get(4)?, revision: r.get(5)?,
+                },
+                sync_status, created_at: r.get(7)?, updated_at: r.get(8)?,
+            })
+        })?;
+        let records = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        for record in &records {
+            record.repository.validate_syntax().map_err(|_| StoreError::InvalidSchema)?;
+            if record.id <= 0 || record.created_at < 0 || record.updated_at < record.created_at
+                || record.repository.revision != record.repository.revision.to_ascii_lowercase() {
+                return Err(StoreError::InvalidSchema);
+            }
+            if crate::local_projects::canonical_remote(&record.repository.remote_url)
+                .map_err(|_| StoreError::InvalidSchema)? != record.repository.remote_url {
+                return Err(StoreError::InvalidSchema);
+            }
+        }
+        Ok(records)
     }
 
     pub fn projects_after(&self, after: i64) -> Result<Vec<Project>> {
@@ -731,5 +815,76 @@ mod pagination_tests {
         assert_eq!(second[0].id, 101);
         assert!(store.tasks_after(project, 105).unwrap().is_empty());
         assert!(store.tasks_after(project, -1).is_err());
+    }
+}
+
+#[cfg(test)]
+mod local_project_registration_tests {
+    use super::*;
+    use crate::local_projects::RepositoryMetadata;
+
+    fn metadata() -> RepositoryMetadata {
+        RepositoryMetadata {
+            name: "Fixture".into(),
+            remote_url: "https://github.com/Owner/Repo.git".into(),
+            relative_path: "repositories/fixture".into(),
+            branch: Some("dev".into()),
+            revision: "a".repeat(40),
+        }
+    }
+
+    #[test]
+    fn registration_round_trip_and_duplicate_rollback() {
+        let mut store = ApplicationStore::new_fixture().unwrap();
+        let mut m = metadata();
+        let id = store.register_fixture_repository(&m, 1).unwrap();
+        let records = store.local_projects_after(0).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id, id);
+        assert_eq!(records[0].repository.remote_url, "https://github.com/owner/repo");
+        m.remote_url = "https://github.com/owner/repo".into();
+        assert!(matches!(store.register_fixture_repository(&m, 2), Err(StoreError::DuplicateRepository)));
+        m.remote_url = "https://github.com/owner/other".into();
+        assert!(matches!(store.register_fixture_repository(&m, 2), Err(StoreError::DuplicateLocation)));
+        assert_eq!(store.projects_after(0).unwrap().len(), 1);
+        assert_eq!(store.local_projects_after(id).unwrap().len(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn registration_survives_disposable_reopen() {
+        let fixture = crate::fixture_disk::DisposableFixture::new().unwrap();
+        let lease = fixture.acquire().unwrap();
+        let (path, fresh) = lease.prepare_database().unwrap();
+        assert!(fresh);
+        let mut store = ApplicationStore::open_disposable(&path, fresh).unwrap();
+        let id = store.register_fixture_repository(&metadata(), 1).unwrap();
+        let before = store.local_projects_after(0).unwrap();
+        drop(store);
+        lease.verify_database().unwrap();
+        let reopened = ApplicationStore::open_disposable(&path, false).unwrap();
+        assert_eq!(reopened.local_projects_after(0).unwrap(), before);
+        assert_eq!(before[0].id, id);
+    }
+
+    #[test]
+    fn exact_local_project_lookup_does_not_return_neighbor() {
+        let mut store = ApplicationStore::new_fixture().unwrap();
+        let ordinary = store.create_project("Ordinary", "").unwrap();
+        let id = store.register_fixture_repository(&metadata(), 1).unwrap();
+        assert!(store.local_project(ordinary).unwrap().is_none());
+        assert_eq!(store.local_project(id).unwrap().unwrap().id, id);
+        assert!(store.local_project(id + 1).unwrap().is_none());
+        assert!(store.local_project(0).is_err());
+        assert_eq!(store.local_projects_after(0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn invalid_metadata_leaves_no_project() {
+        let mut store = ApplicationStore::new_fixture().unwrap();
+        let mut m = metadata();
+        m.relative_path = "../outside".into();
+        assert!(store.register_fixture_repository(&m, 1).is_err());
+        assert!(store.projects_after(0).unwrap().is_empty());
     }
 }

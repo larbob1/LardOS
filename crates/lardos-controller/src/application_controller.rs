@@ -310,6 +310,19 @@ impl ApplicationController {
     }
 
     // Explicit owner maintenance of synthetic metadata is allowed while stopped.
+    /// Manually invoked synthetic metadata registration; never opens a repository.
+    pub fn register_fixture_repository(
+        &mut self, actor: MockRole, metadata: &crate::local_projects::RepositoryMetadata, now: i64,
+    ) -> Result<i64> {
+        Self::owner(actor)?;
+        self.require_ready()?;
+        match self.store.register_fixture_repository(metadata, now) {
+            Ok(id) => Ok(id),
+            Err(error @ (StoreError::InvalidInput | StoreError::DuplicateRepository | StoreError::DuplicateLocation)) => Err(error.into()),
+            Err(error) => Err(self.fail_closed(error.into())),
+        }
+    }
+
     pub fn create_project(&mut self, actor: MockRole, name: &str, description: &str) -> Result<i64> {
         Self::owner(actor)?;
         Ok(self.store.create_project(name, description)?)
@@ -318,6 +331,25 @@ impl ApplicationController {
     pub fn projects(&self, actor: MockRole) -> Result<Vec<Project>> {
         Self::owner(actor)?;
         Ok(self.store.projects()?)
+    }
+
+    /// Resolve metadata for the currently selected fixture project only.
+    /// This is not a repository handle and cannot authorize filesystem access.
+    pub fn active_local_project(
+        &self, actor: MockRole,
+    ) -> Result<Option<crate::local_projects::LocalProject>> {
+        self.require_ready()?;
+        let project = self.active_project().ok_or(ControllerError::Inactive)?;
+        self.read_scope(actor, project)?;
+        Ok(self.store.local_project(project)?)
+    }
+
+    /// Owner-only fixture metadata; reading records does not activate a project.
+    pub fn local_projects_after(
+        &self, actor: MockRole, after: i64,
+    ) -> Result<Vec<crate::local_projects::LocalProject>> {
+        Self::owner(actor)?;
+        Ok(self.store.local_projects_after(after)?)
     }
 
     pub fn projects_after(&self, actor: MockRole, after: i64) -> Result<Vec<Project>> {
@@ -1066,6 +1098,34 @@ mod checkpoint_tests {
     use std::{fs, os::unix::fs::symlink, process::Command};
 
     const OWNER: MockRole = MockRole::Owner;
+
+    #[test]
+    fn local_project_checkpoint_retains_metadata_not_authority() {
+        let root = DisposableFixture::new().unwrap();
+        let mut app = ApplicationController::open_disposable_fixture(&root).unwrap();
+        let metadata = crate::local_projects::RepositoryMetadata {
+            name: "Fixture".into(),
+            remote_url: "https://github.com/owner/repo".into(),
+            relative_path: "repositories/fixture".into(),
+            branch: Some("dev".into()),
+            revision: "a".repeat(40),
+        };
+        assert!(app.register_fixture_repository(OWNER, &metadata, 1).is_err());
+        app.restart_fixture(OWNER, false).unwrap();
+        assert!(app.register_fixture_repository(MockRole::Lead, &metadata, 1).is_err());
+        let id = app.register_fixture_repository(OWNER, &metadata, 1).unwrap();
+        app.select_project(OWNER, id).unwrap();
+        let before = app.local_projects_after(OWNER, 0).unwrap();
+        assert!(app.local_projects_after(MockRole::Lead, 0).is_err());
+        assert_eq!(app.active_local_project(MockRole::Lead).unwrap().unwrap().id, id);
+        app.checkpoint_fixture(OWNER).unwrap();
+        drop(app);
+        let copy = ApplicationController::restore_checkpoint(OWNER, &root).unwrap();
+        assert_eq!(copy.mode(), Mode::SecurityLockdown);
+        assert_eq!(copy.local_projects_after(OWNER, 0).unwrap(), before);
+        assert!(copy.active_project().is_none());
+        assert!(copy.active_local_project(MockRole::Lead).is_err());
+    }
 
     #[test]
     fn owner_checkpoint_restores_into_a_new_locked_copy_without_replaying() {
