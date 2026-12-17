@@ -566,6 +566,13 @@ pub(crate) struct SelectionTicket {
     request: OpenProject,
 }
 
+impl SelectionTicket {
+    /// Correlation metadata only; controller must independently authorize selection.
+    pub(crate) fn controller_request(&self) -> Option<(u64, u64, u64, i64)> {
+        Some((self.epoch, self.sequence, self.request.observed_revision, self.request.id.registered_id()?))
+    }
+}
+
 impl RegisteredProjects {
     pub(crate) fn begin_selection(&mut self, id: &ProjectId) -> Option<SelectionTicket> {
         self.pending_selection = None;
@@ -612,5 +619,20 @@ mod pending_selection_tests {
         let disconnected = state.begin_selection(&id).unwrap();
         state.disconnect();
         assert_eq!(state.finish_selection(&disconnected, OpenOutcome::Confirmed(id)), None);
+    }
+}
+
+#[cfg(test)]
+mod selection_revision_tests {
+    use super::*;
+    #[test]
+    fn registry_update_revokes_pending_selection() {
+        let mut state = RegisteredProjects::default();
+        let id = ProjectId::from_registered(7);
+        assert!(state.refresh(registered_snapshot(1,true,vec![(7,"repo".into(),"Registered".into())])));
+        let ticket = state.begin_selection(&id).unwrap();
+        assert_eq!(ticket.controller_request(), Some((0,1,1,7)));
+        assert!(state.refresh(registered_snapshot(2,true,vec![(7,"repo".into(),"Behind".into())])));
+        assert_eq!(state.finish_selection(&ticket,OpenOutcome::Confirmed(id)),None);
     }
 }
