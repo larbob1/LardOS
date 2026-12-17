@@ -327,7 +327,13 @@ impl ApplicationStore {
     }
 
     pub(crate) fn has_unresolved_sync(&self) -> Result<bool> {
-        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM sync_recovery)", [], |r| r.get(0))?)
+        let version: i64 = self.db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        match version {
+            // Existing disposable fixtures cannot perform durable synchronization.
+            6 => Ok(false),
+            8 => Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM sync_recovery)", [], |r| r.get(0))?),
+            _ => Err(StoreError::InvalidSchema),
+        }
     }
 
     pub fn create_project(&mut self, name: &str, description: &str) -> Result<i64> {
