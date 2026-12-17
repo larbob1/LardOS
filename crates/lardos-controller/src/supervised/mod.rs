@@ -344,6 +344,24 @@ impl Engine {
             .map_err(|_| LOCKED.to_owned())
     }
 
+    /// Display-only page of registered fixture metadata. No paths or handles.
+    fn registered_fixture_project_tiles(&self, after: u64) -> Result<String, String> {
+        let after = i64::try_from(after).map_err(|_| LOCKED.to_owned())?;
+        let c = self.controller();
+        let rows = c.app.registered_fixture_projects_after(MockRole::Owner, after)
+            .map_err(|_| LOCKED.to_owned())?;
+        let mut result = String::new();
+        for row in rows.into_iter().take(16) {
+            if row.id <= after || row.repository.name.chars().any(char::is_control) {
+                return Err(LOCKED.into());
+            }
+            use std::fmt::Write as _;
+            writeln!(&mut result, "{}\t{}\t{:?}", row.id, row.repository.name, row.sync_status)
+                .map_err(|_| LOCKED.to_owned())?;
+        }
+        Ok(result)
+    }
+
     /// Read descriptive context only for an already bound candidate activation.
     /// This endpoint cannot select, register or authorize a repository.
     fn fixture_context_description(&self, id: u64) -> Result<String, String> {
