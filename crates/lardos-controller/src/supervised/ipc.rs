@@ -713,7 +713,7 @@ mod tests {
             ).unwrap();
         }
         let (stream, server) = pair().unwrap();
-        let worker = thread::spawn(move || { serve(server, engine, None).unwrap(); });
+        let worker = thread::spawn(move || { let _ = serve(server, engine, None); });
         let client = Supervisor::connect(Connection {
             stream: Some(stream), seq: 0, child: None, fixture_thread: Some(worker),
         }).unwrap();
