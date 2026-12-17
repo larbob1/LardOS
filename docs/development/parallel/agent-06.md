@@ -1,0 +1,16 @@
+# Agent 06 — Repository knowledge
+Baseline: 5a5c7ae094d54b8b94d9296aa7f11787adbe3788 (dev observed unchanged). Cross-agent confirmation pending.
+Planning baseline: b3adfbd7f1d299b759d25f5402f6604f1128d54c, ARCH-05.
+## Batch 1 inspection
+AGENTS.md, STATUS.md, phase-1.md, DEV-06 record, application_store.rs (interface inspection), application_candidate.rs, migration 0001, SQLite candidate manifest and demo, repository_reader.rs and supervised/repository.rs (relevant boundary) inspected.
+- Existing isolated SQLite candidate uses rusqlite 0.44 bundled, Rust 1.89, migrations 1–6; not active workspace storage. Existing memory records have project ID, title, body, kind, FTS5 triggers, but no repository revision provenance. Search limits 20 results.
+- Reader accepts controller-owned directory handle, 64 KiB UTF-8 reads, 240-byte paths, 512 scanned/256 returned directory entries, 16 KiB listing output; rejects hidden paths, symlinks, cross-device reads and hard-linked files. It does not prove immutable revision identity. Generated Git fixture is not a general repository gateway.
+- Controller remains sole writer; production storage, live execution and authenticated roles remain gated.
+## Proposed integration boundaries (not agreed APIs)
+Agent 2: stable project/repository identity, shared storage ownership and migration allocation; no competing writer or separate production DB.
+Agent 5: bounded paginated immutable revision inventory and verified content reads; never label mutable working tree bytes as committed source.
+Agent 7: revision-change notification with old/new immutable IDs, invalidation and cancellation; no independent sync.
+Agent 8: active lease, authorization, resource limits and Stop enforcement.
+Agent 6: derived inventory, literal source/symbol search, summaries with source references, bounded retrieval, atomic publication and incremental invalidation. Separate source facts from generated summaries; all records carry exact revision. No paid embeddings, new dependencies, autonomous indexing, UI or host changes. Use disposable fixtures only. Do not allocate migration number before coordination.
+## Evidence and next work
+Static inspection only; no compilation or runtime tests, no functional code yet. Batch 1 inspection complete; common baseline and interfaces awaiting other agents. Batch 2: define revision-aware types, limits and interfaces without activating storage. No merges or promotion. Other agent branch ancestry could not be verified through compare endpoint.
