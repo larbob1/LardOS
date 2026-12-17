@@ -578,8 +578,8 @@ impl App {
         .align_y(iced::Alignment::Center);
         let heading = row![
             column![
-                bold(self.session.title(), 31),
-                muted(self.session.subtitle(), 15)
+                bold(self.github_active_name.as_deref().unwrap_or_else(|| self.session.title()), 31),
+                muted(if self.github_active_name.is_some() { "GitHub repository • Read-only chat" } else { self.session.subtitle() }, 15)
             ]
             .spacing(0),
             Space::new().width(Fill),

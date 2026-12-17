@@ -367,6 +367,8 @@ fn foreground_chat_selects_reads_switches_and_stops_repository() {
     let result = repository_chat(&controller, id, "Read README", &AtomicBool::new(false), |prompt| {
         calls += 1;
         if calls == 1 {
+            assert!(prompt.contains("Root directory entries"));
+            assert!(prompt.contains("README.md"));
             Ok(r#"{"tool":"read_file","path":"README.md"}"#.into())
         } else {
             assert!(prompt.contains("first repository"));
@@ -375,6 +377,7 @@ fn foreground_chat_selects_reads_switches_and_stops_repository() {
     }).unwrap();
     assert!(result.contains("Read complete"));
     assert!(result.contains("file README.md"));
+    assert!(result.contains("directory ."));
     assert_eq!(calls, 2);
 
     let request = lardos_controller::tool_proposal::ToolProposal::ReadFile {
@@ -391,6 +394,21 @@ fn foreground_chat_selects_reads_switches_and_stops_repository() {
         r#"{"tool":"read_file","path":"../README.md"}"#).is_err());
     let _ = app.update(Message::Stop);
     assert!(controller.read_fixture_model_request(id, &request).is_err());
+}
+
+#[test]
+fn repository_chat_supplies_listing_even_if_model_requests_no_files() {
+    let (root, mut app) = fixture_app();
+    std::fs::write(root.0.join("README.md"), "fixture").unwrap();
+    app.input = format!("/repo {}", root.0.display());
+    let _ = app.update(Message::Send);
+    let (controller, id) = app.session.repository_chat().unwrap();
+    let answer = repository_chat(&controller, id, "Can you see it?", &AtomicBool::new(false), |prompt| {
+        assert!(prompt.contains("README.md"));
+        Ok("I can see the root listing.".into())
+    }).unwrap();
+    assert!(answer.contains("directory ."));
+    assert!(!answer.contains("No repository files or directories were read"));
 }
 
 #[test]
