@@ -328,6 +328,15 @@ impl ApplicationController {
         self.stop(actor, true)
     }
 
+    /// Manually invoked synthetic metadata registration; never opens a repository.
+    pub fn register_fixture_repository(
+        &mut self, actor: MockRole, metadata: &crate::local_projects::RepositoryMetadata, now: i64,
+    ) -> Result<i64> {
+        Self::owner(actor)?;
+        self.require_ready()?;
+        Ok(self.store.register_fixture_repository(metadata, now)?)
+    }
+
     // Explicit owner maintenance of synthetic metadata is allowed while stopped.
     pub fn create_project(&mut self, actor: MockRole, name: &str, description: &str) -> Result<i64> {
         Self::owner(actor)?;
