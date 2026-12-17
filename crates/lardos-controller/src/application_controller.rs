@@ -103,6 +103,7 @@ pub struct ApplicationController {
     repository: Option<(i64, File)>,
     repository_request: Option<FixtureRepositoryRequest>,
     repository_sequence: u64,
+    repository_admissions_remaining: u8,
 }
 
 /// Opaque fixture request identifier; never a production authorization token.
@@ -193,6 +194,7 @@ impl ApplicationController {
             repository: None,
             repository_request: None,
             repository_sequence: 0,
+            repository_admissions_remaining: 0,
         })
     }
 
@@ -417,6 +419,7 @@ impl ApplicationController {
         }
         self.pending_proposal = None;
         self.active = Some((project, lease));
+        self.repository_admissions_remaining = 8;
         Ok(())
     }
 
@@ -487,6 +490,9 @@ impl ApplicationController {
         let sequence = self.repository_sequence.checked_add(1)
             .ok_or(ControllerError::InconsistentState)?;
         let expires_at = now.checked_add(30).ok_or(ControllerError::InconsistentState)?;
+        // Reserve an attempt at admission; expiry, failure and rebind do not refund it.
+        self.repository_admissions_remaining = self.repository_admissions_remaining
+            .checked_sub(1).ok_or(ControllerError::InvalidInput)?;
         let ticket = FixtureRepositoryTicket(sequence);
         self.repository_sequence = sequence;
         self.repository_request = Some(FixtureRepositoryRequest {
@@ -994,6 +1000,27 @@ mod remediation_tests {
         let stopped = controller.admit_fixture_repository_request(MockRole::Lead, project, raw).unwrap();
         controller.stop(MockRole::Owner, false).unwrap();
         assert!(controller.execute_fixture_repository_request(MockRole::Lead, project, stopped).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ticket_admission_budget_survives_rebind() {
+        let (mut controller, project) = fixture();
+        let root = std::env::temp_dir().join(format!("lardos-budget-test-{}-{:?}",
+            std::process::id(), std::thread::current().id()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("sample.txt"), "fixture").unwrap();
+        let raw = r#"{"tool":"read_file","path":"sample.txt"}"#;
+        for _ in 0..8 {
+            controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
+            let ticket = controller.admit_fixture_repository_request(MockRole::Lead, project, raw).unwrap();
+            assert_eq!(controller.execute_fixture_repository_request(MockRole::Lead, project, ticket).unwrap(), "fixture");
+        }
+        controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
+        assert!(controller.admit_fixture_repository_request(MockRole::Lead, project, raw).is_err());
+        controller.select_project(MockRole::Owner, project).unwrap();
+        controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
+        assert!(controller.admit_fixture_repository_request(MockRole::Lead, project, raw).is_ok());
         std::fs::remove_dir_all(root).unwrap();
     }
 

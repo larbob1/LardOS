@@ -10,3 +10,6 @@ Remote revision syntax now accepts full SHA-1 and SHA-256 hexadecimal identifier
 Shared contracts pending: durable positive project ID, verified storage handle, exact lease/Stop generation, durable approval consumption, canonical remote identity, independently verified object format, serialized revision publication and shared migration numbering. Agent 5 handoff unavailable at branch baseline. Agents A/B not integrated here. No protected branch promotion, UI changes, dependencies or live operations.
 
 Next: inspect controller ticket admission and cumulative budgets, reconcile peer interfaces, then validate exact candidate with locked offline workspace checks and target-host security acceptance. No compilation or runtime evidence yet.
+
+## Ticket admission accounting
+Provisional eight admitted tickets per owner-selected fixture activation, no refund on expiry/failure/rebind. Only owner selection renews allowance. Regression authored, not run. Legacy and supervised paths still require integration; this is not cumulative byte or OS resource enforcement. No production authentication.
