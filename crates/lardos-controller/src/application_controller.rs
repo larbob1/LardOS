@@ -508,7 +508,28 @@ impl ApplicationController {
         }
         let request = self.repository_request.take().ok_or(ControllerError::InvalidInput)?;
         self.repository_preflight(actor, project, &request.proposal)?;
+        use lardos_core::repository_budget::{RepositoryBudget, RepositoryJob};
+        let remaining = request.expires_at.saturating_sub(self.clock.elapsed().as_secs());
+        let mut job = RepositoryJob::new(RepositoryBudget {
+            wall_time: std::time::Duration::from_secs(remaining),
+            input_bytes: 64 * 1024,
+            output_bytes: 64 * 1024,
+            entries: 256,
+        }, Instant::now()).map_err(|_| ControllerError::InvalidInput)?;
+        let input = match &request.proposal {
+            crate::tool_proposal::ToolProposal::ReadFile { path }
+            | crate::tool_proposal::ToolProposal::ListFiles { path } => path.len() as u64,
+            _ => return Err(ControllerError::InvalidInput),
+        };
+        job.charge(Instant::now(), input, 0, 0).map_err(|_| ControllerError::InvalidInput)?;
         let result = self.read_fixture_model_request(actor, project, &request.proposal)?;
+        let entries = match &request.proposal {
+            crate::tool_proposal::ToolProposal::ListFiles { .. } => result.lines().count() as u64,
+            _ => 1,
+        };
+        job.charge(Instant::now(), 0, result.len() as u64, entries)
+            .map_err(|_| ControllerError::InvalidInput)?;
+        job.may_publish(Instant::now()).map_err(|_| ControllerError::InvalidInput)?;
         self.repository_preflight(actor, project, &request.proposal)?;
         if self.clock.elapsed().as_secs() >= request.expires_at {
             return Err(ControllerError::InvalidInput);
