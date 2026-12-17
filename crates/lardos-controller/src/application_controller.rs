@@ -514,6 +514,9 @@ impl ApplicationController {
         let proposal = crate::tool_proposal::parse(raw)
             .map_err(|_| ControllerError::InvalidInput)?;
         self.repository_preflight(actor, project, &proposal)?;
+        if self.inventory_pending.is_some() || self.inventory_active.is_some() {
+            return Err(ControllerError::Busy);
+        }
         let now = self.clock.elapsed().as_secs();
         if self.repository_request.as_ref().is_some_and(|r| now < r.expires_at) {
             return Err(ControllerError::Busy);
@@ -627,6 +630,9 @@ impl ApplicationController {
         &mut self, actor: MockRole, project: i64, proposal: &crate::tool_proposal::ToolProposal,
     ) -> Result<(u64, u64)> {
         self.repository_preflight(actor, project, proposal)?;
+        if self.inventory_pending.is_some() || self.inventory_active.is_some() {
+            return Err(ControllerError::Busy);
+        }
         use crate::tool_proposal::ToolProposal;
         let (path, max_bytes, max_entries) = match proposal {
             ToolProposal::ReadFile { path } => (path, 64 * 1024, 1),
@@ -665,6 +671,10 @@ impl ApplicationController {
         if self.inventory_pending.is_some() || self.inventory_active.is_some() {
             return Err(ControllerError::InvalidInput);
         }
+        if self.repository_request.as_ref().is_some_and(|r| self.clock.elapsed().as_secs() < r.expires_at) {
+            return Err(ControllerError::Busy);
+        }
+        self.repository_request = None;
         let (_, lease, epoch) = self.fixture_repository_snapshot(MockRole::Lead, project)?;
         let expires = Instant::now().checked_add(std::time::Duration::from_secs(30))
             .ok_or(ControllerError::InvalidInput)?;
@@ -1204,7 +1214,12 @@ mod remediation_tests {
         std::fs::write(root.join("sample.txt"), "fixture").unwrap();
         controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
         assert!(controller.approve_fixture_inventory(MockRole::Lead, project).is_err());
+        let raw = r#"{"tool":"read_file","path":"sample.txt"}"#;
+        let ticket = controller.admit_fixture_repository_request(MockRole::Lead, project, raw).unwrap();
+        assert!(controller.approve_fixture_inventory(MockRole::Owner, project).is_err());
+        controller.execute_fixture_repository_request(MockRole::Lead, project, ticket).unwrap();
         let id = controller.approve_fixture_inventory(MockRole::Owner, project).unwrap();
+        assert!(controller.admit_fixture_repository_request(MockRole::Lead, project, raw).is_err());
         assert!(controller.approve_fixture_inventory(MockRole::Owner, project).is_err());
         assert!(controller.consume_fixture_inventory(MockRole::Worker, id).is_err());
         controller.consume_fixture_inventory(MockRole::Lead, id).unwrap();

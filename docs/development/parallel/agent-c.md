@@ -105,3 +105,6 @@ Proposed integration contract: controller privately owns a single-use publicatio
 
 ## Independent ticket sequence
 Separate monotonic read ticket identifiers from repository binding epoch. Ordinary ticket admission no longer revokes unchanged binding snapshots. Added regression assertion; unexecuted. No live dispatch.
+
+## Fixture admission exclusivity
+Ordinary ticket and model reservations reject pending/active inventory; owner inventory approval rejects an unexpired outstanding ticket and discards expired tickets. Added reciprocal admission regression. Owner must cancel or retire inventory before ordinary reads resume. This does not track already-dispatched unlocked supervised reads; combined controller must serialize those separately. No compilation/tests executed.
