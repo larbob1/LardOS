@@ -25,3 +25,17 @@ If dependencies or lockfiles are unavailable, report blocker rather than install
 
 ## Outstanding limitations
 No compilation or tests executed by Agent 2. Existing v6 databases are rejected rather than upgraded; fresh disposable v7 fixtures only. Real filesystem aliases, symlinks, repository identity and authenticated authorization remain unresolved. Cross-agent baseline agreement and pinned specification verification outstanding. Native desktop binding and actual acquisition are outside scope. No production database, live network execution, new dependencies, UI changes or unattended execution authorized.
+
+## Second-pass audit and peer reconciliation
+Source checkpoint: 473dfdcd6ce33a7e7088df86664512d8638ed97b. Subsequent hardening includes fail-closed unexpected registration errors, persisted timestamp/revision validation, exact-ID active lookup and isolation regression coverage. Tests remain unexecuted.
+
+Reviewed handoffs from Agents 1, 3, 4, 7 and 8; each names the same baseline as Agent 2. This confirms matching documented pins, not merge compatibility or formal agreement.
+
+- Agent 1/8: proposed projects/<numeric-id>/repository layout conflicts with allocation at registration. Recommend controller-owned durable ID reservation before acquisition, verified promotion, then atomic registration using that reserved ID. Reconcile abandoned reservations and uncertain effects; never reuse an ID with unresolved storage. Do not implement independently before shared contract approval.
+- Agent 3: pagination alone is not an ordered registry snapshot. Define controller-owned registry generation and consistent bounded snapshot semantics; distinguish unavailable from empty, reject stale refreshes.
+- Agent 4: exact-ID metadata is descriptive only. Resolve verified handle independently, bind active lease and revision, revoke on switch/Stop.
+- Agent 7: status enum is descriptive; no persistent synchronization mutation API yet. Agree on exact-revision compare-and-set and reconciliation before adding writes.
+- Agent 8: registration remains synthetic; real approval, verified portable root and repository identity are prerequisites. No live registration or filesystem authority from metadata.
+- Agent 9: integrate on authorized separate branch, reconcile overlapping controller edits and migration numbers, validate exact combined revision. No protected branch merges.
+
+These are proposals and blockers, not implemented capabilities. Preserve frozen UI and existing dependency policy.
