@@ -386,9 +386,15 @@ impl FixtureFetch {
         Ok(report)
     }
 
-    pub(crate) fn local(&self) -> Option<&FixtureRef> { self.local.as_ref() }
+    pub(crate) fn local(&self) -> Result<Option<&FixtureRef>, SyncError> {
+        if self.uncertain.is_some() { return Err(SyncError::ReconciliationRequired); }
+        Ok(self.local.as_ref())
+    }
 
-    pub(crate) fn fetched(&self) -> &[FixtureRef] { &self.fetched }
+    pub(crate) fn fetched(&self) -> Result<&[FixtureRef], SyncError> {
+        if !self.has_fetch || self.uncertain.is_some() { return Err(SyncError::ReconciliationRequired); }
+        Ok(&self.fetched)
+    }
 
     pub(crate) fn compare(&self, local: &[FixtureRef]) -> Result<Vec<BranchComparison>, SyncError> {
         if !self.has_fetch || self.uncertain.is_some() { return Err(SyncError::ReconciliationRequired); }
@@ -482,5 +488,68 @@ mod tests {
         let stale = Scope { lease_generation: 4, ..scope };
         assert_eq!(reject_live(&request, stale, 9).status, Status::Failed(SyncError::StaleScope));
         assert_eq!(reject_live(&request, scope, 9).effects, Effects::Absent);
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    fn setup() -> (FixtureFetch, Request, Request, FixtureRef, FixtureRef) {
+        let scope = Scope { project: 1, repository: 2, lease_generation: 3 };
+        let branch = Branch::parse("feature/example").unwrap();
+        let old = FixtureRef { branch: branch.clone(), revision: Revision::Sha1([1; 20]) };
+        let new = FixtureRef { branch: branch.clone(), revision: Revision::Sha1([2; 20]) };
+        let mut fixture = FixtureFetch::new(scope, 1, vec![new.clone()]).unwrap();
+        let fetch = Request { version: VERSION, id: 1, scope, expires_at: 100,
+            operation: Operation::Fetch { remote_id: 1 } };
+        let update = Request { id: 2, operation: Operation::UpdateLocal {
+            branch, expected: old.revision, target: new.revision }, ..fetch.clone() };
+        fixture.seed_local(old.clone(), false, Some((old.revision, new.revision))).unwrap();
+        (fixture, fetch, update, old, new)
+    }
+
+    #[test]
+    fn update_requires_exact_approval_and_invalidates_knowledge() {
+        let (mut f, fetch, update, old, new) = setup();
+        assert!(f.fetched().is_err());
+        assert_eq!(f.fetch(&fetch, 1).status, Status::Completed);
+        let state = f.knowledge_state();
+        assert_eq!(f.update(&update, 2).status, Status::Failed(SyncError::Unauthorized));
+        f.approve_update(&update, 2).unwrap();
+        let changed = Request { expires_at: 99, ..update.clone() };
+        assert_eq!(f.update(&changed, 2).status, Status::Failed(SyncError::Unauthorized));
+        assert_eq!(f.update(&update, 2).status, Status::Completed);
+        assert_eq!(f.local().unwrap(), Some(&new));
+        assert!(!f.knowledge_state().matches(state.scope, state.generation, old.revision));
+        assert_ne!(f.update(&update, 3).status, Status::Completed);
+    }
+
+    #[test]
+    fn interruption_blocks_reads_and_requires_fresh_fetch() {
+        let (mut f, fetch, update, old, new) = setup();
+        f.fetch(&fetch, 1);
+        f.approve_update(&update, 2).unwrap();
+        assert_eq!(f.interrupt_update(&update, 2).unwrap().effects, Effects::Uncertain);
+        assert!(f.local().is_err());
+        assert!(f.fetched().is_err());
+        assert!(!f.knowledge_state().usable);
+        assert!(f.reconcile(new.clone(), true).is_err());
+        assert!(f.seed_local(old.clone(), false, None).is_err());
+        assert_eq!(f.reconcile(old, false).unwrap().status, Status::Cancelled);
+        assert!(f.fetched().is_err());
+        assert_ne!(f.fetch(&fetch, 3).status, Status::Completed);
+        let fresh = Request { id: 3, ..fetch };
+        assert_eq!(f.fetch(&fresh, 3).status, Status::Completed);
+    }
+
+    #[test]
+    fn dirty_state_and_unknown_ancestry_are_denied() {
+        let (mut f, fetch, update, old, _) = setup();
+        f.fetch(&fetch, 1);
+        f.seed_local(old.clone(), true, None).unwrap();
+        assert_eq!(f.approve_update(&update, 2), Err(SyncError::DirtyWorktree));
+        f.seed_local(old, false, None).unwrap();
+        assert_eq!(f.approve_update(&update, 2), Err(SyncError::ReconciliationRequired));
     }
 }
