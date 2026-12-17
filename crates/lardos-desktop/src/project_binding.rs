@@ -485,3 +485,29 @@ mod projection_tests {
         assert!(registered_tile(42, "LardOS".into(), "unexpected").is_none());
     }
 }
+
+
+/// Project only a complete, controller-versioned registry response.
+/// Partial pages must never be presented as a complete registry.
+pub(crate) fn registered_snapshot(
+    revision: u64,
+    complete: bool,
+    records: Vec<(i64, String, String)>,
+) -> ProjectSnapshot {
+    let unavailable = || ProjectSnapshot { revision, projects: ProjectList::Unavailable };
+    if !complete || records.len() > 256 {
+        return unavailable();
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut tiles = Vec::with_capacity(records.len());
+    for (id, name, status) in records {
+        if !ids.insert(id) {
+            return unavailable();
+        }
+        let Some(tile) = registered_tile(id, name, &status) else {
+            return unavailable();
+        };
+        tiles.push(tile);
+    }
+    ProjectSnapshot { revision, projects: ProjectList::Ready(tiles) }
+}
