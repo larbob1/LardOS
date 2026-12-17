@@ -52,6 +52,7 @@ impl Revision {
                 let digit = |b| match b {
                     b'0'..=b'9' => Ok(b - b'0'),
                     b'a'..=b'f' => Ok(b - b'a' + 10),
+                    b'A'..=b'F' => Ok(b - b'A' + 10),
                     _ => Err(SyncError::InvalidRevision),
                 };
                 bytes[i] = digit(pair[0])? * 16 + digit(pair[1])?;
@@ -218,7 +219,8 @@ impl FixtureFetch {
     pub(crate) fn new(scope: Scope, remote_id: u64, remote: Vec<FixtureRef>)
         -> Result<Self, SyncError>
     {
-        if remote_id == 0 || scope.repository == 0 {
+        if remote_id == 0 || scope.repository == 0 || scope.lease_generation == 0
+            || scope.project_id().is_err() {
             return Err(SyncError::InvalidIdentity);
         }
         if remote.len() > MAX_FIXTURE_REFS {
@@ -246,7 +248,7 @@ impl FixtureFetch {
         KnowledgeState {
             scope: self.scope,
             generation: self.knowledge_generation,
-            local: self.local.clone(),
+            local: if self.uncertain.is_none() && !self.dirty { self.local.clone() } else { None },
             usable: self.local.is_some() && !self.dirty && self.uncertain.is_none(),
             remote_fetched: self.has_fetch && self.uncertain.is_none(),
         }
@@ -283,7 +285,8 @@ impl FixtureFetch {
     pub(crate) fn seed_local(&mut self, local: FixtureRef, dirty: bool,
         fast_forward: Option<(Revision, Revision)>) -> Result<(), SyncError> {
         if self.uncertain.is_some() { return Err(SyncError::ReconciliationRequired); }
-        if !valid_revision(&local.revision) {
+        if !valid_revision(&local.revision) || self.remote.first().is_some_and(|r|
+            std::mem::discriminant(&r.revision) != std::mem::discriminant(&local.revision)) {
             return Err(SyncError::InvalidRevision);
         }
         if let Some((from, to)) = fast_forward {
@@ -551,6 +554,7 @@ mod lifecycle_tests {
         assert!(f.local().is_err());
         assert!(f.fetched().is_err());
         assert!(!f.knowledge_state().usable);
+        assert!(f.knowledge_state().local.is_none());
         assert!(f.reconcile(new.clone(), true).is_err());
         assert!(f.seed_local(old.clone(), false, None).is_err());
         assert_eq!(f.reconcile(old, false).unwrap().status, Status::Cancelled);
@@ -588,6 +592,7 @@ mod adapter_tests {
             assert_eq!(Revision::parse(&input).unwrap().to_hex().unwrap(), input);
         }
         assert!(Revision::Sha1([0; 20]).to_hex().is_err());
+        assert_eq!(Revision::parse(&"AB".repeat(20)).unwrap().to_hex().unwrap(), "ab".repeat(20));
     }
     #[test]
     fn project_id_conversion_rejects_invalid_range() {
