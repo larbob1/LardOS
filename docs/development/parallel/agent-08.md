@@ -62,3 +62,6 @@ Static review confirmed MockRole::Worker, ProjectLease equality/copy, MockPolicy
 5. Require independent real identity, durable approval consumption, remote identity/transport, no-cost evidence, descendant cleanup and target host isolation before any live activation. Keep remote operations disabled, production database inactive, no host changes or merges to protected branches.
 ### Status
 All eight batches have candidate work or review artifacts; Batch 8 validation incomplete. This branch is NOT verified merge-ready. No full line-by-line audit or runtime acceptance claimed. Remaining limitations from previous batches are binding. No spending, dependency additions or UI changes.
+
+### Extended Batch 8 review
+Reviewed storage mount helper and inert remote intent source. Connected existing supervised job AtomicBool to cooperative repository read checkpoints, preserving pre/post controller authority checks. This closes a cancellation integration gap in the supervised fixture path only; synchronous ticketed API and blocked syscalls still lack independent interruption. No live inference enabled. Compilation and tests remain pending.
