@@ -1054,11 +1054,13 @@ impl App {
             details = details.push(muted("Choose a profile for local chat. Profiles reset when the app closes.", 13));
             let names: Vec<String> = self.personality_profiles.iter().map(|(name, _)| name.clone()).collect();
             details = details.push(row![
-                pick_list(names, Some(self.selected_personality.clone()), Message::SelectPersonality).width(170),
-                text_input("New profile name", &self.new_personality_name).on_input(Message::PersonalityName).width(190),
+                pick_list(names, Some(self.selected_personality.clone()), Message::SelectPersonality)
+                    .width(170).padding([10, 12]).text_size(14).style(personality_pick_style),
+                text_input("New profile name", &self.new_personality_name)
+                    .on_input(Message::PersonalityName).width(190).padding([10, 12]).size(14).style(personality_input_style),
                 button(center_label("Add", 14)).style(secondary_style).height(42).width(80)
                     .on_press_maybe((self.active.is_none() && !self.new_personality_name.trim().is_empty()).then_some(Message::AddPersonality))
-            ].spacing(10).padding([10, 0]));
+            ].spacing(10).align_y(iced::Alignment::Center).padding([10, 0]));
             let editor = text_editor(&self.personality_editor)
                 .placeholder("Describe the tone and style you want…")
                 .on_action(Message::EditPersonality).style(editor_style).padding(12).height(110);
@@ -1476,6 +1478,25 @@ fn model_style(
     style.text_color = color(150, 157, 165);
     style.placeholder_color = color(150, 157, 165);
     style.border = Border::default();
+    style
+}
+
+fn personality_input_style(theme: &Theme, status: iced::widget::text_input::Status) -> iced::widget::text_input::Style {
+    let mut style = iced::widget::text_input::default(theme, status);
+    style.background = Background::Color(color(23, 26, 29));
+    style.border = Border { color: color(53, 59, 64), width: 1.0, radius: 7.0.into() };
+    style.value = ink();
+    style.placeholder = color(150, 157, 165);
+    style
+}
+
+fn personality_pick_style(theme: &Theme, status: iced::widget::pick_list::Status) -> iced::widget::pick_list::Style {
+    let mut style = iced::widget::pick_list::default(theme, status);
+    style.background = Background::Color(color(23, 26, 29));
+    style.border = Border { color: color(53, 59, 64), width: 1.0, radius: 7.0.into() };
+    style.text_color = ink();
+    style.placeholder_color = color(150, 157, 165);
+    style.handle_color = color(150, 157, 165);
     style
 }
 
