@@ -35,6 +35,7 @@ pub mod supervised;
 #[cfg(target_os = "linux")]
 pub mod repository_reader;
 pub mod tool_proposal;
+pub mod repository_sync;
 
 #[cfg(target_os = "linux")]
 pub mod cgroup_probe;
