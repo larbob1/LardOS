@@ -29,6 +29,21 @@ impl<'a> SourceIndex<'a> {
             WHERE f.project=?1 AND f.repository=?2 AND f.revision=?3 AND f.path=?4 AND f.blob=?5 AND f.size=?6)",
             params![s.project(),s.repository(),s.revision().as_str(),source.path(),source.blob().as_str(),body.len() as i64], |r|r.get(0))?;
         if !exists { return Err(rusqlite::Error::InvalidQuery); }
+        // Fixture-wide ceilings include historical revisions and all projects.
+        // Exclude the replaced row so re-ingestion does not double count.
+        let (count, bytes):(i64,i64)=tx.query_row(
+            "SELECT count(*),coalesce(sum(length(CAST(body AS BLOB))),0)
+             FROM repo_source_fixture WHERE NOT (project=?1 AND repository=?2 AND revision=?3 AND path=?4)",
+            params![s.project(),s.repository(),s.revision().as_str(),source.path()],
+            |r|Ok((r.get(0)?,r.get(1)?)))?;
+        if count>=4096 || bytes.saturating_add(body.len() as i64)>64*1024*1024 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let symbols:i64=tx.query_row(
+            "SELECT count(*) FROM repo_symbol_fixture WHERE NOT (project=?1 AND repository=?2 AND revision=?3 AND path=?4)",
+            params![s.project(),s.repository(),s.revision().as_str(),source.path()], |r|r.get(0))?;
+        let incoming=if source.path().ends_with(".rs") { rust_candidates(body).count() as i64 } else { 0 };
+        if symbols.saturating_add(incoming)>100_000 { return Err(rusqlite::Error::InvalidQuery); }
         tx.execute("INSERT INTO repo_source_fixture VALUES (?1,?2,?3,?4,?5,?6)
             ON CONFLICT(project,repository,revision,path) DO UPDATE SET blob=excluded.blob,body=excluded.body",
             params![s.project(),s.repository(),s.revision().as_str(),source.path(),source.blob().as_str(),body])?;
