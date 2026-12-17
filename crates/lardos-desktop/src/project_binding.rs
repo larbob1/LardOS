@@ -510,6 +510,13 @@ pub(crate) fn registered_snapshot(
     if records.len() > 256 || revision > i64::MAX as u64 {
         return invalid();
     }
+    // Bound decoded metadata independently of transport framing.
+    let payload = records.iter().try_fold(0usize, |total, (_, name, status)| {
+        total.checked_add(8)?.checked_add(name.len())?.checked_add(status.len())
+    });
+    if payload.map_or(true, |bytes| bytes > 40 * 1024) {
+        return invalid();
+    }
     if !complete {
         return unavailable();
     }
@@ -634,5 +641,20 @@ mod selection_revision_tests {
         assert_eq!(ticket.controller_request(), Some((0,1,1,7)));
         assert!(state.refresh(registered_snapshot(2,true,vec![(7,"repo".into(),"Behind".into())])));
         assert_eq!(state.finish_selection(&ticket,OpenOutcome::Confirmed(id)),None);
+    }
+}
+
+#[cfg(test)]
+mod registry_transport_tests {
+    use super::*;
+    #[test]
+    fn incomplete_registry_never_exposes_partial_records() {
+        let snapshot = registered_snapshot(2,false,vec![(1,"repo".into(),"Registered".into())]);
+        assert_eq!(snapshot.projects, ProjectList::Unavailable);
+    }
+    #[test]
+    fn oversized_decoded_payload_is_invalid() {
+        let snapshot = registered_snapshot(2,true,vec![(1,"x".repeat(41*1024),"Registered".into())]);
+        assert_eq!(snapshot.projects, ProjectList::Invalid);
     }
 }
