@@ -200,6 +200,39 @@ impl KnowledgeState {
     }
 }
 
+/// Inert recovery payload for the shared application store. Never an approval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryRecord {
+    request: Request,
+}
+
+impl RecoveryRecord {
+    pub fn from_interrupted(request: &Request) -> Result<Self, SyncError> {
+        request.validate(request.scope, 0)?;
+        match &request.operation {
+            Operation::UpdateLocal { branch, expected, target }
+                if branch.as_str().starts_with("feature/") && expected != target =>
+                Ok(Self { request: request.clone() }),
+            _ => Err(SyncError::Unauthorized),
+        }
+    }
+
+    pub fn request(&self) -> &Request { &self.request }
+
+    /// Classifies synthetic evidence only. Does not clear a durable incident.
+    pub fn classify(&self, observed: &FixtureRef, dirty: bool) -> Result<Status, SyncError> {
+        if dirty { return Err(SyncError::DirtyWorktree); }
+        match &self.request.operation {
+            Operation::UpdateLocal { branch, expected, target } if branch == &observed.branch => {
+                if observed.revision == *expected { Ok(Status::Cancelled) }
+                else if observed.revision == *target { Ok(Status::Completed) }
+                else { Err(SyncError::ReconciliationRequired) }
+            }
+            _ => Err(SyncError::ReconciliationRequired),
+        }
+    }
+}
+
 pub(crate) struct FixtureFetch {
     scope: Scope,
     remote_id: u64,
@@ -378,6 +411,10 @@ impl FixtureFetch {
 
     pub(crate) fn needs_reconciliation(&self) -> bool { self.uncertain.is_some() }
 
+    pub(crate) fn recovery_record(&self) -> Result<Option<RecoveryRecord>, SyncError> {
+        self.uncertain.as_ref().map(RecoveryRecord::from_interrupted).transpose()
+    }
+
     /// Owner supplies a synthetic observation; only exact old/new clean states
     /// resolve the interruption. Never retries or writes a real repository.
     pub(crate) fn reconcile(&mut self, observed: FixtureRef, dirty: bool)
@@ -551,6 +588,10 @@ mod lifecycle_tests {
         f.fetch(&fetch, 1);
         f.approve_update(&update, 2).unwrap();
         assert_eq!(f.interrupt_update(&update, 2).unwrap().effects, Effects::Uncertain);
+        let record = f.recovery_record().unwrap().unwrap();
+        assert_eq!(record.classify(&old, false), Ok(Status::Cancelled));
+        assert_eq!(record.classify(&new, false), Ok(Status::Completed));
+        assert_eq!(record.classify(&new, true), Err(SyncError::DirtyWorktree));
         assert!(f.local().is_err());
         assert!(f.fetched().is_err());
         assert!(!f.knowledge_state().usable);
