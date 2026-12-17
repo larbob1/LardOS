@@ -1037,6 +1037,33 @@ mod remediation_tests {
     }
 
     #[test]
+    fn fixture_routes_share_activation_allowance() {
+        let (mut controller, project) = fixture();
+        let root = std::env::temp_dir().join(format!("lardos-shared-budget-{}-{:?}",
+            std::process::id(), std::thread::current().id()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("sample.txt"), "fixture").unwrap();
+        let raw = r#"{"tool":"read_file","path":"sample.txt"}"#;
+        let typed = crate::tool_proposal::ToolProposal::ReadFile { path: "sample.txt".into() };
+        controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
+        controller.repository_admissions_remaining = 3;
+        let ticket = controller.admit_fixture_repository_request(MockRole::Lead, project, raw).unwrap();
+        assert_eq!(controller.execute_fixture_repository_request(MockRole::Lead, project, ticket).unwrap(), "fixture");
+        assert_eq!(controller.read_fixture_repository(MockRole::Lead, project, raw).unwrap(), "fixture");
+        assert!(controller.reserve_fixture_model_read(MockRole::Lead, project, &typed).is_ok());
+        assert_eq!(controller.repository_admissions_remaining, 0);
+        controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
+        assert!(controller.admit_fixture_repository_request(MockRole::Lead, project, raw).is_err());
+        assert!(controller.read_fixture_repository(MockRole::Lead, project, raw).is_err());
+        assert!(controller.read_fixture_model_request(MockRole::Lead, project, &typed).is_err());
+        assert!(controller.reserve_fixture_model_read(MockRole::Lead, project, &typed).is_err());
+        controller.select_project(MockRole::Owner, project).unwrap();
+        controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
+        assert_eq!(controller.read_fixture_repository(MockRole::Lead, project, raw).unwrap(), "fixture");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn ticket_admission_budget_survives_rebind() {
         let (mut controller, project) = fixture();
         let root = std::env::temp_dir().join(format!("lardos-budget-test-{}-{:?}",

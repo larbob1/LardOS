@@ -28,3 +28,6 @@ Supervised read captures handle, lease and epoch under the same controller lock 
 
 ## Legacy accounting candidate
 Raw legacy reads delegate to ticket admission/execution; typed legacy reads reserve bounded allowance before I/O. Both APIs now require mutable controller access; downstream callers must be checked during compilation. Typed legacy path remains synchronous and uses conservative non-refundable reservations. No tests executed.
+
+## Cross-route regression
+Authored fixture_routes_share_activation_allowance: three attempts consumed through ticket, raw legacy and supervised reservation; all routes denied after exhaustion and rebind; owner activation renews. Tests not executed. Directory scan accounting and downstream compile compatibility remain pending.
