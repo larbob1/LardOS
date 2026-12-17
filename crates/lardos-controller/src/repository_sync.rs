@@ -173,6 +173,8 @@ pub(crate) struct FixtureFetch {
     dirty: bool,
     fast_forward: Option<(Revision, Revision)>,
     approval: Option<Request>,
+    uncertain: Option<Request>,
+    has_fetch: bool,
 }
 
 impl FixtureFetch {
@@ -194,13 +196,14 @@ impl FixtureFetch {
                 return Err(SyncError::InvalidRevision);
             }
         }
-        Ok(Self { scope, remote_id, remote, fetched: Vec::new(), last_id: 0, local: None, dirty: true, fast_forward: None, approval: None })
+        Ok(Self { scope, remote_id, remote, fetched: Vec::new(), last_id: 0, local: None, dirty: true, fast_forward: None, approval: None, uncertain: None, has_fetch: false })
     }
 
     pub(crate) fn scope(&self) -> Scope { self.scope }
 
     pub(crate) fn fetch(&mut self, request: &Request, now: u64) -> Report {
         let result = request.validate(self.scope, now).and_then(|()| {
+            if self.uncertain.is_some() { return Err(SyncError::ReconciliationRequired); }
             if request.id <= self.last_id {
                 return Err(SyncError::InvalidIdentity);
             }
@@ -214,6 +217,7 @@ impl FixtureFetch {
                 self.last_id = request.id;
                 self.approval = None;
                 self.fetched = self.remote.clone();
+                self.has_fetch = true;
                 (Status::Completed, Effects::Known)
             }
             Err(error) => (Status::Failed(error), Effects::Absent),
@@ -225,6 +229,7 @@ impl FixtureFetch {
     /// Synthetic owner evidence only; never accepted as real Git ancestry.
     pub(crate) fn seed_local(&mut self, local: FixtureRef, dirty: bool,
         fast_forward: Option<(Revision, Revision)>) -> Result<(), SyncError> {
+        if self.uncertain.is_some() { return Err(SyncError::ReconciliationRequired); }
         if !valid_revision(&local.revision) {
             return Err(SyncError::InvalidRevision);
         }
@@ -244,7 +249,8 @@ impl FixtureFetch {
 
     fn check_update(&self, request: &Request, now: u64) -> Result<(), SyncError> {
         request.validate(self.scope, now)?;
-        if request.id <= self.last_id || self.last_id == 0 {
+        if self.uncertain.is_some() { return Err(SyncError::ReconciliationRequired); }
+        if request.id <= self.last_id || !self.has_fetch {
             return Err(SyncError::InvalidIdentity);
         }
         let Operation::UpdateLocal { branch, expected, target } = &request.operation else {
@@ -294,12 +300,58 @@ impl FixtureFetch {
         Report { request_id: request.id, scope: request.scope, status, effects }
     }
 
+
+    /// Simulate interruption after admission but before a known outcome.
+    pub(crate) fn interrupt_update(&mut self, request: &Request, now: u64)
+        -> Result<Report, SyncError>
+    {
+        self.check_update(request, now)?;
+        if self.approval.as_ref() != Some(request) {
+            return Err(SyncError::Unauthorized);
+        }
+        self.last_id = request.id;
+        self.approval = None;
+        self.fast_forward = None;
+        self.uncertain = Some(request.clone());
+        Ok(Report { request_id: request.id, scope: request.scope,
+            status: Status::NeedsReconciliation, effects: Effects::Uncertain })
+    }
+
+    pub(crate) fn needs_reconciliation(&self) -> bool { self.uncertain.is_some() }
+
+    /// Owner supplies a synthetic observation; only exact old/new clean states
+    /// resolve the interruption. Never retries or writes a real repository.
+    pub(crate) fn reconcile(&mut self, observed: FixtureRef, dirty: bool)
+        -> Result<Report, SyncError>
+    {
+        let request = self.uncertain.as_ref().ok_or(SyncError::Unauthorized)?;
+        let Operation::UpdateLocal { branch, expected, target } = &request.operation else {
+            return Err(SyncError::ReconciliationRequired);
+        };
+        if dirty { return Err(SyncError::DirtyWorktree); }
+        if &observed.branch != branch || (observed.revision != *expected && observed.revision != *target) {
+            return Err(SyncError::ReconciliationRequired);
+        }
+        let completed = observed.revision == *target;
+        let report = Report { request_id: request.id, scope: request.scope,
+            status: if completed { Status::Completed } else { Status::Cancelled },
+            effects: if completed { Effects::Known } else { Effects::Absent } };
+        self.local = Some(observed);
+        self.dirty = false;
+        self.uncertain = None;
+        self.fetched.clear();
+        self.fast_forward = None;
+        // A new successful fetch is required; preserve replay watermark.
+        self.has_fetch = false;
+        Ok(report)
+    }
+
     pub(crate) fn local(&self) -> Option<&FixtureRef> { self.local.as_ref() }
 
     pub(crate) fn fetched(&self) -> &[FixtureRef] { &self.fetched }
 
     pub(crate) fn compare(&self, local: &[FixtureRef]) -> Result<Vec<BranchComparison>, SyncError> {
-        if self.last_id == 0 { return Err(SyncError::ReconciliationRequired); }
+        if !self.has_fetch || self.uncertain.is_some() { return Err(SyncError::ReconciliationRequired); }
         compare_fixture_refs(local, &self.fetched)
     }
 }
