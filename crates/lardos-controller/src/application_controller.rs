@@ -542,7 +542,8 @@ impl ApplicationController {
         let (_, root) = self.repository.as_ref()
             .filter(|(selected, _)| *selected == project)
             .ok_or(ControllerError::WrongProject)?;
-        let result = crate::repository_reader::read_structured_checked(root, &request.proposal, &|| {
+        let result = crate::repository_reader::read_structured_limited(root, &request.proposal,
+            self.repository_bytes_remaining, self.repository_entries_remaining, &|| {
             job.check(Instant::now()).map_err(|_| std::io::Error::other("repository job expired or cancelled"))
         }).map_err(StoreError::from)?;
         let entries = match &request.proposal {

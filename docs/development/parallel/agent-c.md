@@ -16,3 +16,6 @@ Provisional eight admitted tickets per owner-selected fixture activation, no ref
 
 ## Cumulative ticket payload accounting
 Provisional activation limits: 128 KiB combined path and returned payload, 512 returned entries. Charge input before read and output before publication; output exhaustion disables further admissions. Rebind does not replenish. This is publication accounting, not pre-read filesystem byte enforcement; legacy and supervised routes remain outside it. No compilation or tests executed.
+
+## Dynamic reader ceilings
+Ticketed reader now receives remaining payload and returned-entry limits, capped by existing hard ceilings. File metadata and bounded read reject oversized files (one-byte overflow probe); listing checks output size and returned entries before accumulation. Fixed scan ceiling remains separate. Four regression assertions authored, not executed. Legacy/supervised paths still use fixed ceilings; no production activation.

@@ -38,10 +38,11 @@ fn denied() -> io::Error {
 /// The caller must separately authorize the project and control the lifetime
 /// of the root handle. The path is data and does not grant authority.
 pub fn read_file(root: &File, path: &str) -> io::Result<String> {
-    read_file_checked(root, path, &|| Ok(()))
+    read_file_checked(root, path, MAX_FILE_BYTES, &|| Ok(()))
 }
 
-fn read_file_checked(root: &File, path: &str, check: &impl Fn() -> io::Result<()>) -> io::Result<String> {
+fn read_file_checked(root: &File, path: &str, max_bytes: u64, check: &impl Fn() -> io::Result<()>) -> io::Result<String> {
+    let max_bytes = max_bytes.min(MAX_FILE_BYTES);
     check()?;
     if path.is_empty() || path.len() > MAX_PATH_BYTES || path.split('/').any(|part| {
         part.is_empty() || part.starts_with('.') || protected_name(part) || !part.bytes()
@@ -68,7 +69,7 @@ fn read_file_checked(root: &File, path: &str, check: &impl Fn() -> io::Result<()
             || metadata.dev() != root_info.dev()
             || !same_mount(root, &child)?
             || if is_dir { !metadata.is_dir() } else {
-                !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > MAX_FILE_BYTES
+                !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > max_bytes
             }
         {
             return Err(denied());
@@ -78,7 +79,7 @@ fn read_file_checked(root: &File, path: &str, check: &impl Fn() -> io::Result<()
     let before = current.metadata()?;
     if before.nlink() != 1 || !same_mount(root, &current)? { return Err(denied()); }
     let mut data = Vec::new();
-    let mut reader = (&current).take(MAX_FILE_BYTES + 1);
+    let mut reader = (&current).take(max_bytes + 1);
     let mut buffer = [0u8; 4096];
     loop {
         check()?;
@@ -92,7 +93,7 @@ fn read_file_checked(root: &File, path: &str, check: &impl Fn() -> io::Result<()
         || before.mtime() != after.mtime() || before.mtime_nsec() != after.mtime_nsec()
         || before.ctime() != after.ctime() || before.ctime_nsec() != after.ctime_nsec()
         || !same_mount(root, &current)? { return Err(denied()); }
-    if data.len() as u64 > MAX_FILE_BYTES {
+    if data.len() as u64 > max_bytes {
         return Err(denied());
     }
     String::from_utf8(data).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Repository file is not UTF-8"))
@@ -100,10 +101,10 @@ fn read_file_checked(root: &File, path: &str, check: &impl Fn() -> io::Result<()
 
 /// List one directory below the controller-selected handle without following links.
 pub fn list_files(root: &File, path: &str) -> io::Result<String> {
-    list_files_checked(root, path, &|| Ok(()))
+    list_files_checked(root, path, 16 * 1024, 256, &|| Ok(()))
 }
 
-fn list_files_checked(root: &File, path: &str, check: &impl Fn() -> io::Result<()>) -> io::Result<String> {
+fn list_files_checked(root: &File, path: &str, max_bytes: usize, max_entries: usize, check: &impl Fn() -> io::Result<()>) -> io::Result<String> {
     check()?;
     let root_info = root.metadata()?;
     if !root_info.is_dir() || root_info.uid() != geteuid().as_raw() {
@@ -163,18 +164,18 @@ fn list_files_checked(root: &File, path: &str, check: &impl Fn() -> io::Result<(
         let kind = info.file_type();
         if kind.is_file() && info.nlink() != 1 { continue; }
         if kind.is_file() || kind.is_dir() {
-            if entries.len() >= 256 {
+            if entries.len() >= max_entries.min(256) {
                 return Err(denied());
             }
             let size = name.len() + usize::from(kind.is_dir()) + usize::from(!entries.is_empty());
             output_bytes = output_bytes.checked_add(size).ok_or_else(denied)?;
-            if output_bytes > 16 * 1024 { return Err(denied()); }
+            if output_bytes > max_bytes.min(16 * 1024) { return Err(denied()); }
             entries.push(if kind.is_dir() { format!("{name}/") } else { name });
         }
     }
     entries.sort();
     let result = entries.join("\n");
-    if result.len() > 16 * 1024 {
+    if result.len() > max_bytes.min(16 * 1024) {
         return Err(denied());
     }
     check()?;
@@ -203,10 +204,17 @@ pub fn read_structured(root: &File, proposal: &crate::tool_proposal::ToolProposa
 pub(crate) fn read_structured_checked(
     root: &File, proposal: &ToolProposal, check: &impl Fn() -> io::Result<()>,
 ) -> io::Result<String> {
+    read_structured_limited(root, proposal, MAX_FILE_BYTES, 256, check)
+}
+
+pub(crate) fn read_structured_limited(
+    root: &File, proposal: &ToolProposal, bytes: u64, entries: u64,
+    check: &impl Fn() -> io::Result<()>,
+) -> io::Result<String> {
     check()?;
     match proposal {
-        ToolProposal::ReadFile { path } => read_file_checked(root, path, check),
-        ToolProposal::ListFiles { path } => list_files_checked(root, path, check),
+        ToolProposal::ReadFile { path } if entries > 0 => read_file_checked(root, path, bytes, check),
+        ToolProposal::ListFiles { path } => list_files_checked(root, path, bytes.min(16384) as usize, entries.min(256) as usize, check),
         _ => Err(denied()),
     }
 }
@@ -262,6 +270,12 @@ mod tests {
         for path in ["../etc/passwd", ".git/config", "link", "outside/passwd", "large", "binary"] {
             assert!(read_file(&root, path).is_err(), "{path}");
         }
+        let limited = ToolProposal::ReadFile { path: "src/main.rs".into() };
+        assert!(read_structured_limited(&root, &limited, 3, 1, &|| Ok(())).is_err());
+        assert!(read_structured_limited(&root, &limited, 64, 0, &|| Ok(())).is_err());
+        let listing = ToolProposal::ListFiles { path: "src".into() };
+        assert!(read_structured_limited(&root, &listing, 3, 1, &|| Ok(())).is_err());
+        assert!(read_structured_limited(&root, &listing, 64, 0, &|| Ok(())).is_err());
         // Reject a result if cancellation arrives during bounded reading.
         let checks = std::cell::Cell::new(0);
         let proposal = ToolProposal::ReadFile { path: "src/main.rs".into() };
