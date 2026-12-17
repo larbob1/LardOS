@@ -428,7 +428,15 @@ impl Engine {
     fn read_model_request(
         &self, job: &Job, request: &crate::tool_proposal::ToolProposal,
     ) -> std::io::Result<String> {
-        self.read_model_request_with(job, |root| crate::repository_reader::read_structured(root, request))
+        self.read_model_request_with(job, |root| {
+            crate::repository_reader::read_structured_checked(root, request, &|| {
+                if job.cancel.load(Ordering::Acquire) {
+                    Err(std::io::Error::other(STALE))
+                } else {
+                    Ok(())
+                }
+            })
+        })
     }
 
     fn finish(&self, job: &Job, result: Result<Outcome, &'static str>) -> Result<(), &'static str> {
