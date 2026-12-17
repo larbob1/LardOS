@@ -89,6 +89,35 @@ impl Staging<'_> {
     }
 }
 
+
+/// Stage a complete controller-verified inventory. The callback must validate
+/// the active lease and immutable revision; this adapter grants no authority.
+#[allow(dead_code)]
+pub(crate) fn publish_scoped(
+    db: &mut Connection,
+    issued: &Snapshot,
+    active: &Snapshot,
+    files: &[(SourceRef, i64, FileKind)],
+    lease_current: impl Fn() -> bool,
+) -> Result<()> {
+    if issued != active || !lease_current() || files.len() > 4096 {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let mut inventory = Inventory::fixture(db)?;
+    let mut stage = inventory.stage(active)?;
+    for chunk in files.chunks(100) {
+        if !lease_current() {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        stage.append(chunk)?;
+    }
+    if !lease_current() {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    // Caller must serialize publication against lease retirement.
+    stage.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
