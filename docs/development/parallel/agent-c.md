@@ -25,3 +25,6 @@ Reserve worst-case bounded bytes and entries plus one attempt under controller l
 
 ## Atomic reservation snapshot
 Supervised read captures handle, lease and epoch under the same controller lock as reservation, passes captured snapshot to unlocked read helper, and retains post-read identity validation. Revocation after unlock can still allow in-flight local I/O before cooperative cancellation; publication remains gated. No compilation/tests executed. Legacy routes pending.
+
+## Legacy accounting candidate
+Raw legacy reads delegate to ticket admission/execution; typed legacy reads reserve bounded allowance before I/O. Both APIs now require mutable controller access; downstream callers must be checked during compilation. Typed legacy path remains synchronous and uses conservative non-refundable reservations. No tests executed.

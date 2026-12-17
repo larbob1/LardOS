@@ -575,18 +575,10 @@ impl ApplicationController {
     /// Dispatch structured file-read and directory-listing proposals within the selected fixture.
     /// Stop, project switches and controller failure revoke the directory handle.
     pub fn read_fixture_repository(
-        &self, actor: MockRole, project: i64, proposal: &str,
+        &mut self, actor: MockRole, project: i64, proposal: &str,
     ) -> Result<String> {
-        Self::lead(actor)?;
-        self.read_scope(actor, project)?;
-        let (_, root) = self.repository.as_ref()
-            .filter(|(selected, _)| *selected == project)
-            .ok_or(ControllerError::WrongProject)?;
-        let parsed = crate::tool_proposal::parse(proposal).map_err(|_| ControllerError::InvalidInput)?;
-        self.repository_preflight(actor, project, &parsed)?;
-        crate::repository_reader::read_structured(root, &parsed)
-            .map_err(StoreError::from)
-            .map_err(ControllerError::from)
+        let ticket = self.admit_fixture_repository_request(actor, project, proposal)?;
+        self.execute_fixture_repository_request(actor, project, ticket)
     }
 
     /// Duplicate the active fixture's directory handle after authorization.
@@ -634,15 +626,11 @@ impl ApplicationController {
 
     /// Dispatch an already parsed model request using the same fixture authority.
     pub fn read_fixture_model_request(
-        &self, actor: MockRole, project: i64, proposal: &crate::repository_reader::ToolProposal,
+        &mut self, actor: MockRole, project: i64, proposal: &crate::repository_reader::ToolProposal,
     ) -> Result<String> {
-        Self::lead(actor)?;
-        self.read_scope(actor, project)?;
-        let (_, root) = self.repository.as_ref()
-            .filter(|(selected, _)| *selected == project)
-            .ok_or(ControllerError::WrongProject)?;
-        self.repository_preflight(actor, project, proposal)?;
-        crate::repository_reader::read_structured(root, proposal)
+        let (bytes, entries) = self.reserve_fixture_model_read(actor, project, proposal)?;
+        let root = self.fixture_repository_handle(actor, project)?;
+        crate::repository_reader::read_structured_limited(&root, proposal, bytes, entries, &|| Ok(()))
             .map_err(StoreError::from)
             .map_err(ControllerError::from)
     }
