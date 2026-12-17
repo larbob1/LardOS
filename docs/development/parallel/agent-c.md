@@ -72,3 +72,6 @@ Added synchronous controller listing method: exact active approval ID, lead and 
 
 ## Inventory remaining ceilings and retirement
 Reader now receives remaining cumulative output and entry ceilings capped per call, denies zero before filesystem traversal. Added exact-ID lead completion with binding and deadline checks and retirement. Completion does not certify full inventory or publish an index; B must verify completeness and revision separately. Synchronous fixture only; no tests executed.
+
+## Inventory lifecycle regression
+Authored controller regression exercising owner-only issuance, exclusivity, worker denial, replay, real fixture listing, traversal rejection, completion, rebind and Stop. Not executed. Agent B interface: approve owner, consume lead, list exact ID/path, finish exact ID; all crate-private synchronous fixture methods. No index completeness claim or live dispatch.

@@ -1183,6 +1183,38 @@ mod remediation_tests {
     }
 
     #[test]
+    fn fixture_inventory_lifecycle_rejects_replay_and_revocation() {
+        let (mut controller, project) = fixture();
+        let root = std::env::temp_dir().join(format!("lardos-inventory-lifecycle-{}-{:?}",
+            std::process::id(), std::thread::current().id()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("sample.txt"), "fixture").unwrap();
+        controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
+        assert!(controller.approve_fixture_inventory(MockRole::Lead, project).is_err());
+        let id = controller.approve_fixture_inventory(MockRole::Owner, project).unwrap();
+        assert!(controller.approve_fixture_inventory(MockRole::Owner, project).is_err());
+        assert!(controller.consume_fixture_inventory(MockRole::Worker, id).is_err());
+        controller.consume_fixture_inventory(MockRole::Lead, id).unwrap();
+        assert!(controller.consume_fixture_inventory(MockRole::Lead, id).is_err());
+        assert!(controller.approve_fixture_inventory(MockRole::Owner, project).is_err());
+        assert!(controller.list_fixture_inventory_directory(MockRole::Worker, id, ".").is_err());
+        assert_eq!(controller.list_fixture_inventory_directory(MockRole::Lead, id, ".").unwrap(), "sample.txt");
+        assert!(controller.list_fixture_inventory_directory(MockRole::Lead, id, "..").is_err());
+        controller.finish_fixture_inventory(MockRole::Lead, id).unwrap();
+        assert!(controller.list_fixture_inventory_directory(MockRole::Lead, id, ".").is_err());
+        let next = controller.approve_fixture_inventory(MockRole::Owner, project).unwrap();
+        assert_ne!(id, next);
+        controller.consume_fixture_inventory(MockRole::Lead, next).unwrap();
+        controller.authorize_fixture_repository(MockRole::Owner, project, File::open(&root).unwrap()).unwrap();
+        assert!(controller.list_fixture_inventory_directory(MockRole::Lead, next, ".").is_err());
+        let last = controller.approve_fixture_inventory(MockRole::Owner, project).unwrap();
+        controller.consume_fixture_inventory(MockRole::Lead, last).unwrap();
+        controller.stop(MockRole::Owner, false).unwrap();
+        assert!(controller.list_fixture_inventory_directory(MockRole::Lead, last, ".").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn inventory_binding_revoked_by_rebind_and_stop() {
         let (mut controller, project) = fixture();
         let root = std::env::temp_dir().join(format!("lardos-inventory-binding-{}-{:?}",
