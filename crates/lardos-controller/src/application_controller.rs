@@ -651,9 +651,21 @@ impl ApplicationController {
         let fixture = self.sync_fixture.as_mut()
             .filter(|f| f.scope() == scope && f.needs_reconciliation())
             .ok_or(ControllerError::WrongProject)?;
-        let report = fixture.reconcile(observed, dirty)
+        let record = fixture.recovery_record()
+            .map_err(|_| ControllerError::InvalidInput)?
+            .ok_or(ControllerError::InvalidInput)?;
+        record.classify(&observed, dirty).map_err(|_| ControllerError::InvalidInput)?;
+        let (remote, persisted) = self.store.load_sync_recovery()?
+            .ok_or(ControllerError::InvalidInput)?;
+        if persisted != record {
+            return Err(ControllerError::InvalidInput);
+        }
+        let report = fixture.reconcile(observed.clone(), dirty)
             .map_err(|_| ControllerError::InvalidInput)?;
         self.sync_fixture = None;
+        if let Err(error) = self.store.resolve_sync_recovery(&remote, &record, &observed, dirty) {
+            return Err(self.fail_closed(error.into()));
+        }
         Ok(report)
     }
 
