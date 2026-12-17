@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod marks;
+mod project_binding;
 mod supervision;
 use lardos_controller::supervised::Supervisor;
 use supervision::{Action, Session};
