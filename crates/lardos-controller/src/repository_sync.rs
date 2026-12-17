@@ -153,6 +153,72 @@ pub fn reject_live(request: &Request, active: Scope, now: u64) -> Report {
     }
 }
 
+
+/// Bounded synthetic remote snapshot. No Git subprocess or network access.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixtureRef {
+    pub branch: Branch,
+    pub revision: Revision,
+}
+
+pub const MAX_FIXTURE_REFS: usize = 128;
+
+pub(crate) struct FixtureFetch {
+    scope: Scope,
+    remote_id: u64,
+    remote: Vec<FixtureRef>,
+    fetched: Vec<FixtureRef>,
+    last_id: u64,
+}
+
+impl FixtureFetch {
+    pub(crate) fn new(scope: Scope, remote_id: u64, remote: Vec<FixtureRef>)
+        -> Result<Self, SyncError>
+    {
+        if remote_id == 0 || scope.repository == 0 {
+            return Err(SyncError::InvalidIdentity);
+        }
+        if remote.len() > MAX_FIXTURE_REFS {
+            return Err(SyncError::ResourceLimit);
+        }
+        for (i, entry) in remote.iter().enumerate() {
+            if !valid_revision(&entry.revision)
+                || remote[..i].iter().any(|other| other.branch == entry.branch)
+                || remote.first().is_some_and(|first|
+                    std::mem::discriminant(&first.revision) != std::mem::discriminant(&entry.revision))
+            {
+                return Err(SyncError::InvalidRevision);
+            }
+        }
+        Ok(Self { scope, remote_id, remote, fetched: Vec::new(), last_id: 0 })
+    }
+
+    pub(crate) fn scope(&self) -> Scope { self.scope }
+
+    pub(crate) fn fetch(&mut self, request: &Request, now: u64) -> Report {
+        let result = request.validate(self.scope, now).and_then(|()| {
+            if request.id <= self.last_id {
+                return Err(SyncError::InvalidIdentity);
+            }
+            match &request.operation {
+                Operation::Fetch { remote_id } if *remote_id == self.remote_id => Ok(()),
+                _ => Err(SyncError::Unauthorized),
+            }
+        });
+        let (status, effects) = match result {
+            Ok(()) => {
+                self.last_id = request.id;
+                self.fetched = self.remote.clone();
+                (Status::Completed, Effects::Known)
+            }
+            Err(error) => (Status::Failed(error), Effects::Absent),
+        };
+        Report { request_id: request.id, scope: request.scope, status, effects }
+    }
+
+    pub(crate) fn fetched(&self) -> &[FixtureRef] { &self.fetched }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
