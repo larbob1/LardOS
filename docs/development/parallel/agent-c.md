@@ -46,3 +46,6 @@ Added separate InventoryBudget with 256 directory admissions, depth 16, 4096 ret
 
 ## Inventory binding validation candidate
 Added controller-side validation of existing project lease and binding epoch using fixture snapshot authority. Regression covers worker denial, rebind and Stop revocation. This is a validation helper only, not independent job approval or executable inventory dispatch. No compilation/tests executed.
+
+## Fixture inventory approval candidate
+Added owner-only approval bound to project, lease, epoch and 30-second expiry; consuming non-cloneable approval transfers ownership and constructs inventory budget after lead binding validation. No dispatch, persistent replay ledger, or production identity. Multiple owner approvals remain possible; controller job exclusivity pending. No compilation/tests executed.

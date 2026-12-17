@@ -121,6 +121,14 @@ struct FixtureRepositoryRequest {
     proposal: crate::tool_proposal::ToolProposal,
 }
 
+/// Non-cloneable fixture approval; not a persistent replay ledger.
+pub(crate) struct FixtureInventoryApproval {
+    project: i64,
+    lease: ProjectLease,
+    epoch: u64,
+    expires: Instant,
+}
+
 impl ApplicationController {
     pub fn new_fixture() -> Result<Self> {
         let store = ApplicationStore::new_fixture()?;
@@ -625,6 +633,29 @@ impl ApplicationController {
         self.repository_bytes_remaining = available - bytes;
         self.repository_entries_remaining -= entries;
         Ok((bytes, entries))
+    }
+
+    /// Fixture-only owner approval, consumed by ownership transfer.
+    /// No production identity or executable dispatch is established here.
+    pub(crate) fn approve_fixture_inventory(
+        &mut self, actor: MockRole, project: i64,
+    ) -> Result<FixtureInventoryApproval> {
+        Self::owner(actor)?;
+        let (_, lease, epoch) = self.fixture_repository_snapshot(MockRole::Lead, project)?;
+        let expires = Instant::now().checked_add(std::time::Duration::from_secs(30))
+            .ok_or(ControllerError::InvalidInput)?;
+        Ok(FixtureInventoryApproval { project, lease, epoch, expires })
+    }
+
+    pub(crate) fn consume_fixture_inventory(
+        &self, actor: MockRole, approval: FixtureInventoryApproval,
+    ) -> Result<lardos_core::repository_budget::InventoryBudget> {
+        if Instant::now() >= approval.expires {
+            return Err(ControllerError::InvalidInput);
+        }
+        self.validate_inventory_binding(actor, approval.project, &approval.lease, approval.epoch)?;
+        lardos_core::repository_budget::InventoryBudget::new(Instant::now())
+            .map_err(|_| ControllerError::InvalidInput)
     }
 
     /// Validate an existing inventory binding. This does not admit a job,
