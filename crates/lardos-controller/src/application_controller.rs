@@ -8,7 +8,7 @@ use crate::application_store::{
 use lardos_core::{
     authorization::{MockOperation, MockRequest, MockRole, ProjectLease},
     lifecycle::Mode,
-    project_context::ProjectContext,
+    project_context::{ProjectContext, RepositoryTool},
     mock_controller::{GateError, MockController},
     platform::{Evidence, Filesystem, MockBudget, PlatformFixture, STORAGE_RESERVE_BYTES},
     stop_gate::{RestartChecks, StopRecord},
@@ -476,6 +476,36 @@ impl ApplicationController {
         Ok((context, prompt))
     }
 
+    /// Candidate scoped dispatch. The issued context is retained by trusted
+    /// caller code, never reconstructed from model output.
+    pub fn read_fixture_context_request(
+        &self, actor: MockRole, issued: &ProjectContext, proposal: &str,
+    ) -> Result<String> {
+        let project = i64::try_from(issued.project_id())
+            .map_err(|_| ControllerError::InvalidInput)?;
+        let current = self.fixture_project_context(actor, project)?;
+        let parsed = crate::tool_proposal::parse(proposal)
+            .map_err(|_| ControllerError::InvalidInput)?;
+        let tool = match &parsed {
+            crate::tool_proposal::ToolProposal::ReadFile { .. } => RepositoryTool::ReadFile,
+            crate::tool_proposal::ToolProposal::ListFiles { .. } => RepositoryTool::ListDirectory,
+            _ => return Err(ControllerError::InvalidInput),
+        };
+        current.check_request(issued, tool)
+            .map_err(|_| ControllerError::WrongProject)?;
+        let (_, root) = self.repository.as_ref()
+            .filter(|(selected, _)| *selected == project)
+            .ok_or(ControllerError::WrongProject)?;
+        let result = crate::repository_reader::read_structured(root, &parsed)
+            .map_err(StoreError::from)?;
+        // Synchronous borrow prevents controller mutation during this read.
+        // Future unlocked dispatch must repeat validation after reacquiring it.
+        self.fixture_project_context(actor, project)?
+            .check_request(issued, tool)
+            .map_err(|_| ControllerError::WrongProject)?;
+        Ok(result)
+    }
+
     /// Dispatch structured file-read and directory-listing proposals within the selected fixture.
     /// Stop, project switches and controller failure revoke the directory handle.
     pub fn read_fixture_repository(
@@ -486,6 +516,9 @@ impl ApplicationController {
         let (_, root) = self.repository.as_ref()
             .filter(|(selected, _)| *selected == project)
             .ok_or(ControllerError::WrongProject)?;
+        if self.repository_context.is_some() {
+            return Err(ControllerError::InvalidInput);
+        }
         crate::repository_reader::read_proposal(root, proposal)
             .map_err(StoreError::from)
             .map_err(ControllerError::from)
@@ -499,6 +532,9 @@ impl ApplicationController {
         let (_, root) = self.repository.as_ref()
             .filter(|(selected, _)| *selected == project)
             .ok_or(ControllerError::WrongProject)?;
+        if self.repository_context.is_some() {
+            return Err(ControllerError::InvalidInput);
+        }
         root.try_clone().map_err(StoreError::from).map_err(ControllerError::from)
     }
 
@@ -511,6 +547,9 @@ impl ApplicationController {
         let (_, root) = self.repository.as_ref()
             .filter(|(selected, _)| *selected == project)
             .ok_or(ControllerError::WrongProject)?;
+        if self.repository_context.is_some() {
+            return Err(ControllerError::InvalidInput);
+        }
         crate::repository_reader::read_structured(root, proposal)
             .map_err(StoreError::from)
             .map_err(ControllerError::from)
@@ -975,6 +1014,14 @@ mod remediation_tests {
         assert!(controller.fixture_project_context(MockRole::Lead, project).is_err());
         let second = bind(&mut controller, MockRole::Owner, project).unwrap();
         assert_ne!(first, second);
+        std::fs::write(dir.join("README.md"), "scoped").unwrap();
+        let request = r#"{"tool":"read_file","path":"README.md"}"#;
+        assert!(controller.read_fixture_context_request(MockRole::Lead, &first, request).is_err());
+        assert_eq!(controller.read_fixture_context_request(MockRole::Lead, &second, request).unwrap(), "scoped");
+        assert!(controller.read_fixture_context_request(MockRole::Owner, &second, request).is_err());
+        assert!(controller.read_fixture_repository(MockRole::Lead, project, request).is_err());
+        assert!(controller.read_fixture_context_request(MockRole::Lead, &second,
+            r#"{"tool":"run_checks","suite":"tests"}"#).is_err());
         controller.stop(MockRole::Owner, false).unwrap();
         assert!(controller.fixture_project_context(MockRole::Lead, project).is_err());
         std::fs::remove_dir_all(dir).unwrap();
