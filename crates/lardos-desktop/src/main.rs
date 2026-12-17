@@ -72,6 +72,7 @@ enum Page {
 #[derive(Debug, Clone)]
 enum Message {
     Navigate(Page),
+    RegistrySnapshot { epoch: u64, revision: u64, complete: bool, records: Vec<(i64, String, String)> },
     Job(Action),
     Proposal(text_editor::Action),
     ModelsLoaded(Result<Vec<Choice>, String>),
@@ -188,6 +189,12 @@ impl App {
                     if self.session.buffer().text().len() > MAX_PROMPT {
                         *self.session.buffer_mut() = text_editor::Content::with_text(&previous);
                     }
+                }
+            }
+            Message::RegistrySnapshot { epoch, revision, complete, records } => {
+                if !self.session.stopped() {
+                    let snapshot = project_binding::registered_snapshot(revision, complete, records);
+                    self.registered_projects.refresh_for_connection(epoch, snapshot);
                 }
             }
             Message::Navigate(page) => {
