@@ -475,6 +475,57 @@ impl ApplicationController {
         fixture.compare(local).map_err(|_| ControllerError::InvalidInput)
     }
 
+
+    /// Configure synthetic local state and ancestry evidence as the fixture owner.
+    pub fn seed_fixture_local_revision(
+        &mut self, actor: MockRole, scope: crate::repository_sync::Scope,
+        local: crate::repository_sync::FixtureRef, dirty: bool,
+        fast_forward: Option<(crate::repository_sync::Revision, crate::repository_sync::Revision)>,
+    ) -> Result<()> {
+        Self::owner(actor)?;
+        self.require_ready()?;
+        let fixture = self.sync_fixture.as_mut().filter(|f| f.scope() == scope)
+            .ok_or(ControllerError::WrongProject)?;
+        fixture.seed_local(local, dirty, fast_forward).map_err(|_| ControllerError::InvalidInput)
+    }
+
+    pub fn approve_fixture_revision_update(
+        &mut self, actor: MockRole, request: &crate::repository_sync::Request,
+    ) -> Result<()> {
+        Self::owner(actor)?;
+        self.require_ready()?;
+        let now = self.clock.elapsed().as_secs();
+        let fixture = self.sync_fixture.as_mut().filter(|f| f.scope() == request.scope)
+            .ok_or(ControllerError::WrongProject)?;
+        fixture.approve_update(request, now).map_err(|_| ControllerError::InvalidInput)
+    }
+
+    /// Changes synthetic metadata only; no checkout or filesystem write.
+    pub fn update_fixture_revision(
+        &mut self, actor: MockRole, request: &crate::repository_sync::Request,
+    ) -> Result<crate::repository_sync::Report> {
+        Self::lead(actor)?;
+        self.require_ready()?;
+        let project = i64::try_from(request.scope.project).map_err(|_| ControllerError::InvalidInput)?;
+        self.read_scope(actor, project)?;
+        let now = self.clock.elapsed().as_secs();
+        let fixture = self.sync_fixture.as_mut().filter(|f| f.scope() == request.scope)
+            .ok_or(ControllerError::WrongProject)?;
+        Ok(fixture.update(request, now))
+    }
+
+    pub fn fixture_local_revision(
+        &self, actor: MockRole, scope: crate::repository_sync::Scope,
+    ) -> Result<Option<crate::repository_sync::FixtureRef>> {
+        Self::lead(actor)?;
+        self.require_ready()?;
+        let project = i64::try_from(scope.project).map_err(|_| ControllerError::InvalidInput)?;
+        self.read_scope(actor, project)?;
+        let fixture = self.sync_fixture.as_ref().filter(|f| f.scope() == scope)
+            .ok_or(ControllerError::WrongProject)?;
+        Ok(fixture.local().cloned())
+    }
+
     /// Bind a controller-supplied directory handle to the active synthetic project.
     /// Fixture roles are not authenticated production authority.
     pub fn authorize_fixture_repository(
