@@ -370,6 +370,18 @@ impl FixtureFetch {
         Ok(())
     }
 
+    /// Validate an exact approval without consuming it or changing fixture state.
+    /// The controller can persist intent before invoking the synthetic update.
+    pub(crate) fn prepare_recovery(&self, request: &Request, now: u64)
+        -> Result<RecoveryRecord, SyncError>
+    {
+        self.check_update(request, now)?;
+        if self.approval.as_ref() != Some(request) {
+            return Err(SyncError::Unauthorized);
+        }
+        RecoveryRecord::from_interrupted(request)
+    }
+
     pub(crate) fn update(&mut self, request: &Request, now: u64) -> Report {
         let result = self.check_update(request, now).and_then(|()| {
             if self.approval.as_ref() != Some(request) { return Err(SyncError::Unauthorized); }
@@ -575,6 +587,8 @@ mod lifecycle_tests {
         assert_eq!(f.update(&update, 2).status, Status::Failed(SyncError::Unauthorized));
         f.approve_update(&update, 2).unwrap();
         let changed = Request { expires_at: 99, ..update.clone() };
+        assert!(f.prepare_recovery(&changed, 2).is_err());
+        assert_eq!(f.prepare_recovery(&update, 2).unwrap().request(), &update);
         assert_eq!(f.update(&changed, 2).status, Status::Failed(SyncError::Unauthorized));
         assert_eq!(f.update(&update, 2).status, Status::Completed);
         assert_eq!(f.local().unwrap(), Some(&new));
