@@ -83,3 +83,15 @@ Reviewed state transition guards: Incident cannot select, reset, start or accept
 
 ### Final compatibility correction
 Distinguished normal launcher mutex contention from actual failed cleanup using a process-local atomic failure latch and mutex poison detection. Launch serialization and retained Child remain unchanged; no reset of the failure latch is provided. This avoids unrelated fixture completion/reset being classified as an incident merely because another launcher is running. Actual cleanup failure still conservatively affects all fixture engines. Compilation and runtime tests pending.
+
+## Consolidated integration acceptance checklist
+- [ ] Confirm common baseline 5a5c7ae094d54b8b94d9296aa7f11787adbe3788 with agents 1–7 and 9; review conflicting edits before integration.
+- [ ] Agent 1/7: reconcile typed remote intents, candidate branch namespace and exact approvals; keep all live adapters disabled.
+- [ ] Agent 2/3/4: reconcile registered project IDs, verified portable roots and lease/binding epoch; UI metadata grants no authority.
+- [ ] Agent 5/6: reconcile typed read/search/index requests, bounded retrieval and protected names; no raw database or unrestricted filesystem access.
+- [ ] Agent 9: verify actual source call sites and signatures, including supervised snapshot return types, reader filters, O_PATH support, ticket tests and cleanup latch.
+- [ ] On an authorized integration checkout run cargo fmt --all -- --check, cargo check --workspace --locked and cargo test --workspace --locked using the approved toolchain. Record exact revision, environment and results; fix failures before acceptance.
+- [ ] Verify stale tickets, same-root rebind, project reselection, stop/reopen, malformed targets, budget exhaustion, hardlinks, symlinks, mount boundaries, late results and incident recovery.
+- [ ] Confirm no UI/dependency changes, no live adapters, no production DB activation, and no merge to protected branches without owner approval.
+- [ ] Independently validate real authorization, durable approval consumption, host isolation and descendant cleanup before any future live activation.
+Status: candidate code and handoff present; compilation, execution and cross-agent compatibility not verified. Do not treat this checklist as evidence of passing tests.
