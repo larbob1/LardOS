@@ -169,6 +169,10 @@ pub(crate) struct FixtureFetch {
     remote: Vec<FixtureRef>,
     fetched: Vec<FixtureRef>,
     last_id: u64,
+    local: Option<FixtureRef>,
+    dirty: bool,
+    fast_forward: Option<(Revision, Revision)>,
+    approval: Option<Request>,
 }
 
 impl FixtureFetch {
@@ -190,7 +194,7 @@ impl FixtureFetch {
                 return Err(SyncError::InvalidRevision);
             }
         }
-        Ok(Self { scope, remote_id, remote, fetched: Vec::new(), last_id: 0 })
+        Ok(Self { scope, remote_id, remote, fetched: Vec::new(), last_id: 0, local: None, dirty: true, fast_forward: None, approval: None })
     }
 
     pub(crate) fn scope(&self) -> Scope { self.scope }
@@ -208,6 +212,7 @@ impl FixtureFetch {
         let (status, effects) = match result {
             Ok(()) => {
                 self.last_id = request.id;
+                self.approval = None;
                 self.fetched = self.remote.clone();
                 (Status::Completed, Effects::Known)
             }
@@ -215,6 +220,81 @@ impl FixtureFetch {
         };
         Report { request_id: request.id, scope: request.scope, status, effects }
     }
+
+
+    /// Synthetic owner evidence only; never accepted as real Git ancestry.
+    pub(crate) fn seed_local(&mut self, local: FixtureRef, dirty: bool,
+        fast_forward: Option<(Revision, Revision)>) -> Result<(), SyncError> {
+        if !valid_revision(&local.revision) {
+            return Err(SyncError::InvalidRevision);
+        }
+        if let Some((from, to)) = fast_forward {
+            if from != local.revision || !valid_revision(&to)
+                || std::mem::discriminant(&from) != std::mem::discriminant(&to)
+                || from == to {
+                return Err(SyncError::InvalidRevision);
+            }
+        }
+        self.local = Some(local);
+        self.dirty = dirty;
+        self.fast_forward = fast_forward;
+        self.approval = None;
+        Ok(())
+    }
+
+    fn check_update(&self, request: &Request, now: u64) -> Result<(), SyncError> {
+        request.validate(self.scope, now)?;
+        if request.id <= self.last_id || self.last_id == 0 {
+            return Err(SyncError::InvalidIdentity);
+        }
+        let Operation::UpdateLocal { branch, expected, target } = &request.operation else {
+            return Err(SyncError::Unauthorized);
+        };
+        // Explicit synthetic allowlist; actual protected refs need controller policy.
+        if !branch.as_str().starts_with("feature/") {
+            return Err(SyncError::Unauthorized);
+        }
+        if self.dirty { return Err(SyncError::DirtyWorktree); }
+        let local = self.local.as_ref().ok_or(SyncError::ReconciliationRequired)?;
+        if &local.branch != branch || local.revision != *expected {
+            return Err(SyncError::ReconciliationRequired);
+        }
+        if !self.fetched.iter().any(|r| &r.branch == branch && r.revision == *target) {
+            return Err(SyncError::ReconciliationRequired);
+        }
+        if self.fast_forward != Some((*expected, *target)) {
+            return Err(SyncError::ReconciliationRequired);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn approve_update(&mut self, request: &Request, now: u64) -> Result<(), SyncError> {
+        self.check_update(request, now)?;
+        self.approval = Some(request.clone());
+        Ok(())
+    }
+
+    pub(crate) fn update(&mut self, request: &Request, now: u64) -> Report {
+        let result = self.check_update(request, now).and_then(|()| {
+            if self.approval.as_ref() != Some(request) { return Err(SyncError::Unauthorized); }
+            let Operation::UpdateLocal { target, .. } = &request.operation else {
+                return Err(SyncError::Unauthorized);
+            };
+            let local = self.local.as_mut().ok_or(SyncError::ReconciliationRequired)?;
+            local.revision = *target;
+            self.last_id = request.id;
+            self.approval = None;
+            self.fast_forward = None;
+            Ok(())
+        });
+        let (status, effects) = match result {
+            Ok(()) => (Status::Completed, Effects::Known),
+            Err(error) => (Status::Failed(error), Effects::Absent),
+        };
+        Report { request_id: request.id, scope: request.scope, status, effects }
+    }
+
+    pub(crate) fn local(&self) -> Option<&FixtureRef> { self.local.as_ref() }
 
     pub(crate) fn fetched(&self) -> &[FixtureRef] { &self.fetched }
 
