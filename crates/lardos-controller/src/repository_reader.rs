@@ -135,6 +135,62 @@ pub fn read_structured(root: &File, proposal: &crate::tool_proposal::ToolProposa
     }
 }
 
+
+/// Candidate traversal over an independently authorized listing callback.
+/// No filesystem handle, model-selected root or new authorization is accepted here.
+/// An incomplete traversal returns an error, never a complete inventory.
+#[allow(dead_code)]
+pub(crate) fn bounded_inventory(
+    cancel: &std::sync::atomic::AtomicBool,
+    mut list: impl FnMut(&str) -> io::Result<String>,
+) -> io::Result<Vec<String>> {
+    use std::sync::atomic::Ordering;
+    let mut pending = vec![(".".to_owned(), 0usize)];
+    let mut files = Vec::new();
+    let mut directories = 0usize;
+    let mut bytes = 0usize;
+    while let Some((directory, depth)) = pending.pop() {
+        if cancel.load(Ordering::Acquire) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "Inventory stopped"));
+        }
+        directories += 1;
+        if directories > 256 || depth > 16 {
+            return Err(denied());
+        }
+        let listing = list(&directory)?;
+        if listing.len() > 16 * 1024 || cancel.load(Ordering::Acquire) {
+            return Err(denied());
+        }
+        let mut names = std::collections::HashSet::new();
+        for entry in listing.lines() {
+            let is_dir = entry.ends_with('/');
+            let name = entry.strip_suffix('/').unwrap_or(entry);
+            if name.is_empty() || name.starts_with('.') || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+                || !names.insert(name) || names.len() > 256 {
+                return Err(denied());
+            }
+            let path = if directory == "." { name.to_owned() } else { format!("{directory}/{name}") };
+            if path.len() > MAX_PATH_BYTES {
+                return Err(denied());
+            }
+            bytes += path.len();
+            if bytes > 1024 * 1024 || files.len() + pending.len() >= 4096 {
+                return Err(denied());
+            }
+            if is_dir {
+                pending.push((path, depth + 1));
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "Inventory stopped"));
+    }
+    files.sort();
+    Ok(files)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
