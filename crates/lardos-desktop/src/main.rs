@@ -73,7 +73,6 @@ enum Page {
 enum Message {
     Navigate(Page),
     RegistrySnapshot { epoch: u64, revision: u64, complete: bool, records: Vec<(i64, String, String)> },
-    RegistryAssemblyStart { epoch: u64, revision: u64 },
     RegistryChunk { epoch: u64, request: u64, revision: u64, offset: usize, records: Vec<(i64, String, String)>, last: bool },
     Job(Action),
     Proposal(text_editor::Action),
@@ -165,6 +164,13 @@ impl App {
         (app, task)
     }
 
+    /// Local initiation only. The transport caller must retain the returned correlation.
+    #[allow(dead_code)]
+    fn begin_registry_request(&mut self, revision: u64) -> Option<(u64, u64)> {
+        if self.session.stopped() { return None; }
+        self.registered_projects.begin_registry_assembly(revision)
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Job(action) => {
@@ -191,12 +197,6 @@ impl App {
                     if self.session.buffer().text().len() > MAX_PROMPT {
                         *self.session.buffer_mut() = text_editor::Content::with_text(&previous);
                     }
-                }
-            }
-            Message::RegistryAssemblyStart { epoch, revision } => {
-                if !self.session.stopped() && self.registered_projects.connection_epoch() == Some(epoch) {
-                    // Candidate only: the future transport must correlate the returned request ID.
-                    let _ = self.registered_projects.begin_registry_assembly(revision);
                 }
             }
             Message::RegistryChunk { epoch, request, revision, offset, records, last } => {
