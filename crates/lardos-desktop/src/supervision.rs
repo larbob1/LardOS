@@ -283,6 +283,61 @@ impl Session {
         Ok(())
     }
 
+    /// Explicit project tile action. The desktop supplies only the stored
+    /// positive ID; the controller re-resolves location and authorization.
+    pub(super) fn open_registered(&mut self, project: i64) -> Result<(), String> {
+        if project <= 0 || self.pending.is_some() {
+            return Err("Invalid project or busy controller".into());
+        }
+        let controller = self.controller.as_ref()
+            .ok_or("Controller unavailable")?.clone();
+        if self.repository_chat.is_some() && self.stage() == Stage::Approved {
+            controller.stop()?;
+            let stopped = controller.snapshot();
+            if stopped.stage != Stage::Stopped { return Err("Project switch not stopped".into()); }
+            controller.reset(stopped.id)?;
+            self.repository_chat = None;
+            self.snapshot = Some(controller.snapshot());
+        }
+        if !matches!(self.stage(), Stage::Idle | Stage::Accepted | Stage::Rejected | Stage::Blocked) {
+            return Err("Finish or stop the current job before switching projects".into());
+        }
+        controller.select()?;
+        let selected = controller.snapshot();
+        if selected.stage != Stage::Selected {
+            self.refresh(Err("Controller refused project selection".into()));
+            return Err("Controller refused project selection".into());
+        }
+        if let Err(error) = controller.activate_registered(selected.id, project) {
+            let _ = controller.stop();
+            self.refresh(Err(error.clone()));
+            return Err(error);
+        }
+        let approved = controller.snapshot();
+        if approved.stage != Stage::Approved || approved.id != selected.id {
+            let _ = controller.stop();
+            self.refresh(Err("Project activation confirmation missing".into()));
+            return Err("Project activation confirmation missing".into());
+        }
+        self.snapshot = Some(approved);
+        self.repository_chat = Some(selected.id);
+        self.shown = false;
+        self.error = None;
+        Ok(())
+    }
+
+    /// Register a directory already present under portable repositories/.
+    /// No path is read from model responses and registration does not activate.
+    pub(super) fn register_portable(
+        &mut self, metadata: &lardos_controller::local_projects::RepositoryMetadata,
+    ) -> Result<i64, String> {
+        if self.pending.is_some() || matches!(self.stage(), Stage::Stopped | Stage::Incident | Stage::Running | Stage::Verifying) {
+            return Err("Controller is stopped or busy".into());
+        }
+        self.controller.as_ref().ok_or("Controller unavailable")?
+            .register_portable_repository(metadata)
+    }
+
     pub(super) fn repository_chat(&self) -> Option<(Supervisor, u64)> {
         let id = self.repository_chat?;
         if self.stage() != Stage::Approved || self.snapshot.as_ref()?.id != id {
