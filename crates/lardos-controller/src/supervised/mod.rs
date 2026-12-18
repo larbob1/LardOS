@@ -534,6 +534,12 @@ impl Engine {
             return Err("Only single-file Rust candidates up to 4096 bytes are supported".into());
         }
         let original = Self::candidate_base(&mut c, project, &path)?;
+        let record = Self::registered_row(&c, project)?;
+        let timestamp = i64::try_from(now()?).map_err(|_| LOCKED.to_owned())?;
+        c.app.save_supervised_fixture_draft(
+            MockRole::Owner, project, &path, &record.repository.revision,
+            &original, &patch, timestamp,
+        ).map_err(|_| "A saved draft exists or private storage is unavailable. Recover or discard the previous draft.".to_owned())?;
         c.candidate = Some(Candidate {
             job, project, path: path.clone(), original, source: patch.clone(),
             approved: false, result: None,
@@ -541,6 +547,39 @@ impl Engine {
         Ok(format!(
             "Candidate staged for review: {path} ({} UTF-8 bytes).\nOriginal repository unchanged.\n\nPROPOSED FILE:\n{patch}\n\nTo allow an isolated Rust test, enter /approve and then /build. To discard, use /discard.",
             patch.len()
+        ))
+    }
+
+    /// Reopen only inert review text for the currently selected project.
+    /// No old authorization, passing result, model session or process can be
+    /// recovered automatically. The owner must approve a new isolated build.
+    pub fn recover_candidate(&self, job: u64) -> Result<String, String> {
+        let mut c = self.controller();
+        c.check_approval(job, Stage::Approved, state::APPROVAL_SECONDS)?;
+        if c.active.is_some() || c.candidate.is_some() {
+            return Err("Finish or discard the current candidate".into());
+        }
+        let (id, project, _) = c.admission.ok_or(LOCKED)?;
+        if id != job { return Err(STALE.into()); }
+        let (path, revision, original, source) =
+            c.app.supervised_fixture_draft(MockRole::Owner, project)
+                .map_err(|_| "Cannot read saved draft".to_owned())?
+                .ok_or("No saved draft for this project")?;
+        if revision != Self::registered_row(&c, project)?.repository.revision {
+            return Err("Saved draft revision no longer matches the registered project. Discard it before editing.".into());
+        }
+        if original != Self::candidate_base(&mut c, project, &path)? {
+            return Err("Saved draft base file changed. Original code untouched; discard the obsolete draft.".into());
+        }
+        if source.is_empty() || source.len() > 4096 || !path.ends_with(".rs") {
+            return Err("Saved draft was invalid; recovery denied".into());
+        }
+        c.candidate = Some(Candidate {
+            job, project, path: path.clone(), original,
+            source: source.clone(), approved: false, result: None,
+        });
+        Ok(format!(
+            "Saved draft restored for review: {path}. Fresh owner approval is required; prior checks and approvals have expired.\n\nPROPOSED FILE:\n{source}\n\nUse /approve, /build, /result and /export, or /discard.",
         ))
     }
 
@@ -558,8 +597,15 @@ impl Engine {
         let mut c = self.controller();
         c.check_approval(job, Stage::Approved, state::APPROVAL_SECONDS)?;
         if c.active.is_some() { return Err("Stop the build before discarding".into()); }
-        c.candidate.take().ok_or("No candidate pending")?;
-        Ok("Candidate discarded; no project files were changed".into())
+        let (id, project, _) = c.admission.ok_or(LOCKED)?;
+        if id != job { return Err(STALE.into()); }
+        // A stored draft can be discarded without reloading it into memory.
+        if !c.app.discard_supervised_fixture_draft(MockRole::Owner, project)
+            .map_err(|_| "Cannot persist draft discard".to_owned())? {
+            return Err("No saved draft to discard".into());
+        }
+        c.candidate = None;
+        Ok("Saved candidate discarded. Original repository files remain unchanged".into())
     }
 
     pub fn begin_candidate_build(&self, job: u64) -> Result<(Arc<AtomicBool>, String), String> {
