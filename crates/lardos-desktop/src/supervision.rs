@@ -667,6 +667,9 @@ impl App {
             return muted("Waiting for the job to finish.", 13).into();
         }
         if !state.shown {
+            if state.repository_chat().is_some() {
+                return muted("Registered repository active. Use the existing chat to explore or propose changes.", 13).into();
+            }
             return action("Open fixture", Action::Open).into();
         }
         let id = s.id;
