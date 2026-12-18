@@ -351,6 +351,29 @@ impl App {
                     }));
                     return iced::widget::operation::snap_to_end("chat-history");
                 }
+                // Foreground review actions never originate in model output.
+                // They operate only on the currently approved repository.
+                if matches!(self.input.trim(), "/approve" | "/build" | "/result" | "/discard") {
+                    let command = self.input.trim().to_owned();
+                    let response = match self.session.repository_chat() {
+                        Some((controller, id)) => match command.as_str() {
+                            "/approve" => controller.approve_candidate(id),
+                            "/build" => controller.begin_candidate_build(id),
+                            "/result" => controller.candidate_report(id),
+                            "/discard" => controller.discard_candidate(id),
+                            _ => unreachable!(),
+                        },
+                        None => Err("Select and activate a registered repository first".into()),
+                    };
+                    self.messages.push(("You".into(), command));
+                    self.messages.push(("LardOS".into(), match response {
+                        Ok(message) => message,
+                        Err(error) => error,
+                    }));
+                    self.input.clear();
+                    self.editor = text_editor::Content::new();
+                    return iced::widget::operation::snap_to_end("chat-history");
+                }
                 if !self.session.confirm_chat() {
                     return Task::none();
                 }
@@ -369,7 +392,16 @@ impl App {
                 return Task::batch([
                     Task::perform(
                         async move {
-                            if let Some((controller, id)) = repository {
+                            if let Some(instructions) = prompt.strip_prefix("/edit ") {
+                                let (controller, id) = repository
+                                    .ok_or("Activate a registered repository before proposing edits")?;
+                                supervision::scoped_repository_edit(
+                                    &controller, id, instructions, &cancel, |context| {
+                                        local_model::generate_cancellable(&model.0, context, &cancel)
+                                            .map_err(|error| error.to_string())
+                                    },
+                                )
+                            } else if let Some((controller, id)) = repository {
                                 supervision::scoped_repository_chat(&controller, id, &prompt, &cancel, |context| {
                                     local_model::generate_cancellable(&model.0, context, &cancel)
                                         .map_err(|error| error.to_string())
