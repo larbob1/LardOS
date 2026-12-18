@@ -318,7 +318,7 @@ impl App {
                 self.page = Page::Workspace;
                 self.focus = false;
                 self.messages.push(("LardOS".into(),
-                    "To register an existing repository under LardOS's portable repositories/ folder, enter: /register NAME https://github.com/OWNER/REPO repositories/NAME COMMIT_SHA [BRANCH]. Registration never downloads or runs code.".into()));
+                    "To register an existing Git checkout under the portable repositories/ folder, enter: /register NAME https://github.com/OWNER/REPO repositories/NAME. LardOS reads the current branch and commit locally. It does not download or run the repository.".into()));
                 return iced::widget::operation::snap_to_end("chat-history");
             }
             Message::Send => {
@@ -329,7 +329,11 @@ impl App {
                 // It is never routed from local-model output to controller tools.
                 if let Some(spec) = self.input.trim().strip_prefix("/register ") {
                     let words: Vec<&str> = spec.split_whitespace().collect();
-                    let result = if (4..=5).contains(&words.len()) {
+                    let result = if words.len() == 3 {
+                        self.session.register_discovered(
+                            words[0], words[1], words[2],
+                        ).map(|id| format!("Repository registered as project {id}. Open it from Local Projects."))
+                    } else if (4..=5).contains(&words.len()) {
                         let metadata = lardos_controller::local_projects::RepositoryMetadata {
                             name: words[0].into(),
                             remote_url: words[1].into(),
@@ -340,7 +344,7 @@ impl App {
                         self.session.register_portable(&metadata)
                             .map(|id| format!("Repository registered as project {id}. Open it from Local Projects."))
                     } else {
-                        Err("Usage: /register NAME https://github.com/OWNER/REPO repositories/NAME COMMIT_SHA [BRANCH]".into())
+                        Err("Usage: /register NAME https://github.com/OWNER/REPO repositories/NAME [COMMIT_SHA [BRANCH]]. The checked-out commit is detected when omitted.".into())
                     };
                     self.input.clear();
                     self.editor = text_editor::Content::new();
