@@ -414,15 +414,10 @@ impl Engine {
             c.incident();
             return Err("Registered project activation rejected".into());
         }
-        let task = match c.app.peek_ready_task(MockRole::Lead) {
-            Ok(Some(task)) => task,
-            Ok(None) => c.app.create_task(
-                MockRole::Owner, project,
-                "Repository foreground session", "Bounded read-only local AI exploration", 1,
-            ).map_err(|_| LOCKED.to_owned())?,
-            Err(_) => { c.incident(); return Err(LOCKED.into()); },
-        };
-        c.admission = Some((id, project, task));
+        // A foreground read-only activation is not a runnable scheduler task.
+        // A zero task marker ensures the fixture execution path cannot mistake
+        // this authorization for an approved build job.
+        c.admission = Some((id, project, 0));
         c.foreground_context = None;
         Ok(())
     }
