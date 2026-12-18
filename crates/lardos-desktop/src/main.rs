@@ -203,6 +203,10 @@ impl App {
                 let reset = matches!(action, Action::Reset(_) | Action::Recover(_));
                 if reset {
                     self.registered_projects.disconnect();
+                    self.active_project_name = None;
+                    self.messages.clear();
+                    self.input.clear();
+                    self.editor = text_editor::Content::new();
                 }
                 if let Some(dispatch) = self.job_action(action) {
                     return Task::perform(async move { dispatch.run() }, |message| message);
