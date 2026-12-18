@@ -19,6 +19,7 @@ pub(super) enum Action {
     Inspect(u64, String),
     Decide(u64, String, bool),
     Reset(u64),
+    Recover(u64),
 }
 
 /// Foreground read-only chat. The callback is the existing local-model client.
@@ -640,6 +641,9 @@ impl App {
             Action::Reset(id) if snapshot.stage == Stage::Stopped && snapshot.id == id => {
                 controller.reset(id)
             }
+            Action::Recover(id) if snapshot.stage == Stage::Incident && snapshot.id == id => {
+                controller.recover(id)
+            }
             _ => return None,
         };
         state.refresh(result);
@@ -730,6 +734,7 @@ impl App {
                 action("New task", Action::New(id)).into()
             }
             Stage::Stopped => action("Acknowledge stop", Action::Reset(id)).into(),
+            Stage::Incident => action("Acknowledge stop", Action::Recover(id)).into(),
             _ => muted(state.summary(), 13).into(),
         }
     }
