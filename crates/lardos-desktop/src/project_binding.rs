@@ -197,7 +197,7 @@ impl RegisteredProjects {
                 if tiles.len() > 256 || tiles.iter().any(|tile| {
                     !ids.insert(&tile.id)
                         || tile.id.0.is_empty() || tile.id.0.len() > 256
-                        || (tile.id.0.starts_with("registered:") && tile.id.registered_id().is_none())
+                        || tile.id.registered_id().is_none()
                         || tile.name.is_empty() || tile.name.len() > 256
                         || tile.scope.len() > 256 || tile.status.len() > 256
                         || tile.progress_percent.is_some_and(|p| p > 100)
@@ -440,7 +440,7 @@ mod identity_contract_tests {
 
     #[test]
     fn invalid_registered_id_blocks_snapshot_and_selection() {
-        for bad in ["registered:0", "registered:-1", "registered:01", "registered:+1"] {
+        for bad in ["registered:0", "registered:-1", "registered:01", "registered:+1", "fixture:lardos", "other"] {
             let mut state = RegisteredProjects::default();
             let snapshot = ProjectSnapshot {
                 revision: 1,
