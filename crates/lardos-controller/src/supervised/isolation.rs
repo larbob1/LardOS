@@ -537,11 +537,12 @@ pub(super) fn check_candidate_rust(source: &str, cancel: &AtomicBool) -> Check<S
     }
     let output = Stage::Test.run(&binary, cancel, end)?;
     let report = std::str::from_utf8(&output).map_err(|_| IO_ERROR)?;
-    let summary = report.lines().find(|line|
-        line.starts_with("test result: ok.")
-            && line.contains(" 0 failed;")
-            && !line.contains("0 passed;")
-    ).ok_or("Candidate must pass at least one isolated Rust unit test")?;
+    let summary = report.lines().find(|line| {
+        let Some(rest) = line.strip_prefix("test result: ok. ") else { return false; };
+        let Some((passed, trailing)) = rest.split_once(" passed;") else { return false; };
+        passed.parse::<u32>().is_ok_and(|number| number > 0)
+            && trailing.starts_with(" 0 failed;")
+    }).ok_or("Candidate must pass at least one isolated Rust unit test")?;
     active(cancel, end)?;
     Ok(format!("Isolated single-file Rust checks passed: {summary}"))
 }
