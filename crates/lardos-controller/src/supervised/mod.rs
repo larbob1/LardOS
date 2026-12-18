@@ -411,6 +411,17 @@ impl Engine {
                 return Err("Registered repository directory is not private and owned".into());
             }
         }
+        // Only real local Git clones qualify as registered repositories.
+        // Worktrees and bare repositories need a separately reviewed policy.
+        let git = std::fs::File::from(openat(
+            &current, ".git",
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            FileMode::empty(),
+        ).map_err(|_| "Registered location is not a standalone Git clone".to_owned())?);
+        let metadata = git.metadata().map_err(|_| LOCKED.to_owned())?;
+        if !metadata.is_dir() || metadata.uid() != nix::unistd::geteuid().as_raw() {
+            return Err("Git metadata directory ownership invalid".into());
+        }
         Ok(current)
     }
 
@@ -454,6 +465,12 @@ impl Engine {
             return Err("Controller must be idle to register a project".into());
         }
         metadata.validate_syntax().map_err(|_| "Invalid repository metadata".to_owned())?;
+        if metadata.revision.bytes().all(|value| value == b'0')
+            || metadata.branch.as_ref().is_some_and(|branch|
+                branch.len() > 255 || branch.chars().any(char::is_whitespace)
+            ) {
+            return Err("Invalid Git branch or revision for active project context".into());
+        }
         let _root = Self::portable_repository(&c.portable_root, &metadata.relative_path)?;
         let timestamp = i64::try_from(now()?).map_err(|_| LOCKED.to_owned())?;
         c.app.register_fixture_repository(MockRole::Owner, metadata, timestamp)
