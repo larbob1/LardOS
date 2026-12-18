@@ -33,7 +33,8 @@ pub(super) fn replacement(path: &str, original: &str, proposed: &str) -> Result<
     let after = line_count(proposed);
     let mut patch = format!(
         "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -{},{} +{},{} @@\n",
-        usize::from(before > 0), before, usize::from(after > 0), after,
+        if before > 0 { 1 } else { 0 }, before,
+        if after > 0 { 1 } else { 0 }, after,
     );
     write_lines(&mut patch, '-', original);
     write_lines(&mut patch, '+', proposed);
