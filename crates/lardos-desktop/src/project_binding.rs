@@ -232,13 +232,36 @@ impl RegisteredProjects {
 }
 
 #[cfg(test)]
+fn registered_test_snapshot() -> ProjectSnapshot {
+    ProjectSnapshot {
+        revision: 0,
+        projects: ProjectList::Ready(vec![
+            ProjectTile {
+                id: ProjectId::from_registered(1),
+                name: "First local repository".into(),
+                scope: "Local".into(),
+                status: "Registered".into(),
+                progress_percent: None,
+            },
+            ProjectTile {
+                id: ProjectId::from_registered(2),
+                name: "Second local repository".into(),
+                scope: "Local".into(),
+                status: "Registered".into(),
+                progress_percent: None,
+            },
+        ]),
+    }
+}
+
+#[cfg(test)]
 mod refresh_tests {
     use super::*;
 
     #[test]
     fn registration_requires_fresh_snapshot() {
         let mut state = RegisteredProjects::default();
-        let mut snapshot = fixture_snapshot();
+        let mut snapshot = registered_test_snapshot();
         assert!(state.refresh(snapshot.clone()));
         assert_eq!(state.visible().len(), 2);
         state.registration_committed(1);
@@ -254,7 +277,7 @@ mod refresh_tests {
         let mut state = RegisteredProjects::default();
         state.registration_committed(4);
         assert!(!state.refresh(ProjectSnapshot { revision: 4, projects: ProjectList::Unavailable }));
-        assert!(!state.refresh(fixture_snapshot()));
+        assert!(!state.refresh(registered_test_snapshot()));
         assert!(state.visible().is_empty());
     }
 }
@@ -315,7 +338,7 @@ mod selection_tests {
 
     impl ProjectBinding for FixtureBinding {
         fn snapshot(&mut self) -> ProjectSnapshot {
-            fixture_snapshot()
+            registered_test_snapshot()
         }
 
         fn open(&mut self, _: OpenProject) -> OpenOutcome {
@@ -327,7 +350,7 @@ mod selection_tests {
     #[test]
     fn selection_requires_matching_confirmation_and_current_snapshot() {
         let mut state = RegisteredProjects::default();
-        let snapshot = fixture_snapshot();
+        let snapshot = registered_test_snapshot();
         let id = match &snapshot.projects {
             ProjectList::Ready(tiles) => tiles[0].id.clone(),
             _ => unreachable!(),
@@ -375,7 +398,7 @@ mod recovery_tests {
     fn reconnect_discards_old_records_and_late_events() {
         let mut state = RegisteredProjects::default();
         let old = state.connection_epoch().unwrap();
-        let mut snapshot = fixture_snapshot();
+        let mut snapshot = registered_test_snapshot();
         snapshot.revision = 9;
         assert!(state.refresh_for_connection(old, snapshot.clone()));
         state.disconnect();
@@ -385,7 +408,7 @@ mod recovery_tests {
         assert_ne!(old, new);
         assert!(!state.refresh_for_connection(old, snapshot));
         assert!(!state.registration_for_connection(old, 99));
-        assert!(state.refresh_for_connection(new, fixture_snapshot()));
+        assert!(state.refresh_for_connection(new, registered_test_snapshot()));
         assert_eq!(state.visible().len(), 2);
     }
 }
@@ -397,22 +420,22 @@ mod review_tests {
     #[test]
     fn newer_unavailable_snapshot_prevents_older_replay() {
         let mut state = RegisteredProjects::default();
-        assert!(state.refresh(fixture_snapshot()));
+        assert!(state.refresh(registered_test_snapshot()));
         assert!(!state.refresh(ProjectSnapshot { revision: 3, projects: ProjectList::Unavailable }));
-        assert!(!state.refresh(fixture_snapshot()));
+        assert!(!state.refresh(registered_test_snapshot()));
         assert!(state.visible().is_empty());
     }
 
     #[test]
     fn duplicate_and_invalid_metadata_are_rejected() {
         let mut state = RegisteredProjects::default();
-        let mut snapshot = fixture_snapshot();
+        let mut snapshot = registered_test_snapshot();
         if let ProjectList::Ready(tiles) = &mut snapshot.projects {
             tiles.push(tiles[0].clone());
         }
         assert!(!state.refresh(snapshot));
         assert_eq!(state.status(), RegistryStatus::InvalidSnapshot);
-        let mut snapshot = fixture_snapshot();
+        let mut snapshot = registered_test_snapshot();
         if let ProjectList::Ready(tiles) = &mut snapshot.projects {
             tiles[0].progress_percent = Some(101);
         }
