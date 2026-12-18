@@ -22,6 +22,7 @@ pub(super) enum Action {
     Drained,
     Incident(String),
     Reset,
+    Recover,
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +72,7 @@ impl Event {
             Drained => vec!["drained"],
             Incident(reason) => vec!["incident", reason],
             Reset => vec!["reset"],
+            Recover => vec!["recover"],
         };
         fields.extend(values.into_iter().map(str::to_owned));
         format!(
@@ -133,6 +135,7 @@ impl Event {
             ["drained"] => Drained,
             ["incident", s] => Incident(s.to_owned()),
             ["reset"] => Reset,
+            ["recover"] => Recover,
             _ => return None,
         };
         Some(Self {
@@ -260,6 +263,12 @@ impl State {
                 Stage::Stopped
             }
             Reset if self.stage == Stage::Stopped && !self.draining => {
+                self.id = self.id.checked_add(1).ok_or(STALE)?;
+                self.mode = None;
+                self.evidence = None;
+                Stage::Idle
+            }
+            Recover if self.stage == Stage::Incident && !self.draining => {
                 self.id = self.id.checked_add(1).ok_or(STALE)?;
                 self.mode = None;
                 self.evidence = None;
