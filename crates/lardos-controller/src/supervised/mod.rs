@@ -521,6 +521,32 @@ impl Engine {
             .map_err(|_| "Repository registration denied or duplicate".to_owned())
     }
 
+    /// Register an existing portable Git clone from its real checkout HEAD.
+    /// No caller-selected revision is trusted and no Git process is launched.
+    pub fn register_discovered_repository(
+        &self, name: &str, remote_url: &str, relative_path: &str,
+    ) -> Result<i64, String> {
+        let mut c = self.controller();
+        c.validate()?;
+        if matches!(c.state.stage, Stage::Stopped | Stage::Incident | Stage::Running | Stage::Verifying)
+            || c.active.is_some() {
+            return Err("Controller must be idle before registration".into());
+        }
+        let root = Self::portable_repository(&c.portable_root, relative_path)?;
+        let (branch, revision) = checkout_identity::describe(&root)?;
+        let metadata = crate::local_projects::RepositoryMetadata {
+            name: name.to_owned(),
+            remote_url: remote_url.to_owned(),
+            relative_path: relative_path.to_owned(),
+            branch,
+            revision,
+        };
+        metadata.validate_syntax().map_err(|_| "Invalid discovered repository metadata".to_owned())?;
+        let timestamp = i64::try_from(now()?).map_err(|_| LOCKED.to_owned())?;
+        c.app.register_fixture_repository(MockRole::Owner, &metadata, timestamp)
+            .map_err(|_| "Registration rejected or repository already exists".to_owned())
+    }
+
     /// Read a candidate base through the same currently authorized bounded
     /// repository tool channel as local AI. Never trust a submitted base hash.
     fn candidate_base(c: &mut Controller, project: i64, path: &str) -> Result<String, String> {
