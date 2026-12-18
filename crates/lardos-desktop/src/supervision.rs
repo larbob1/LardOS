@@ -336,10 +336,12 @@ impl Session {
             .ok_or("Controller unavailable")?.clone();
         if self.repository_chat.is_some() && self.stage() == Stage::Approved {
             controller.stop()?;
+            self.repository_chat = None;
+            self.snapshot = Some(controller.snapshot());
+            self.shown = true;
             let stopped = controller.snapshot();
             if stopped.stage != Stage::Stopped { return Err("Project switch not stopped".into()); }
             controller.reset(stopped.id)?;
-            self.repository_chat = None;
             self.snapshot = Some(controller.snapshot());
         }
         if !matches!(self.stage(), Stage::Idle | Stage::Accepted | Stage::Rejected | Stage::Blocked) {
