@@ -78,6 +78,7 @@ enum Message {
     Select(Choice),
     Edit(text_editor::Action),
     Send,
+    OpenRegistered(project_binding::ProjectId),
     Finished(Result<String, String>),
     Stop,
     SettingsCategory(usize),
@@ -240,6 +241,26 @@ impl App {
                 }
             }
             Message::Edit(_) => {}
+            Message::OpenRegistered(id) => {
+                // A project tile is a navigation request, never an authorization grant.
+                // The current fixture controller cannot authenticate or activate
+                // persistent registered projects, so fail closed without changing
+                // the active repository, chat context or foreground session.
+                if self.active.is_some() || self.session.stopped() {
+                    return Task::none();
+                }
+                if !self.registered_projects.visible().iter().any(|p| p.id == id)
+                    || id.registered_id().is_none()
+                {
+                    return Task::none();
+                }
+                self.messages.push((
+                    "LardOS".into(),
+                    "Registered project activation requires the persistent authorized controller. No repository was opened.".into(),
+                ));
+                self.page = Page::Workspace;
+                return iced::widget::operation::snap_to_end("chat-history");
+            }
             Message::Send => {
                 if self.active.is_some() || self.input.trim().is_empty() {
                     return Task::none();
@@ -850,7 +871,9 @@ impl App {
         }
         // Registered records never enter the fixture action dispatch.
         for project in self.registered_projects.visible() {
-            projects = projects.push(tile(project, None));
+            let action = (self.active.is_none() && !self.session.stopped())
+                .then(|| Message::OpenRegistered(project.id.clone()));
+            projects = projects.push(tile(project, action));
         }
         column![heading, projects].spacing(24).height(Fill).into()
     }
