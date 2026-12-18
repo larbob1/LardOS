@@ -222,15 +222,27 @@ impl Session {
 
     /// Display-only fixture registry paging. The controller remains the
     /// source of records; no repository path or authorization is returned.
-    pub(super) fn registered_fixture_tiles(&self) -> Result<Vec<(i64, String, String)>, String> {
+    pub(super) fn registered_fixture_tiles(
+        &self,
+    ) -> Result<(u64, Vec<(i64, String, String)>), String> {
         let controller = self.controller.as_ref().ok_or("Controller unavailable")?;
         let mut rows = Vec::new();
+        let mut revision = None;
         let mut after = 0_u64;
         for _ in 0..16 {
             let page = controller.registered_fixture_project_tiles(after)?;
-            if page.is_empty() { return Ok(rows); }
+            let mut lines = page.lines();
+            let observed = lines.next()
+                .and_then(|value| value.strip_prefix("revision\t"))
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|value| *value > 0)
+                .ok_or("Invalid controller registry generation")?;
+            if revision.is_some_and(|previous| previous != observed) {
+                return Err("Registry changed during pagination; refresh before selecting".into());
+            }
+            revision = Some(observed);
             let mut count = 0;
-            for line in page.lines() {
+            for line in lines {
                 let mut parts = line.split('\t');
                 let id = parts.next().ok_or("Invalid registry row")?
                     .parse::<i64>().map_err(|_| "Invalid registry ID")?;
@@ -238,7 +250,7 @@ impl Session {
                 let status = parts.next().ok_or("Invalid registry row")?;
                 if parts.next().is_some() || id <= 0 || id as u64 <= after
                     || name.is_empty() || name.len() > 256
-                    || [name, status].iter().any(|v| v.chars().any(char::is_control))
+                    || [name, status].iter().any(|value| value.chars().any(char::is_control))
                 {
                     return Err("Invalid or stale registry page".into());
                 }
@@ -246,7 +258,7 @@ impl Session {
                 rows.push((id, name.to_owned(), status.to_owned()));
                 count += 1;
             }
-            if count < 16 { return Ok(rows); }
+            if count < 16 { return Ok((observed, rows)); }
         }
         Err("Registry exceeds the bounded desktop view".into())
     }
@@ -348,8 +360,8 @@ impl Session {
 
     /// Explicit project tile action. The desktop supplies only the stored
     /// positive ID; the controller re-resolves location and authorization.
-    pub(super) fn open_registered(&mut self, project: i64) -> Result<(), String> {
-        if project <= 0 || self.pending.is_some() {
+    pub(super) fn open_registered(&mut self, project: i64, revision: u64) -> Result<(), String> {
+        if project <= 0 || revision == 0 || self.pending.is_some() {
             return Err("Invalid project or busy controller".into());
         }
         let controller = self.controller.as_ref()
@@ -373,7 +385,7 @@ impl Session {
             self.refresh(Err("Controller refused project selection".into()));
             return Err("Controller refused project selection".into());
         }
-        if let Err(error) = controller.activate_registered(selected.id, project) {
+        if let Err(error) = controller.activate_registered(selected.id, project, revision) {
             let _ = controller.stop();
             self.refresh(Err(error.clone()));
             return Err(error);
