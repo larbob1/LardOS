@@ -546,7 +546,10 @@ fn serve(mut stream: Channel, engine: Engine, parent: Option<i32>) -> io::Result
             if stream.rx.read(&mut header)? == 0 {
                 break;
             }
-            let fields = receive(&mut stream, seq, 4096, Some(header[0]))?;
+            // A full-file edit proposal can legitimately exceed the old
+            // 4 KiB read-only request cap. Keep the channel bounded while
+            // allowing one 4 KiB replacement encoded as JSON.
+            let fields = receive(&mut stream, seq, 16384, Some(header[0]))?;
             if parent.is_some_and(|pid| getppid().as_raw() != pid) {
                 return Err(io::Error::other(BAD));
             }
