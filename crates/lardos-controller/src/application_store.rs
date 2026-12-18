@@ -176,6 +176,40 @@ impl ApplicationStore {
         Self::initialize(db, fresh)
     }
 
+    /// Portable, controller-owned registry under the journal's exclusive
+    /// private directory. No database path is accepted from a model or IPC.
+    pub(crate) fn open_supervised(parent: &std::path::Path) -> Result<Self> {
+        use std::fs::{self, OpenOptions};
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        use rusqlite::OpenFlags;
+        let directory = parent.join(".lardos-supervised");
+        let root = fs::symlink_metadata(&directory)?;
+        if !root.is_dir() || root.uid() != nix::unistd::geteuid().as_raw()
+            || root.mode() & 0o077 != 0 {
+            return Err(StoreError::NotAvailable);
+        }
+        let path = directory.join("registry-v1.sqlite3");
+        let fresh = match OpenOptions::new().write(true).create_new(true)
+            .mode(0o600).open(&path) {
+            Ok(file) => { file.sync_all()?; true },
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(error) => return Err(error.into()),
+        };
+        let metadata = fs::symlink_metadata(&path)?;
+        if !metadata.is_file() || metadata.nlink() != 1
+            || metadata.uid() != nix::unistd::geteuid().as_raw()
+            || metadata.mode() & 0o077 != 0 {
+            return Err(StoreError::NotAvailable);
+        }
+        let db = Connection::open_with_flags(
+            &path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")?;
+        let store = Self::initialize(db, fresh)?;
+        if fresh { fs::File::open(&directory)?.sync_all()?; }
+        Ok(store)
+    }
+
     fn initialize(db: Connection, fresh: bool) -> Result<Self> {
         db.execute_batch(
             "PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA max_page_count=4096;",
