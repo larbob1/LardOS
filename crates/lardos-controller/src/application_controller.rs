@@ -830,6 +830,8 @@ impl ApplicationController {
         let ticket = self.admit_fixture_repository_request(actor, project, proposal)?;
         let result = self.execute_fixture_repository_request(actor, project, ticket)?;
         self.validate_fixture_context(actor, issued)?;
+        self.fixture_project_context(actor, project)?.check_request(issued, tool)
+            .map_err(|_| ControllerError::WrongProject)?;
         Ok(result)
     }
 
