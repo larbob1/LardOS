@@ -19,6 +19,10 @@ impl<'a> Inventory<'a> {
             kind TEXT NOT NULL CHECK(kind IN ('regular','executable')),
             PRIMARY KEY(project, repository, revision, path)
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS repo_index_retired (
+            project INTEGER NOT NULL, repository TEXT NOT NULL, revision TEXT NOT NULL,
+            PRIMARY KEY(project, repository, revision)
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS repo_index_ready (
             project INTEGER NOT NULL, repository TEXT NOT NULL, revision TEXT NOT NULL,
             PRIMARY KEY(project, repository, revision)
@@ -30,9 +34,15 @@ impl<'a> Inventory<'a> {
     /// Begin a fixture-only replacement. Dropping the session rolls back.
     pub(crate) fn stage(&mut self, snapshot: &Snapshot) -> Result<Staging<'_>> {
         let tx = self.db.transaction()?;
+        let retired: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM repo_index_retired WHERE project=?1 AND repository=?2 AND revision=?3)",
+            params![snapshot.project(),snapshot.repository(),snapshot.revision().as_str()], |r| r.get(0))?;
+        if retired { return Err(rusqlite::Error::InvalidQuery); }
         tx.execute("DELETE FROM repo_index_fixture WHERE project=?1 AND repository=?2 AND revision=?3",
             params![snapshot.project(),snapshot.repository(),snapshot.revision().as_str()])?;
-        Ok(Staging { tx, snapshot: snapshot.clone(), count: 0, failed: false })
+        // Bound aggregate fixture inventory, including retired snapshots.
+        let existing:i64=tx.query_row("SELECT count(*) FROM repo_index_fixture",[],|r|r.get(0))?;
+        let remaining=200_000i64.saturating_sub(existing).max(0) as usize;
+        Ok(Staging { tx, snapshot: snapshot.clone(), count: 0, capacity: remaining.min(100_000), failed: false })
     }
     pub(crate) fn publish(&mut self, snapshot: &Snapshot, files: &[(SourceRef,i64,FileKind)]) -> Result<()> {
         let mut stage = self.stage(snapshot)?;
@@ -55,11 +65,12 @@ pub(crate) struct Staging<'a> {
     tx: rusqlite::Transaction<'a>,
     snapshot: Snapshot,
     count: usize,
+    capacity: usize,
     failed: bool,
 }
 impl Staging<'_> {
     pub(crate) fn append(&mut self, files: &[(SourceRef,i64,FileKind)]) -> Result<()> {
-        if self.failed || files.len()>100 || self.count.saturating_add(files.len())>100_000 ||
+        if self.failed || files.len()>100 || self.count.saturating_add(files.len())>self.capacity ||
             files.iter().any(|(s,n,_)| s.snapshot()!=&self.snapshot || *n<0) {
             self.failed=true;
             return Err(rusqlite::Error::InvalidQuery);
@@ -76,10 +87,69 @@ impl Staging<'_> {
     }
     pub(crate) fn finish(self) -> Result<()> {
         if self.failed { return Err(rusqlite::Error::InvalidQuery); }
+        let ready_count:i64=self.tx.query_row("SELECT count(*) FROM repo_index_ready WHERE NOT (project=?1 AND repository=?2 AND revision=?3)",
+            params![self.snapshot.project(),self.snapshot.repository(),self.snapshot.revision().as_str()],|r|r.get(0))?;
+        if ready_count>=2048 { return Err(rusqlite::Error::InvalidQuery); }
         self.tx.execute("INSERT OR IGNORE INTO repo_index_ready VALUES (?1,?2,?3)",
             params![self.snapshot.project(),self.snapshot.repository(),self.snapshot.revision().as_str()])?;
         self.tx.commit()
     }
+}
+
+
+/// Stage a complete controller-verified inventory. The callback must validate
+/// the active lease and immutable revision; this adapter grants no authority.
+#[allow(dead_code)]
+pub(crate) fn publish_scoped(
+    db: &mut Connection,
+    issued: &Snapshot,
+    active: &Snapshot,
+    files: &[(SourceRef, i64, FileKind)],
+    lease_current: impl Fn() -> bool,
+) -> Result<()> {
+    if issued != active || !lease_current() || files.len() > 4096 {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let mut inventory = Inventory::fixture(db)?;
+    let mut stage = inventory.stage(active)?;
+    for chunk in files.chunks(100) {
+        if !lease_current() {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        stage.append(chunk)?;
+    }
+    if !lease_current() {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    // Caller must serialize publication against lease retirement.
+    stage.finish()
+}
+
+/// Candidate publication boundary. Traversal paths and source identities must
+/// originate from the same independently verified immutable revision.
+#[allow(dead_code)]
+pub(crate) fn publish_complete_scoped(
+    db: &mut Connection,
+    issued: &Snapshot,
+    active: &Snapshot,
+    paths: &[String],
+    files: &[(SourceRef, i64, FileKind)],
+    lease_current: impl Fn() -> bool,
+) -> Result<()> {
+    if issued != active || paths.len() != files.len() || paths.len() > 4096
+        || !lease_current()
+        || files.iter().any(|(source, size, _)| source.snapshot() != active || *size < 0)
+    {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let expected: std::collections::BTreeSet<&str> =
+        paths.iter().map(String::as_str).collect();
+    let actual: std::collections::BTreeSet<&str> =
+        files.iter().map(|(source, _, _)| source.path()).collect();
+    if expected.len() != paths.len() || actual.len() != files.len() || expected != actual {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    publish_scoped(db, issued, active, files, lease_current)
 }
 
 #[cfg(test)]
@@ -91,6 +161,24 @@ mod tests {
     }
     fn file(s: &Snapshot, path: &str) -> (SourceRef, i64, FileKind) {
         (SourceRef::new(s.clone(), path, Revision::parse(&"b".repeat(40)).unwrap()).unwrap(), 42, FileKind::Regular)
+    }
+    #[test]
+    fn complete_publication_rejects_missing_and_duplicate_paths() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let s = snap(1, "a");
+        let files = [file(&s, "a.rs"), file(&s, "b.rs")];
+        assert!(publish_complete_scoped(&mut db, &s, &s, &["a.rs".into()], &files, || true).is_err());
+        assert!(publish_complete_scoped(&mut db, &s, &s, &["a.rs".into(), "a.rs".into()], &files, || true).is_err());
+        assert!(publish_complete_scoped(&mut db, &s, &s, &["a.rs".into(), "b.rs".into()], &files, || false).is_err());
+        let other = snap(2, "a");
+        let newer = snap(1, "c");
+        for foreign in [&other, &newer] {
+            let mixed = [file(&s, "a.rs"), file(foreign, "b.rs")];
+            assert!(publish_complete_scoped(&mut db, &s, &s, &["a.rs".into(), "b.rs".into()], &mixed, || true).is_err());
+        }
+        assert!(publish_complete_scoped(&mut db, &s, &newer, &["a.rs".into(), "b.rs".into()], &files, || true).is_err());
+        publish_complete_scoped(&mut db, &s, &s, &["b.rs".into(), "a.rs".into()], &files, || true).unwrap();
+        assert_eq!(Inventory::fixture(&mut db).unwrap().page(&s, "", 100).unwrap().len(), 2);
     }
     #[test]
     fn publication_rollback_and_pagination() {
