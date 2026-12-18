@@ -198,7 +198,7 @@ impl App {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Job(action) => {
-                let reset = matches!(action, Action::Reset(_));
+                let reset = matches!(action, Action::Reset(_) | Action::Recover(_));
                 if reset {
                     self.registered_projects.disconnect();
                 }
