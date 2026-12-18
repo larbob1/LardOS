@@ -343,6 +343,52 @@ impl ApplicationStore {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Persist an inert UTF-8 proposal. No model content in this table is
+    /// executable authority and no approval or sandbox result survives restart.
+    pub(crate) fn save_supervised_draft(
+        &mut self, project: i64, path: &str, revision: &str,
+        original: &str, proposed: &str, created_at: i64,
+    ) -> Result<()> {
+        validate_id(project)?;
+        if path.is_empty() || path.len() > 240
+            || !path.ends_with(".rs") || path.contains('\0')
+            || !(revision.len() == 40 || revision.len() == 64)
+            || !revision.bytes().all(|b| b.is_ascii_hexdigit())
+            || original.len() > 65536 || proposed.is_empty()
+            || proposed.len() > 4096 || proposed.contains('\0') || created_at < 0 {
+            return Err(StoreError::InvalidInput);
+        }
+        // Intentional non-overwrite: a previous draft must first be reviewed
+        // or explicitly discarded, including after an interrupted session.
+        self.db.execute(
+            "INSERT INTO supervised_candidate_drafts
+             (project_id,relative_path,expected_revision,original_source,proposed_source,created_at)
+             VALUES (?,?,?,?,?,?)",
+            params![project, path, revision, original, proposed, created_at],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn supervised_draft(
+        &self, project: i64,
+    ) -> Result<Option<(String, String, String, String)>> {
+        validate_id(project)?;
+        let draft = self.db.query_row(
+            "SELECT relative_path,expected_revision,original_source,proposed_source
+             FROM supervised_candidate_drafts WHERE project_id=?",
+            [project], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
+        ).optional()?;
+        Ok(draft)
+    }
+
+    pub(crate) fn delete_supervised_draft(&mut self, project: i64) -> Result<bool> {
+        validate_id(project)?;
+        Ok(self.db.execute(
+            "DELETE FROM supervised_candidate_drafts WHERE project_id=?",
+            [project],
+        )? == 1)
+    }
+
     pub fn create_project(&mut self, name: &str, description: &str) -> Result<i64> {
         if !valid_text(name, 120) || description.len() > 4000 || description.contains('\0') {
             return Err(StoreError::InvalidInput);
