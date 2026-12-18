@@ -85,7 +85,7 @@ pub(super) fn describe(root: &File) -> Result<(Option<String>, String), String> 
             Err(_) => {
                 let packed = checked_open(&git, "packed-refs", 4 * 1024 * 1024)?;
                 let mut values = packed.lines().filter_map(|line|
-                    line.split_once(' ').filter(|(_, target)| *target == path)
+                    line.split_once(' ').filter(|(_, target)| *target == path.as_str())
                         .map(|(oid, _)| oid));
                 let result = values.next().ok_or(BAD)?.to_owned();
                 if values.next().is_some() { return Err(BAD.into()); }
