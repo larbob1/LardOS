@@ -709,8 +709,12 @@ impl Engine {
         if issued_id != id || issued_session != session {
             return Err(STALE.into());
         }
-        c.app.read_fixture_context_request(MockRole::Lead, &issued, request)
-            .map_err(|_| "Scoped repository request denied".to_owned())
+        let project = i64::try_from(issued.project_id()).map_err(|_| STALE.to_owned())?;
+        Self::verify_active_repository(&c, project)?;
+        let response = c.app.read_fixture_context_request(MockRole::Lead, &issued, request)
+            .map_err(|_| "Scoped repository request denied".to_owned())?;
+        Self::verify_active_repository(&c, project)?;
+        Ok(response)
     }
 
     /// Consume the foreground session on completion; stale results are denied.
@@ -723,6 +727,8 @@ impl Engine {
         }
         c.app.validate_fixture_context(MockRole::Lead, issued)
             .map_err(|_| LOCKED.to_owned())?;
+        let project = i64::try_from(issued.project_id()).map_err(|_| STALE.to_owned())?;
+        Self::verify_active_repository(&c, project)?;
         c.foreground_context = None;
         Ok(String::new())
     }
