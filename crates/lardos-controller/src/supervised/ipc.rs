@@ -341,6 +341,12 @@ impl Supervisor {
         let path = path.to_str().ok_or(BAD)?;
         self.request(&["bind-fixture-repository", &id.to_string(), path]).map(drop)
     }
+    /// Fetch bounded, display-only registered fixture project metadata.
+    /// This is not a production authorization or activation endpoint.
+    pub fn registered_fixture_project_tiles(&self, after: u64) -> Result<String, String> {
+        self.repository_text_request("registered-fixture-project-tiles", after, "")
+    }
+
     /// Obtain descriptive context without granting repository access.
     pub fn fixture_context_description(&self, id: u64) -> Result<(u64, String), String> {
         let reply = self.repository_text_request("fixture-context-description", id, "")?;
@@ -517,10 +523,12 @@ fn serve(mut stream: Channel, engine: Engine, parent: Option<i32>) -> io::Result
             }
             if let [action, id, request] = fields.as_slice() {
                 if matches!(action.as_str(), "read-fixture-repository" | "read-fixture-context" | "finish-fixture-context")
-                    || (action == "fixture-context-description" && request.is_empty()) {
+                    || ((action == "fixture-context-description" || action == "registered-fixture-project-tiles") && request.is_empty()) {
                     let answer = id.parse::<u64>().map_err(|_| BAD.to_owned())
                         .and_then(|id| {
-                            if action == "fixture-context-description" {
+                            if action == "registered-fixture-project-tiles" {
+                                engine.registered_fixture_project_tiles(id)
+                            } else if action == "fixture-context-description" {
                                 engine.fixture_context_description(id)
                             } else if action == "read-fixture-context" {
                                 let (session, proposal) = request.split_once('\n').ok_or(BAD)?;
