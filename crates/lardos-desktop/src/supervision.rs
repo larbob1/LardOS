@@ -108,15 +108,19 @@ where
                     prompt.push_str(&format!("\nUntrusted repository data: {data:?}"));
                 }
                 Ok(_) => return Err("Repository chat supports read requests only.".into()),
-                Err(_) => return Ok(response),
+                Err(_) => {
+                    if cancel.load(Ordering::Acquire) { return Err("Stopped.".into()); }
+                    return Ok(response);
+                },
             }
         }
         Err("Repository request limit reached.".into())
     })();
     // Retire the exact session even on generation failure; do not publish
     // anything if the controller rejects retirement.
-    controller.finish_fixture_context(id, session)?;
+    let retired = controller.finish_fixture_context(id, session);
     if cancel.load(Ordering::Acquire) { return Err("Stopped.".into()); }
+    retired?;
     result
 }
 
