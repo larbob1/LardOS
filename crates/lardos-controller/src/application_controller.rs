@@ -378,6 +378,41 @@ impl ApplicationController {
         Ok(self.store.registered_projects_after(after)?)
     }
 
+    /// Store review text for the current active repository only. These
+    /// records carry neither execution leases nor previous owner approvals.
+    pub fn save_supervised_fixture_draft(
+        &mut self, actor: MockRole, project: i64, path: &str,
+        revision: &str, original: &str, proposed: &str, created_at: i64,
+    ) -> Result<()> {
+        Self::owner(actor)?;
+        self.require_ready()?;
+        if self.active_project() != Some(project) { return Err(ControllerError::WrongProject); }
+        self.store.save_supervised_draft(
+            project, path, revision, original, proposed, created_at,
+        )?;
+        Ok(())
+    }
+
+    /// Read only the selected project's inert stored proposal. A restart
+    /// cannot automatically restore approval or begin a build.
+    pub fn supervised_fixture_draft(
+        &self, actor: MockRole, project: i64,
+    ) -> Result<Option<(String, String, String, String)>> {
+        Self::owner(actor)?;
+        self.require_ready()?;
+        if self.active_project() != Some(project) { return Err(ControllerError::WrongProject); }
+        Ok(self.store.supervised_draft(project)?)
+    }
+
+    pub fn discard_supervised_fixture_draft(
+        &mut self, actor: MockRole, project: i64,
+    ) -> Result<bool> {
+        Self::owner(actor)?;
+        self.require_ready()?;
+        if self.active_project() != Some(project) { return Err(ControllerError::WrongProject); }
+        Ok(self.store.delete_supervised_draft(project)?)
+    }
+
     // Explicit owner maintenance of synthetic metadata is allowed while stopped.
     pub fn create_project(&mut self, actor: MockRole, name: &str, description: &str) -> Result<i64> {
         Self::owner(actor)?;
