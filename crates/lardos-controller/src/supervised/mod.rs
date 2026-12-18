@@ -450,17 +450,24 @@ impl Engine {
 
     /// A foreground owner click may activate one already registered repository
     /// for a bounded read-only fixture session. Model messages cannot call this.
-    pub fn approve_registered(&self, id: u64, project: i64) -> Result<(), String> {
+    pub fn approve_registered(&self, id: u64, project: i64, observed_revision: u64) -> Result<(), String> {
         let mut c = self.controller();
         c.validate()?;
         c.journal.headroom()?;
-        if project <= 0 || c.state.stage != Stage::Selected || c.state.id != id {
+        if project <= 0 || c.state.stage != Stage::Selected || c.state.id != id
+            || observed_revision == 0
+            || c.app.registered_fixture_revision(MockRole::Owner)
+                .map_err(|_| LOCKED.to_owned())? != observed_revision {
             return Err(STALE.into());
         }
         let row = Self::registered_row(&c, project)?;
         row.repository.validate_syntax().map_err(|_| LOCKED.to_owned())?;
         let directory = Self::portable_repository(&c.portable_root, &row.repository.relative_path)?;
         checkout_identity::verify(&directory, &row.repository)?;
+        if c.app.registered_fixture_revision(MockRole::Owner)
+            .map_err(|_| LOCKED.to_owned())? != observed_revision {
+            return Err(STALE.into());
+        }
         c.record(id, Action::Approve(Mode::Rehearsal))?;
         if c.app.select_fixture_project_context(
             MockRole::Owner, project, directory,
@@ -721,9 +728,11 @@ impl Engine {
     fn registered_fixture_project_tiles(&self, after: u64) -> Result<String, String> {
         let after = i64::try_from(after).map_err(|_| LOCKED.to_owned())?;
         let c = self.controller();
+        let revision = c.app.registered_fixture_revision(MockRole::Owner)
+            .map_err(|_| LOCKED.to_owned())?;
         let rows = c.app.registered_fixture_projects_after(MockRole::Owner, after)
             .map_err(|_| LOCKED.to_owned())?;
-        let mut result = String::new();
+        let mut result = format!("revision\t{revision}\n");
         for row in rows.into_iter().take(16) {
             if row.id <= after || row.repository.name.chars().any(char::is_control) {
                 return Err(LOCKED.into());
