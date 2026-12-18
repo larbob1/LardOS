@@ -913,6 +913,22 @@ impl ApplicationController {
             .map_err(ControllerError::from)
     }
 
+    /// Return the pinned directory for a matching controller-held context.
+    /// Used only to recheck Git identity, never to give a model filesystem
+    /// authority or bypass scoped read admission.
+    pub(crate) fn pinned_fixture_context_repository(
+        &self, actor: MockRole, issued: &ProjectContext,
+    ) -> Result<File> {
+        self.validate_fixture_context(actor, issued)?;
+        let project = i64::try_from(issued.project_id())
+            .map_err(|_| ControllerError::InvalidInput)?;
+        let (_, directory) = self.repository.as_ref()
+            .filter(|(selected, _)| *selected == project)
+            .ok_or(ControllerError::WrongProject)?;
+        directory.try_clone().map_err(StoreError::from)
+            .map_err(ControllerError::from)
+    }
+
     /// Duplicate the active fixture's directory handle after authorization.
     /// Callers must revalidate the job after any unlocked filesystem operation.
     pub(crate) fn fixture_repository_handle(&self, actor: MockRole, project: i64) -> Result<File> {
