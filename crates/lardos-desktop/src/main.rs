@@ -277,7 +277,7 @@ impl App {
                     Task::perform(
                         async move {
                             if let Some((controller, id)) = repository {
-                                supervision::repository_chat(&controller, id, &prompt, &cancel, |context| {
+                                supervision::scoped_repository_chat(&controller, id, &prompt, &cancel, |context| {
                                     local_model::generate_cancellable(&model.0, context, &cancel)
                                         .map_err(|error| error.to_string())
                                 })
