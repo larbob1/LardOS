@@ -79,6 +79,7 @@ enum Message {
     Edit(text_editor::Action),
     Send,
     OpenRegistered(project_binding::ProjectId),
+    RegisterHelp,
     Finished(Result<String, String>),
     Stop,
     SettingsCategory(usize),
@@ -276,27 +277,65 @@ impl App {
             }
             Message::Edit(_) => {}
             Message::OpenRegistered(id) => {
-                // A project tile is a navigation request, never an authorization grant.
-                // The current fixture controller cannot authenticate or activate
-                // persistent registered projects, so fail closed without changing
-                // the active repository, chat context or foreground session.
+                // Only an explicit tile click enters this path. The controller
+                // resolves the actual root from its persistent registry.
                 if self.active.is_some() || self.session.stopped() {
                     return Task::none();
                 }
-                if !self.registered_projects.visible().iter().any(|p| p.id == id)
-                    || id.registered_id().is_none()
-                {
+                let Some(project) = id.registered_id() else { return Task::none(); };
+                if !self.registered_projects.visible().iter().any(|tile| tile.id == id) {
                     return Task::none();
                 }
-                self.messages.push((
-                    "LardOS".into(),
-                    "Registered project activation requires the persistent authorized controller. No repository was opened.".into(),
-                ));
-                return Task::none();
+                match self.session.open_registered(project) {
+                    Ok(()) => {
+                        // Never leak the previous project's conversation into
+                        // the newly selected repository's model context.
+                        self.messages.clear();
+                        self.input.clear();
+                        self.editor = text_editor::Content::new();
+                        self.messages.push(("LardOS".into(),
+                            "Registered repository activated. Local AI exploration is read-only and controller-scoped.".into()));
+                        self.page = Page::Workspace;
+                        self.focus = false;
+                    }
+                    Err(error) => self.messages.push(("LardOS".into(),
+                        format!("Project was not opened: {error}"))),
+                }
+                return iced::widget::operation::snap_to_end("chat-history");
+            }
+            Message::RegisterHelp => {
+                self.page = Page::Workspace;
+                self.focus = false;
+                self.messages.push(("LardOS".into(),
+                    "To register an existing repository under LardOS's portable repositories/ folder, enter: /register NAME https://github.com/OWNER/REPO repositories/NAME COMMIT_SHA [BRANCH]. Registration never downloads or runs code.".into()));
+                return iced::widget::operation::snap_to_end("chat-history");
             }
             Message::Send => {
                 if self.active.is_some() || self.input.trim().is_empty() {
                     return Task::none();
+                }
+                // Registration is an explicit foreground owner chat command.
+                // It is never routed from local-model output to controller tools.
+                if let Some(spec) = self.input.trim().strip_prefix("/register ") {
+                    let words: Vec<&str> = spec.split_whitespace().collect();
+                    let result = if (4..=5).contains(&words.len()) {
+                        let metadata = lardos_controller::local_projects::RepositoryMetadata {
+                            name: words[0].into(),
+                            remote_url: words[1].into(),
+                            relative_path: words[2].into(),
+                            revision: words[3].into(),
+                            branch: words.get(4).map(|value| (*value).into()),
+                        };
+                        self.session.register_portable(&metadata)
+                            .map(|id| format!("Repository registered as project {id}. Open it from Local Projects."))
+                    } else {
+                        Err("Usage: /register NAME https://github.com/OWNER/REPO repositories/NAME COMMIT_SHA [BRANCH]".into())
+                    };
+                    self.input.clear();
+                    self.editor = text_editor::Content::new();
+                    if result.is_ok() { self.refresh_registered_projects(); }
+                    self.messages.push(("LardOS".into(), match result { Ok(message) => message, Err(error) => error }));
+                    return iced::widget::operation::snap_to_end("chat-history");
                 }
                 // Explicit user action in the existing chat; no model output can
                 // select or replace the repository.
@@ -860,6 +899,7 @@ impl App {
                 .height(42)
                 .padding([0, 16])
                 .style(primary_style)
+                .on_press(Message::RegisterHelp)
         ]
         .spacing(12)
         .align_y(iced::Alignment::Start);
