@@ -448,6 +448,16 @@ impl Engine {
         checkout_identity::verify(&directory, &row.repository)
     }
 
+    /// A lost or replaced checkout invalidates the entire foreground lease,
+    /// not only the individual file request that happened to notice it.
+    fn verify_live_or_lock(c: &mut Controller, project: i64) -> Result<(), String> {
+        if let Err(reason) = Self::verify_active_repository(c, project) {
+            c.incident();
+            return Err(reason);
+        }
+        Ok(())
+    }
+
     /// A foreground owner click may activate one already registered repository
     /// for a bounded read-only fixture session. Model messages cannot call this.
     pub fn approve_registered(&self, id: u64, project: i64, observed_revision: u64) -> Result<(), String> {
@@ -515,7 +525,7 @@ impl Engine {
     /// repository tool channel as local AI. Never trust a submitted base hash.
     fn candidate_base(c: &mut Controller, project: i64, path: &str) -> Result<String, String> {
         use crate::tool_proposal::{repository_request_json, ToolProposal};
-        Self::verify_active_repository(c, project)?;
+        Self::verify_live_or_lock(c, project)?;
         let context = c.app.fixture_project_context(MockRole::Lead, project)
             .map_err(|_| "Project context revoked".to_owned())?;
         let request = repository_request_json(&ToolProposal::ReadFile { path: path.into() })
@@ -750,7 +760,7 @@ impl Engine {
         let mut c = self.controller();
         c.check_approval(id, Stage::Approved, state::APPROVAL_SECONDS)?;
         let (_, project, _) = c.admission.ok_or(LOCKED)?;
-        Self::verify_active_repository(&c, project)?;
+        Self::verify_live_or_lock(&mut c, project)?;
         let context = c.app.fixture_project_context(MockRole::Lead, project)
             .map_err(|_| "Project context unavailable".to_owned())?;
         if c.foreground_context.is_some() {
@@ -772,10 +782,10 @@ impl Engine {
             return Err(STALE.into());
         }
         let project = i64::try_from(issued.project_id()).map_err(|_| STALE.to_owned())?;
-        Self::verify_active_repository(&c, project)?;
+        Self::verify_live_or_lock(&mut c, project)?;
         let response = c.app.read_fixture_context_request(MockRole::Lead, &issued, request)
             .map_err(|_| "Scoped repository request denied".to_owned())?;
-        Self::verify_active_repository(&c, project)?;
+        Self::verify_live_or_lock(&mut c, project)?;
         Ok(response)
     }
 
@@ -790,7 +800,7 @@ impl Engine {
         c.app.validate_fixture_context(MockRole::Lead, issued)
             .map_err(|_| LOCKED.to_owned())?;
         let project = i64::try_from(issued.project_id()).map_err(|_| STALE.to_owned())?;
-        Self::verify_active_repository(&c, project)?;
+        Self::verify_live_or_lock(&mut c, project)?;
         c.foreground_context = None;
         Ok(String::new())
     }
