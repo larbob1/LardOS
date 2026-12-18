@@ -302,7 +302,7 @@ impl App {
                     Ok(()) => {
                         self.active_project_name = Some(title);
                         self.messages.push(("LardOS".into(),
-                            "Registered repository activated. Local AI exploration is read-only and controller-scoped.".into()));
+                            "Registered repository activated. Ask the local AI to inspect files, or use /edit YOUR_REQUEST to stage a Rust change. Review the source, then use /approve, /build, /result and /export. Stop All revokes access.".into()));
                         self.page = Page::Workspace;
                         self.focus = false;
                     }
@@ -537,7 +537,8 @@ impl App {
                 .padding([0, 16])
                 .style(secondary_style)
                 .on_press_maybe(
-                    (self.session.shown && !self.session.stopped()).then_some(Message::Stop)
+                    ((self.session.shown || self.active_project_name.is_some())
+                        && !self.session.stopped()).then_some(Message::Stop)
                 ),
         ]
         .spacing(8)
