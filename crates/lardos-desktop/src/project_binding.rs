@@ -248,6 +248,50 @@ pub(crate) fn snapshot_from_registry(
 }
 
 #[cfg(test)]
+mod registry_adapter_tests {
+    use super::*;
+    use lardos_controller::local_projects::{
+        LocalProject, RepositoryMetadata, RepositorySyncStatus,
+    };
+
+    fn project(id: i64) -> LocalProject {
+        LocalProject {
+            id,
+            repository: RepositoryMetadata {
+                name: format!("repository-{id}"),
+                remote_url: "https://github.com/example/repository".into(),
+                relative_path: format!("repositories/{id}"),
+                branch: Some("dev".into()),
+                revision: "a".repeat(40),
+            },
+            sync_status: RepositorySyncStatus::Registered,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn controller_registry_records_keep_ids_and_revision() {
+        let snapshot = snapshot_from_registry(42, &[project(3), project(7)]);
+        assert_eq!(snapshot.revision, 42);
+        let ProjectList::Ready(tiles) = snapshot.projects else { panic!("registry unavailable"); };
+        assert_eq!(tiles.len(), 2);
+        assert_eq!(tiles[0].id.registered_id(), Some(3));
+        assert_eq!(tiles[1].id.registered_id(), Some(7));
+        assert_eq!(tiles[0].status, "Registered");
+    }
+
+    #[test]
+    fn invalid_controller_identity_is_not_presented_as_openable() {
+        let mut cache = RegisteredProjects::default();
+        let snapshot = snapshot_from_registry(1, &[project(0)]);
+        assert!(!cache.refresh(snapshot));
+        assert!(cache.visible().is_empty());
+        assert_eq!(cache.status(), RegistryStatus::InvalidSnapshot);
+    }
+}
+
+#[cfg(test)]
 fn registered_test_snapshot() -> ProjectSnapshot {
     ProjectSnapshot {
         revision: 0,
