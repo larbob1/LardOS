@@ -511,7 +511,9 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if self.pending.is_some() || self.stage() == Stage::Running {
+        // A normal GUI shutdown must persist the stopped latch too. Without
+        // this, an otherwise idle closed app would look like a crash.
+        if !matches!(self.stage(), Stage::Stopped | Stage::Incident) {
             self.stop();
         }
     }
