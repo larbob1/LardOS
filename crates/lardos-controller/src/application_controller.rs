@@ -145,6 +145,13 @@ impl ApplicationController {
         Ok(app)
     }
 
+    /// Persistent metadata for the portable supervised application. Restart
+    /// never resurrects active leases, pending edits or running tasks.
+    /// This candidate still uses fixture authority, not OS user authentication.
+    pub fn open_supervised_fixture(parent: &std::path::Path) -> Result<Self> {
+        Self::from_store(ApplicationStore::open_supervised(parent)?, None)
+    }
+
     /// Retain one immutable snapshot in this private disposable fixture.
     /// An interrupted or pre-existing checkpoint is never overwritten.
     #[cfg(unix)]
