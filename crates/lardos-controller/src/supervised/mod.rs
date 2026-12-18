@@ -81,6 +81,7 @@ const ABORTED: &str =
 struct Controller {
     // The journal owns replay. This synthetic lifecycle never grants host authority.
     app: ApplicationController,
+    portable_root: PathBuf,
     // Session-only admission. The journal owns execution and review.
     admission: Option<(u64, i64, i64)>,
     foreground_context: Option<(u64, u64, lardos_core::project_context::ProjectContext)>,
@@ -257,6 +258,7 @@ impl Engine {
         }
         let mut c = Controller {
             app,
+            portable_root: parent.to_path_buf(),
             admission: None,
             foreground_context: None,
             foreground_sequence: 0,
@@ -345,6 +347,86 @@ impl Engine {
         let (_, project, _) = c.admission.ok_or(LOCKED)?;
         c.app.authorize_fixture_repository(MockRole::Owner, project, root)
             .map_err(|_| LOCKED.to_owned())
+    }
+
+    /// Resolve a registered repository without ever accepting a model-supplied
+    /// absolute path. Each directory component is opened with O_NOFOLLOW.
+    fn portable_repository(root: &Path, relative: &str) -> Result<std::fs::File, String> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        use nix::fcntl::{openat, OFlag};
+        use nix::sys::stat::Mode as FileMode;
+        use std::path::Component;
+        if !relative.starts_with("repositories/") {
+            return Err("Registered repositories must live in portable repositories/".into());
+        }
+        let mut current = std::fs::OpenOptions::new().read(true)
+            .custom_flags((OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW).bits())
+            .open(root).map_err(|_| LOCKED.to_owned())?;
+        for component in Path::new(relative).components() {
+            let Component::Normal(name) = component else { return Err(LOCKED.into()); };
+            current = std::fs::File::from(openat(
+                &current, name,
+                OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+                FileMode::empty(),
+            ).map_err(|_| "Registered repository directory missing or unsafe".to_owned())?);
+            let meta = current.metadata().map_err(|_| LOCKED.to_owned())?;
+            if !meta.is_dir() || meta.uid() != nix::unistd::geteuid().as_raw()
+                || meta.mode() & 0o022 != 0 {
+                return Err("Registered repository directory is not private and owned".into());
+            }
+        }
+        Ok(current)
+    }
+
+    /// A foreground owner click may activate one already registered repository
+    /// for a bounded read-only fixture session. Model messages cannot call this.
+    pub fn approve_registered(&self, id: u64, project: i64) -> Result<(), String> {
+        let mut c = self.controller();
+        c.validate()?;
+        c.journal.headroom()?;
+        if project <= 0 || c.state.stage != Stage::Selected || c.state.id != id {
+            return Err(STALE.into());
+        }
+        let row = c.app.registered_fixture_projects_after(MockRole::Owner, project - 1)
+            .map_err(|_| LOCKED.to_owned())?.into_iter().next()
+            .filter(|row| row.id == project).ok_or("Registered project not found")?;
+        row.repository.validate_syntax().map_err(|_| LOCKED.to_owned())?;
+        let directory = Self::portable_repository(&c.portable_root, &row.repository.relative_path)?;
+        c.record(id, Action::Approve(Mode::Rehearsal))?;
+        if c.app.select_fixture_project_context(
+            MockRole::Owner, project, directory,
+            row.repository.branch, row.repository.revision,
+        ).is_err() {
+            c.incident();
+            return Err("Registered project activation rejected".into());
+        }
+        let task = match c.app.peek_ready_task(MockRole::Lead) {
+            Ok(Some(task)) => task,
+            Ok(None) => c.app.create_task(
+                MockRole::Owner, project,
+                "Repository foreground session", "Bounded read-only local AI exploration", 1,
+            ).map_err(|_| LOCKED.to_owned())?,
+            Err(_) => { c.incident(); return Err(LOCKED.into()); },
+        };
+        c.admission = Some((id, project, task));
+        c.foreground_context = None;
+        Ok(())
+    }
+
+    /// Owner-selected registration metadata for an existing portable repository.
+    /// This records metadata but never implicitly opens a project or starts work.
+    pub fn register_portable_repository(&self, metadata: &crate::local_projects::RepositoryMetadata)
+        -> Result<i64, String> {
+        let mut c = self.controller();
+        c.validate()?;
+        if matches!(c.state.stage, Stage::Stopped | Stage::Incident | Stage::Running | Stage::Verifying) {
+            return Err("Controller must be idle to register a project".into());
+        }
+        metadata.validate_syntax().map_err(|_| "Invalid repository metadata".to_owned())?;
+        let _root = Self::portable_repository(&c.portable_root, &metadata.relative_path)?;
+        let timestamp = i64::try_from(now()?).map_err(|_| LOCKED.to_owned())?;
+        c.app.register_fixture_repository(MockRole::Owner, metadata, timestamp)
+            .map_err(|_| "Repository registration denied or duplicate".to_owned())
     }
 
     /// Display-only page of registered fixture metadata. No paths or handles.
