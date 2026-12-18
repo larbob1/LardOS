@@ -3,6 +3,7 @@
 pub enum AcquisitionError {
     InvalidUrl,
     InvalidBranch,
+    InvalidRevision,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,12 +169,14 @@ mod clone_plan_tests {
 pub struct StorageReservation {
     identity: RepositoryIdentity,
     id: u64,
+    session: u64,
+    branch: Option<String>,
 }
 
 impl StorageReservation {
     pub fn identity(&self) -> &RepositoryIdentity { &self.identity }
     pub fn staging_directory(&self) -> String {
-        format!("repositories/staging/{}", self.id)
+        format!("repositories/staging/{}/{}", self.session, self.id)
     }
     pub fn destination(&self) -> String {
         format!("repositories/local/{}/{}", self.identity.owner(), self.identity.repository())
@@ -186,11 +189,20 @@ pub enum ReservationError { Duplicate, Busy, Exhausted, Stale, InvalidOutcome }
 #[derive(Debug, Default)]
 pub(crate) struct ReservationBook {
     next: u64,
+    session: u64,
     active: Option<StorageReservation>,
     status: Option<AcquisitionStatus>,
 }
 
 impl ReservationBook {
+    pub(crate) fn bind_session(&mut self, session: u64) {
+        if self.session != session {
+            self.invalidate();
+            self.session = session;
+            self.next = 0;
+        }
+    }
+
     pub(crate) fn reserve(&mut self, request: &DownloadRequest,
         existing: &[RepositoryIdentity]) -> Result<StorageReservation, ReservationError> {
         if existing.contains(request.identity()) ||
@@ -199,7 +211,7 @@ impl ReservationBook {
         }
         if self.active.is_some() { return Err(ReservationError::Busy); }
         self.next = self.next.checked_add(1).ok_or(ReservationError::Exhausted)?;
-        let reservation = StorageReservation { identity: request.identity().clone(), id: self.next };
+        let reservation = StorageReservation { identity: request.identity().clone(), id: self.next, session: self.session, branch: request.branch().map(str::to_owned) };
         self.active = Some(reservation.clone());
         self.status = Some(AcquisitionStatus::Reserved);
         Ok(reservation)
@@ -212,6 +224,21 @@ impl ReservationBook {
     }
 
     pub(crate) fn status(&self) -> Option<AcquisitionStatus> { self.status }
+
+    pub(crate) fn review_registration(
+        &self, reservation: &StorageReservation, observation: AcquisitionObservation,
+        location: ProjectStorageLocation,
+    ) -> Result<RegistrationCandidate, ReservationError> {
+        if self.active.as_ref() != Some(reservation)
+            || self.status != Some(AcquisitionStatus::Reserved) {
+            return Err(ReservationError::Stale);
+        }
+        if reservation.identity() != observation.identity()
+            || (reservation.branch.is_some() && reservation.branch.as_deref() != observation.branch()) {
+            return Err(ReservationError::InvalidOutcome);
+        }
+        Ok(RegistrationCandidate::new(observation, location))
+    }
 
     pub(crate) fn finish(&mut self, reservation: &StorageReservation,
         outcome: AcquisitionStatus) -> Result<(), ReservationError> {
@@ -353,5 +380,314 @@ mod proposal_tests {
         assert!(AcquisitionProposal::parse("file:///tmp/repo", None).is_err());
         let p = AcquisitionProposal::parse("https://github.com/a/b", Some("dev")).unwrap();
         assert_eq!(p.request().branch(), Some("dev"));
+    }
+}
+
+/// Descriptive acquisition observation for registration review.
+/// Construction validates syntax only, never completion, provenance or authority.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcquisitionObservation {
+    identity: RepositoryIdentity,
+    branch: Option<String>,
+    revision: String,
+}
+
+impl AcquisitionObservation {
+    pub fn new(request: &DownloadRequest, resolved_branch: Option<&str>,
+        revision: &str) -> Result<Self, AcquisitionError> {
+        let resolved = DownloadRequest::new(&request.identity().canonical_url(), resolved_branch)?;
+        if request.branch().is_some() && request.branch() != resolved.branch() {
+            return Err(AcquisitionError::InvalidBranch);
+        }
+        if !matches!(revision.len(), 40 | 64)
+            || !revision.bytes().all(|b| b.is_ascii_hexdigit())
+            || revision.bytes().all(|b| b == b'0') {
+            return Err(AcquisitionError::InvalidRevision);
+        }
+        Ok(Self { identity: request.identity().clone(),
+            branch: resolved.branch, revision: revision.to_ascii_lowercase() })
+    }
+
+    pub fn identity(&self) -> &RepositoryIdentity { &self.identity }
+    pub fn branch(&self) -> Option<&str> { self.branch.as_deref() }
+    pub fn revision(&self) -> &str { &self.revision }
+}
+
+#[cfg(test)]
+mod observation_tests {
+    use super::*;
+    #[test]
+    fn observation_requires_full_revision_and_matching_requested_branch() {
+        let request = DownloadRequest::new("https://github.com/a/b", Some("dev")).unwrap();
+        let revision = "A".repeat(40);
+        let result = AcquisitionObservation::new(&request, Some("dev"), &revision).unwrap();
+        assert_eq!(result.revision(), "a".repeat(40));
+        assert!(AcquisitionObservation::new(&request, Some("main"), &revision).is_err());
+        assert!(AcquisitionObservation::new(&request, None, &revision).is_err());
+        assert!(AcquisitionObservation::new(&request, Some("dev"), "abc").is_err());
+        assert!(AcquisitionObservation::new(&request, Some("dev"), &"0".repeat(40)).is_err());
+        assert!(AcquisitionObservation::new(&request, Some("dev"), &"b".repeat(64)).is_ok());
+    }
+}
+
+/// Proposed shared numeric project layout. Descriptive only; the controller
+/// must allocate the ID and resolve the directory beneath a verified root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProjectStorageLocation {
+    project_id: i64,
+}
+
+impl ProjectStorageLocation {
+    pub fn new(project_id: i64) -> Option<Self> {
+        if project_id <= 0 { return None; }
+        Some(Self { project_id })
+    }
+
+    pub fn project_id(&self) -> i64 { self.project_id }
+
+    pub fn relative_repository_path(&self) -> String {
+        format!("projects/{}/repository", self.project_id)
+    }
+}
+
+#[cfg(test)]
+mod project_storage_tests {
+    use super::*;
+
+    #[test]
+    fn numeric_layout_rejects_nonpositive_ids() {
+        assert_eq!(ProjectStorageLocation::new(0), None);
+        assert_eq!(ProjectStorageLocation::new(-1), None);
+        let location = ProjectStorageLocation::new(42).unwrap();
+        assert_eq!(location.project_id(), 42);
+        assert_eq!(location.relative_repository_path(), "projects/42/repository");
+    }
+}
+
+/// Candidate metadata for registry review, not a completion receipt.
+/// The controller must independently verify every field and authorize publication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistrationCandidate {
+    observation: AcquisitionObservation,
+    location: ProjectStorageLocation,
+}
+
+impl RegistrationCandidate {
+    pub fn new(observation: AcquisitionObservation, location: ProjectStorageLocation) -> Self {
+        Self { observation, location }
+    }
+
+    pub fn project_id(&self) -> i64 { self.location.project_id() }
+    pub fn name(&self) -> &str { self.observation.identity().repository() }
+    pub fn remote_url(&self) -> String { self.observation.identity().canonical_url() }
+    pub fn relative_path(&self) -> String { self.location.relative_repository_path() }
+    pub fn branch(&self) -> Option<&str> { self.observation.branch() }
+    pub fn revision(&self) -> &str { self.observation.revision() }
+}
+
+#[cfg(test)]
+mod registration_candidate_tests {
+    use super::*;
+
+    #[test]
+    fn candidate_exposes_normalized_registry_metadata() {
+        let request = DownloadRequest::new("https://github.com/A/B.git", None).unwrap();
+        let revision = "a".repeat(40);
+        let observation = AcquisitionObservation::new(&request, Some("dev"), &revision).unwrap();
+        let candidate = RegistrationCandidate::new(observation, ProjectStorageLocation::new(42).unwrap());
+        assert_eq!(candidate.project_id(), 42);
+        assert_eq!(candidate.name(), "b");
+        assert_eq!(candidate.remote_url(), "https://github.com/a/b.git");
+        assert_eq!(candidate.relative_path(), "projects/42/repository");
+        assert_eq!(candidate.branch(), Some("dev"));
+        assert_eq!(candidate.revision(), revision.as_str());
+    }
+}
+
+#[cfg(test)]
+mod registration_review_tests {
+    use super::*;
+    #[test]
+    fn review_rejects_mismatch_and_cancelled_reservation() {
+        let a = DownloadRequest::new("https://github.com/a/b", None).unwrap();
+        let b = DownloadRequest::new("https://github.com/a/c", None).unwrap();
+        let revision = "a".repeat(40);
+        let observation = AcquisitionObservation::new(&a, None, &revision).unwrap();
+        let other = AcquisitionObservation::new(&b, None, &revision).unwrap();
+        let location = ProjectStorageLocation::new(42).unwrap();
+        let mut book = ReservationBook::default();
+        let reservation = book.reserve(&a, &[]).unwrap();
+        assert_eq!(book.review_registration(&reservation, other, location),
+            Err(ReservationError::InvalidOutcome));
+        assert!(book.review_registration(&reservation, observation.clone(), location).is_ok());
+        book.finish(&reservation, AcquisitionStatus::Cancelled).unwrap();
+        assert_eq!(book.review_registration(&reservation, observation, location),
+            Err(ReservationError::Stale));
+    }
+}
+
+#[cfg(test)]
+mod session_reservation_tests {
+    use super::*;
+    #[test]
+    fn session_and_branch_are_bound_to_reservation() {
+        let request = DownloadRequest::new("https://github.com/a/b", Some("dev")).unwrap();
+        let mut book = ReservationBook::default();
+        book.bind_session(2);
+        let old = book.reserve(&request, &[]).unwrap();
+        book.bind_session(4);
+        let current = book.reserve(&request, &[]).unwrap();
+        assert_ne!(old, current);
+        assert_ne!(old.staging_directory(), current.staging_directory());
+        let other = DownloadRequest::new("https://github.com/a/b", Some("main")).unwrap();
+        let observation = AcquisitionObservation::new(&other, Some("main"), &"a".repeat(40)).unwrap();
+        let location = ProjectStorageLocation::new(42).unwrap();
+        assert_eq!(book.review_registration(&old, observation.clone(), location), Err(ReservationError::Stale));
+        assert_eq!(book.review_registration(&current, observation, location), Err(ReservationError::InvalidOutcome));
+    }
+}
+
+
+/// Checks consistency of controller-collected Git observations. This does not
+/// authenticate the collector, establish provenance, or authorize registration.
+pub fn check_branch_observation(
+    request: &DownloadRequest,
+    symbolic_head: &str,
+    head_revision: &str,
+    remote_tracking_revision: &str,
+) -> Result<AcquisitionObservation, AcquisitionError> {
+    let branch = symbolic_head
+        .strip_prefix("refs/heads/")
+        .ok_or(AcquisitionError::InvalidBranch)?;
+    let head = AcquisitionObservation::new(request, Some(branch), head_revision)?;
+    let remote = AcquisitionObservation::new(request, Some(branch), remote_tracking_revision)?;
+    if head.revision() != remote.revision() {
+        return Err(AcquisitionError::InvalidRevision);
+    }
+    Ok(head)
+}
+
+#[cfg(test)]
+mod branch_observation_tests {
+    use super::*;
+
+    #[test]
+    fn requires_symbolic_branch_and_matching_tracking_revision() {
+        let request = DownloadRequest::new("https://github.com/a/b", Some("dev")).unwrap();
+        let revision = "a".repeat(40);
+        assert!(check_branch_observation(&request, "refs/heads/dev", &revision, &revision).is_ok());
+        for invalid in ["HEAD", "refs/tags/dev", "refs/heads/main", "refs/heads/"] {
+            assert_eq!(
+                check_branch_observation(&request, invalid, &revision, &revision),
+                Err(AcquisitionError::InvalidBranch)
+            );
+        }
+        assert_eq!(
+            check_branch_observation(&request, "refs/heads/dev", &revision, &"b".repeat(40)),
+            Err(AcquisitionError::InvalidRevision)
+        );
+    }
+
+    #[test]
+    fn default_branch_still_requires_symbolic_head() {
+        let request = DownloadRequest::new("https://github.com/a/b", None).unwrap();
+        let revision = "a".repeat(40);
+        assert!(check_branch_observation(&request, "refs/heads/main", &revision, &revision).is_ok());
+        assert!(check_branch_observation(&request, "HEAD", &revision, &revision).is_err());
+    }
+}
+
+
+/// Synthetic executor output. Never a receipt for real Git execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FixtureCloneOutcome {
+    Observed {
+        remote_url: String,
+        symbolic_head: String,
+        head_revision: String,
+        tracking_revision: String,
+    },
+    Cancelled,
+    TimedOut,
+    Failed,
+}
+
+/// Exercise the acquisition lifecycle without spawning processes or accessing
+/// storage. The controller must supply its own current reservation.
+impl ReservationBook {
+    pub(crate) fn apply_fixture_clone(
+        &mut self,
+        reservation: &StorageReservation,
+        outcome: FixtureCloneOutcome,
+        location: ProjectStorageLocation,
+    ) -> Result<Option<RegistrationCandidate>, ReservationError> {
+        if self.active.as_ref() != Some(reservation)
+            || self.status != Some(AcquisitionStatus::Reserved)
+        {
+            return Err(ReservationError::Stale);
+        }
+        match outcome {
+            FixtureCloneOutcome::Observed {
+                remote_url, symbolic_head, head_revision, tracking_revision,
+            } => {
+                let request = DownloadRequest::new(
+                    &remote_url, reservation.branch.as_deref(),
+                ).map_err(|_| ReservationError::InvalidOutcome)?;
+                if request.identity() != reservation.identity() {
+                    return Err(ReservationError::InvalidOutcome);
+                }
+                let observation = check_branch_observation(
+                    &request, &symbolic_head, &head_revision, &tracking_revision,
+                ).map_err(|_| ReservationError::InvalidOutcome)?;
+                self.review_registration(reservation, observation, location).map(Some)
+            }
+            other => {
+                let status = match other {
+                    FixtureCloneOutcome::Cancelled => AcquisitionStatus::Cancelled,
+                    FixtureCloneOutcome::TimedOut => AcquisitionStatus::TimedOut,
+                    FixtureCloneOutcome::Failed => AcquisitionStatus::Failed,
+                    FixtureCloneOutcome::Observed { .. } => return Err(ReservationError::InvalidOutcome),
+                };
+                self.finish(reservation, status)?;
+                Ok(None)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fixture_clone_tests {
+    use super::*;
+
+    fn observed(url: &str) -> FixtureCloneOutcome {
+        FixtureCloneOutcome::Observed {
+            remote_url: url.to_owned(),
+            symbolic_head: "refs/heads/dev".to_owned(),
+            head_revision: "a".repeat(40),
+            tracking_revision: "a".repeat(40),
+        }
+    }
+
+    #[test]
+    fn fixture_result_is_bound_to_current_reservation() {
+        let request = DownloadRequest::new("https://github.com/a/b", Some("dev")).unwrap();
+        let mut book = ReservationBook::default();
+        let reservation = book.reserve(&request, &[]).unwrap();
+        let location = ProjectStorageLocation::new(42).unwrap();
+        assert_eq!(
+            book.apply_fixture_clone(&reservation, observed("https://github.com/a/c"), location),
+            Err(ReservationError::InvalidOutcome)
+        );
+        let candidate = book.apply_fixture_clone(
+            &reservation, observed("https://github.com/a/b"), location,
+        ).unwrap().unwrap();
+        assert_eq!(candidate.relative_path(), "projects/42/repository");
+        assert_eq!(book.apply_fixture_clone(
+            &reservation, FixtureCloneOutcome::Cancelled, location,
+        ), Ok(None));
+        assert_eq!(
+            book.apply_fixture_clone(&reservation, observed("https://github.com/a/b"), location),
+            Err(ReservationError::Stale)
+        );
     }
 }
