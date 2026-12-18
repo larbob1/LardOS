@@ -574,6 +574,55 @@ impl Engine {
         }
     }
 
+    /// Export a tested and explicitly approved candidate to LardOS's private
+    /// portable storage. Never overwrite or modify the selected Git checkout.
+    /// This file is inert review material, not an executable or applied patch.
+    pub fn export_candidate(&self, job: u64) -> Result<String, String> {
+        use std::fs::{self, DirBuilder, OpenOptions};
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let mut c = self.controller();
+        c.check_approval(job, Stage::Approved, state::APPROVAL_SECONDS)?;
+        if c.active.is_some() { return Err("Wait for the isolated build to finish".into()); }
+        let candidate = c.candidate.clone().ok_or("No staged candidate")?;
+        if candidate.job != job || !candidate.approved
+            || !candidate.result.as_ref().is_some_and(|result|
+                result.starts_with("Isolated single-file Rust checks passed:"))
+        {
+            return Err("A passing owner-approved isolated check is required".into());
+        }
+        if Self::candidate_base(&mut c, candidate.project, &candidate.path)? != candidate.original {
+            return Err("Original project changed; export denied".into());
+        }
+        c.journal.headroom()?;
+        c.journal.check()?;
+        let root = c.portable_root.join(".lardos-supervised");
+        let name = format!("candidate-{job}");
+        let destination = root.join(&name);
+        DirBuilder::new().mode(0o700).create(&destination)
+            .map_err(|_| "Candidate export exists or could not be created".to_owned())?;
+        let mut source = OpenOptions::new().write(true).create_new(true)
+            .mode(0o600).open(destination.join("candidate.rs"))
+            .map_err(|_| "Candidate export unavailable".to_owned())?;
+        source.write_all(candidate.source.as_bytes())
+            .and_then(|_| source.sync_all())
+            .map_err(|_| "Candidate export write failed".to_owned())?;
+        let note = format!(
+            "Project ID: {}\nOriginal relative file: {}\nSource: candidate.rs\nOriginal checkout: unchanged\nIsolation result: {}\n",
+            candidate.project, candidate.path, candidate.result.unwrap_or_default()
+        );
+        let mut manifest = OpenOptions::new().write(true).create_new(true)
+            .mode(0o600).open(destination.join("review.txt"))
+            .map_err(|_| "Candidate manifest unavailable".to_owned())?;
+        manifest.write_all(note.as_bytes())
+            .and_then(|_| manifest.sync_all())
+            .map_err(|_| "Candidate manifest write failed".to_owned())?;
+        fs::File::open(&destination).and_then(|file| file.sync_all())
+            .and_then(|_| fs::File::open(&root)?.sync_all())
+            .map_err(|_| "Candidate export durability unconfirmed".to_owned())?;
+        Ok(format!("Approved candidate exported to .lardos-supervised/{name}/candidate.rs; original repository unchanged."))
+    }
+
     pub fn candidate_report(&self, job: u64) -> Result<String, String> {
         let mut c = self.controller();
         c.check_approval(job, Stage::Approved, state::APPROVAL_SECONDS)?;
