@@ -157,6 +157,37 @@ impl Session {
         }
     }
 
+    /// Display-only fixture registry paging. The controller remains the
+    /// source of records; no repository path or authorization is returned.
+    pub(super) fn registered_fixture_tiles(&self) -> Result<Vec<(i64, String, String)>, String> {
+        let controller = self.controller.as_ref().ok_or("Controller unavailable")?;
+        let mut rows = Vec::new();
+        let mut after = 0_u64;
+        for _ in 0..16 {
+            let page = controller.registered_fixture_project_tiles(after)?;
+            if page.is_empty() { return Ok(rows); }
+            let mut count = 0;
+            for line in page.lines() {
+                let mut parts = line.split('\t');
+                let id = parts.next().ok_or("Invalid registry row")?
+                    .parse::<i64>().map_err(|_| "Invalid registry ID")?;
+                let name = parts.next().ok_or("Invalid registry row")?;
+                let status = parts.next().ok_or("Invalid registry row")?;
+                if parts.next().is_some() || id <= 0 || id as u64 <= after
+                    || name.is_empty() || name.len() > 256
+                    || [name, status].iter().any(|v| v.chars().any(char::is_control))
+                {
+                    return Err("Invalid or stale registry page".into());
+                }
+                after = id as u64;
+                rows.push((id, name.to_owned(), status.to_owned()));
+                count += 1;
+            }
+            if count < 16 { return Ok(rows); }
+        }
+        Err("Registry exceeds the bounded desktop view".into())
+    }
+
     pub(super) fn switch_editor(&self) -> Option<Message> {
         let id = self.snapshot.as_ref()?.id;
         let clean = match &self.source {
