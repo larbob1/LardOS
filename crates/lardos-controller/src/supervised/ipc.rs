@@ -656,10 +656,9 @@ fn serve(mut stream: Channel, engine: Engine, parent: Option<i32>) -> io::Result
         }
         Ok(())
     })();
-    if matches!(
-        engine.snapshot().stage,
-        Stage::Approved | Stage::Running | Stage::Verifying
-    ) {
+    if !matches!(engine.snapshot().stage, Stage::Stopped | Stage::Incident) {
+        // A clean transport close is a durable Stop even when no job was
+        // running. Only a crash or interrupted write needs incident review.
         let _ = engine.stop();
     }
     if let Some(thread) = worker {
