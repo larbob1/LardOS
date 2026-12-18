@@ -121,7 +121,7 @@ impl App {
     fn with_controller(result: Result<Supervisor, String>) -> (Self, Task<Message>) {
         let session = Session::new(result);
         let loading = !session.stopped();
-        let app = Self {
+        let mut app = Self {
             page: Page::Workspace,
             project_snapshot: project_binding::fixture_snapshot(),
             registered_projects: RegisteredProjects::default(),
@@ -138,12 +138,40 @@ impl App {
             focus: false,
             size: iced::Size::new(1440.0, 900.0),
         };
+        app.refresh_registered_projects();
         let task = if loading {
             Self::models_task()
         } else {
             Task::none()
         };
         (app, task)
+    }
+
+    fn refresh_registered_projects(&mut self) {
+        let Some(epoch) = self.registered_projects.connection_epoch() else { return; };
+        match self.session.registered_fixture_tiles() {
+            Ok(rows) => {
+                let tiles = rows.into_iter().map(|(id, name, status)| ProjectTile {
+                    id: project_binding::ProjectId::from_registered(id),
+                    name,
+                    scope: "Local".into(),
+                    status,
+                    progress_percent: None,
+                }).collect();
+                let snapshot = ProjectSnapshot {
+                    revision: 0,
+                    projects: ProjectList::Ready(tiles),
+                };
+                if !self.registered_projects.refresh_for_connection(epoch, snapshot) {
+                    self.messages.push(("LardOS".into(),
+                        "Controller registry response was rejected; no project was opened.".into()));
+                }
+            }
+            Err(error) => {
+                self.registered_projects.disconnect();
+                self.messages.push(("LardOS".into(), format!("Local Projects unavailable: {error}")));
+            }
+        }
     }
 
     fn models_task() -> Task<Message> {
@@ -192,6 +220,9 @@ impl App {
                 }
             }
             Message::Navigate(page) => {
+                if page == Page::Projects {
+                    self.refresh_registered_projects();
+                }
                 self.page = page;
                 if page != Page::Workspace {
                     self.focus = false;
