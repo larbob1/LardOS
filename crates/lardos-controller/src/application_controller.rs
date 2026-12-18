@@ -370,10 +370,11 @@ impl ApplicationController {
         Ok(self.store.register_fixture_repository(metadata, now)?)
     }
 
-    /// Owner-only bounded metadata listing; no repository handle is returned.
+    /// Owner-only bounded metadata listing, including while safely stopped.
+    /// A stopped controller must still show saved projects for recovery;
+    /// listing is not activation and returns no repository handles.
     pub fn registered_fixture_projects_after(&self, actor: MockRole, after: i64) -> Result<Vec<crate::local_projects::LocalProject>> {
         Self::owner(actor)?;
-        self.require_ready()?;
         Ok(self.store.registered_projects_after(after)?)
     }
 
