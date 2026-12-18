@@ -318,6 +318,20 @@ impl RegisteredProjects {
         let Some(request) = self.latest.as_ref().and_then(|s| s.request_open(id)) else {
             return SelectionStatus::UnknownProject;
         };
+        // Never dispatch a click using only a cached presentation snapshot.
+        // Re-fetch the controller view, reject stale revisions and identity
+        // changes, and let the controller independently authorize the open.
+        let current = binding.snapshot();
+        if current.revision != request.observed_revision {
+            return SelectionStatus::SnapshotUnavailable;
+        }
+        match &current.projects {
+            ProjectList::Ready(tiles)
+                if tiles.len() <= 256
+                    && tiles.iter().filter(|tile| &tile.id == id).count() == 1
+                    && tiles.iter().all(|tile| tile.id.registered_id().is_some()) => {}
+            _ => return SelectionStatus::SnapshotUnavailable,
+        }
         match binding.open(request) {
             OpenOutcome::Confirmed(confirmed) if &confirmed == id => SelectionStatus::Confirmed(confirmed),
             OpenOutcome::Confirmed(_) => SelectionStatus::MismatchedConfirmation,
@@ -334,11 +348,12 @@ mod selection_tests {
     struct FixtureBinding {
         outcome: OpenOutcome,
         calls: usize,
+        snapshot: ProjectSnapshot,
     }
 
     impl ProjectBinding for FixtureBinding {
         fn snapshot(&mut self) -> ProjectSnapshot {
-            registered_test_snapshot()
+            self.snapshot.clone()
         }
 
         fn open(&mut self, _: OpenProject) -> OpenOutcome {
@@ -359,6 +374,7 @@ mod selection_tests {
         let mut binding = FixtureBinding {
             outcome: OpenOutcome::Confirmed(ProjectId("different".into())),
             calls: 0,
+            snapshot: registered_test_snapshot(),
         };
         assert_eq!(state.open_confirmed(&mut binding, &id), None);
         binding.outcome = OpenOutcome::Rejected;
@@ -367,6 +383,9 @@ mod selection_tests {
         assert_eq!(state.open_confirmed(&mut binding, &id), Some(id.clone()));
         state.registration_committed(1);
         assert_eq!(state.open_confirmed(&mut binding, &id), None);
+        assert_eq!(binding.calls, 3);
+        binding.snapshot.revision += 1;
+        assert_eq!(state.selection_status(&mut binding, &id), SelectionStatus::SnapshotUnavailable);
         assert_eq!(binding.calls, 3);
     }
 }
