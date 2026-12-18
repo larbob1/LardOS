@@ -154,6 +154,11 @@ impl Controller {
             Stage::Idle if self.state.stage == Stage::Stopped => {
                 self.app.restart_fixture(MockRole::Owner, false)
             }
+            Stage::Idle if self.state.stage == Stage::Incident => {
+                // Only Engine::recover can emit this transition after an
+                // explicit foreground acknowledgement and cleanup preflight.
+                self.app.restart_fixture(MockRole::Owner, true)
+            }
             _ => Ok(()),
         };
         if transition.is_err() && next.stage == Stage::Idle {
@@ -264,11 +269,23 @@ impl Engine {
         // registry. Active leases remain ephemeral across a restart.
         let mut app = ApplicationController::open_supervised_fixture(parent)
             .map_err(|_| LOCKED)?;
-        match state.stage {
-            Stage::Stopped => {}
-            Stage::Incident => app.stop(MockRole::Owner, true).map_err(|_| LOCKED)?,
-            _ => app.restart_fixture(MockRole::Owner, false).map_err(|_| LOCKED)?,
-        }
+        // An armed latch on disk is evidence of an interrupted process.
+        // Never auto-resume or silently assert that a human reviewed it.
+        let needs_review = match state.stage {
+            Stage::Stopped => false,
+            Stage::Incident => {
+                app.stop(MockRole::Owner, true).map_err(|_| LOCKED)?;
+                false
+            }
+            _ => {
+                if app.restart_fixture(MockRole::Owner, false).is_ok() {
+                    false
+                } else {
+                    app.stop(MockRole::Owner, true).map_err(|_| LOCKED)?;
+                    true
+                }
+            }
+        };
         let mut c = Controller {
             app,
             portable_root: parent.to_path_buf(),
@@ -282,6 +299,11 @@ impl Engine {
             active: None,
         };
         let id = c.state.id;
+        if needs_review {
+            c.record(id, Action::Incident(
+                "Interrupted portable session. Inspect cleanup, then explicitly acknowledge recovery.".into(),
+            ))?;
+        }
         match c.state.stage {
             Stage::Stopped if c.state.draining => c.record(id, Action::Incident(ABORTED.into()))?,
             Stage::Running | Stage::Verifying => c.record(id, Action::Incident(ABORTED.into()))?,
@@ -829,6 +851,23 @@ impl Engine {
                 return Err(e.into());
             }
         }
+        Ok(())
+    }
+
+    /// Owner acknowledgement of a previously interrupted session. Unlike a
+    /// normal reset, this requires the journal to be in Incident and refuses
+    /// to proceed until prior isolated process cleanup is confirmed.
+    pub fn recover(&self, id: u64) -> Result<(), String> {
+        let mut c = self.controller();
+        if c.state.stage != Stage::Incident || c.state.id != id {
+            return Err("No recoverable incident at this revision".into());
+        }
+        c.journal.check()?;
+        if c.active.is_some() || isolation::cleanup_unconfirmed() {
+            return Err("Cannot verify prior job cleanup".into());
+        }
+        c.journal.headroom()?;
+        c.record(id, Action::Recover)?;
         Ok(())
     }
 
