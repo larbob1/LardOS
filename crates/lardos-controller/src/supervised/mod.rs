@@ -426,6 +426,27 @@ impl Engine {
         Ok(current)
     }
 
+    fn registered_row(
+        c: &Controller, project: i64,
+    ) -> Result<crate::local_projects::LocalProject, String> {
+        if project <= 0 { return Err("Invalid registered project ID".into()); }
+        c.app.registered_fixture_projects_after(MockRole::Owner, project - 1)
+            .map_err(|_| LOCKED.to_owned())?.into_iter().next()
+            .filter(|row| row.id == project)
+            .ok_or("Registered project not found".into())
+    }
+
+    /// Recheck the actual pinned active checkout and the registry's Git HEAD
+    /// before accepting reads, candidate proposals or isolated check evidence.
+    fn verify_active_repository(c: &Controller, project: i64) -> Result<(), String> {
+        let row = Self::registered_row(c, project)?;
+        let context = c.app.fixture_project_context(MockRole::Lead, project)
+            .map_err(|_| "Project context revoked".to_owned())?;
+        let directory = c.app.pinned_fixture_context_repository(MockRole::Lead, &context)
+            .map_err(|_| "Pinned repository unavailable".to_owned())?;
+        checkout_identity::verify(&directory, &row.repository)
+    }
+
     /// A foreground owner click may activate one already registered repository
     /// for a bounded read-only fixture session. Model messages cannot call this.
     pub fn approve_registered(&self, id: u64, project: i64) -> Result<(), String> {
@@ -435,11 +456,10 @@ impl Engine {
         if project <= 0 || c.state.stage != Stage::Selected || c.state.id != id {
             return Err(STALE.into());
         }
-        let row = c.app.registered_fixture_projects_after(MockRole::Owner, project - 1)
-            .map_err(|_| LOCKED.to_owned())?.into_iter().next()
-            .filter(|row| row.id == project).ok_or("Registered project not found")?;
+        let row = Self::registered_row(&c, project)?;
         row.repository.validate_syntax().map_err(|_| LOCKED.to_owned())?;
         let directory = Self::portable_repository(&c.portable_root, &row.repository.relative_path)?;
+        checkout_identity::verify(&directory, &row.repository)?;
         c.record(id, Action::Approve(Mode::Rehearsal))?;
         if c.app.select_fixture_project_context(
             MockRole::Owner, project, directory,
@@ -453,6 +473,10 @@ impl Engine {
         // this authorization for an approved build job.
         c.admission = Some((id, project, 0));
         c.foreground_context = None;
+        if let Err(reason) = Self::verify_active_repository(&c, project) {
+            c.incident();
+            return Err(reason);
+        }
         Ok(())
     }
 
@@ -472,7 +496,8 @@ impl Engine {
             ) {
             return Err("Invalid Git branch or revision for active project context".into());
         }
-        let _root = Self::portable_repository(&c.portable_root, &metadata.relative_path)?;
+        let root = Self::portable_repository(&c.portable_root, &metadata.relative_path)?;
+        checkout_identity::verify(&root, metadata)?;
         let timestamp = i64::try_from(now()?).map_err(|_| LOCKED.to_owned())?;
         c.app.register_fixture_repository(MockRole::Owner, metadata, timestamp)
             .map_err(|_| "Repository registration denied or duplicate".to_owned())
@@ -482,6 +507,7 @@ impl Engine {
     /// repository tool channel as local AI. Never trust a submitted base hash.
     fn candidate_base(c: &mut Controller, project: i64, path: &str) -> Result<String, String> {
         use crate::tool_proposal::{repository_request_json, ToolProposal};
+        Self::verify_active_repository(c, project)?;
         let context = c.app.fixture_project_context(MockRole::Lead, project)
             .map_err(|_| "Project context revoked".to_owned())?;
         let request = repository_request_json(&ToolProposal::ReadFile { path: path.into() })
@@ -662,6 +688,7 @@ impl Engine {
         let mut c = self.controller();
         c.check_approval(id, Stage::Approved, state::APPROVAL_SECONDS)?;
         let (_, project, _) = c.admission.ok_or(LOCKED)?;
+        Self::verify_active_repository(&c, project)?;
         let context = c.app.fixture_project_context(MockRole::Lead, project)
             .map_err(|_| "Project context unavailable".to_owned())?;
         if c.foreground_context.is_some() {
