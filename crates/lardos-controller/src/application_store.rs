@@ -13,6 +13,7 @@ const SCHEMA_5: &str = include_str!("../migrations/0005_fixture_review.sql");
 const SCHEMA_7: &str = include_str!("../migrations/0007_local_projects.sql");
 const SCHEMA_8: &str = include_str!("../migrations/0008_supervised_candidate_drafts.sql");
 const SCHEMA_9: &str = include_str!("../migrations/0009_registry_revision.sql");
+const SCHEMA_10: &str = include_str!("../migrations/0010_sync_recovery.sql");
 const SCHEMA_6: &str = include_str!("../migrations/0006_fixture_proposals.sql");
 const MAX_ROWS: i64 = 100;
 
@@ -227,6 +228,7 @@ impl ApplicationStore {
                 (6, SCHEMA_7),
                 (7, SCHEMA_8),
                 (8, SCHEMA_9),
+                (9, SCHEMA_10),
             ] {
                 let actual: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
                 if actual != version {
@@ -244,6 +246,10 @@ impl ApplicationStore {
             } else if existing == 8 {
                 db.execute_batch(SCHEMA_9)?;
             }
+            let current: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            if current == 9 {
+                db.execute_batch(SCHEMA_10)?;
+            }
         }
         let integrity: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
         let orphan: bool = db.query_row(
@@ -254,7 +260,7 @@ impl ApplicationStore {
         }
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         let foreign_keys: i64 = db.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
-        if version != 9 || foreign_keys != 1 {
+        if version != 10 || foreign_keys != 1 {
             return Err(StoreError::InvalidSchema);
         }
         let store = Self { db };
