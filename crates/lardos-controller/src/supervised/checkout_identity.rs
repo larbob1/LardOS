@@ -54,8 +54,9 @@ fn valid_revision(value: &str) -> bool {
         && !value.bytes().all(|b| b == b'0')
 }
 
-pub(super) fn verify(root: &File, expected: &RepositoryMetadata) -> Result<(), String> {
-    expected.validate_syntax().map_err(|_| BAD.to_owned())?;
+/// Discover the actual checked-out branch and commit through pinned,
+/// no-follow descriptors. This does not consult Git config or execute Git.
+pub(super) fn describe(root: &File) -> Result<(Option<String>, String), String> {
     let git = File::from(openat(
         root, ".git",
         OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
@@ -70,36 +71,42 @@ pub(super) fn verify(root: &File, expected: &RepositoryMetadata) -> Result<(), S
     }
     let head = checked_open(&git, "HEAD", 256)?;
     let head = head.trim_end_matches('\n');
-    let revision = if let Some(reference) = head.strip_prefix("ref: ") {
-        let branch = reference.strip_prefix("refs/heads/").ok_or(BAD)?;
-        if branch.is_empty() || branch.len() > 255 ||
-            branch.split('/').any(|part| part.is_empty() || part.starts_with('.')
+    let (branch, revision) = if let Some(reference) = head.strip_prefix("ref: ") {
+        let name = reference.strip_prefix("refs/heads/").ok_or(BAD)?;
+        if name.is_empty() || name.len() > 255
+            || name.split('/').any(|part| part.is_empty() || part.starts_with('.')
                 || part == ".." || !part.bytes().all(|b|
                     b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))) {
             return Err(BAD.into());
         }
-        if expected.branch.as_deref().is_some_and(|given| given != branch) {
-            return Err("Saved Git branch does not match checkout HEAD".into());
-        }
-        let path = format!("refs/heads/{branch}");
-        match checked_open(&git, &path, 256) {
+        let path = format!("refs/heads/{name}");
+        let revision = match checked_open(&git, &path, 256) {
             Ok(value) => value.trim_end_matches('\n').to_owned(),
             Err(_) => {
                 let packed = checked_open(&git, "packed-refs", 4 * 1024 * 1024)?;
                 let mut values = packed.lines().filter_map(|line|
-                    line.split_once(' ').filter(|(_, name)| *name == path)
+                    line.split_once(' ').filter(|(_, target)| *target == path)
                         .map(|(oid, _)| oid));
-                let value = values.next().ok_or(BAD)?.to_owned();
+                let result = values.next().ok_or(BAD)?.to_owned();
                 if values.next().is_some() { return Err(BAD.into()); }
-                value
+                result
             }
-        }
+        };
+        (Some(name.to_owned()), revision)
     } else {
-        if expected.branch.is_some() { return Err(BAD.into()); }
-        head.to_owned()
+        (None, head.to_owned())
     };
-    if !valid_revision(&revision)
-        || !revision.eq_ignore_ascii_case(&expected.revision) {
+    if !valid_revision(&revision) { return Err(BAD.into()); }
+    Ok((branch, revision.to_ascii_lowercase()))
+}
+
+pub(super) fn verify(root: &File, expected: &RepositoryMetadata) -> Result<(), String> {
+    expected.validate_syntax().map_err(|_| BAD.to_owned())?;
+    let (branch, revision) = describe(root)?;
+    if expected.branch.as_ref().is_some_and(|given| branch.as_ref() != Some(given)) {
+        return Err("Saved Git branch does not match checkout HEAD".into());
+    }
+    if !revision.eq_ignore_ascii_case(&expected.revision) {
         return Err("Saved Git revision does not match checkout HEAD".into());
     }
     Ok(())
