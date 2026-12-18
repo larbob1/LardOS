@@ -352,18 +352,14 @@ impl App {
                     self.messages.push(("LardOS".into(), match result { Ok(message) => message, Err(error) => error }));
                     return iced::widget::operation::snap_to_end("chat-history");
                 }
-                // Explicit user action in the existing chat; no model output can
-                // select or replace the repository.
-                if let Some(path) = self.input.trim().strip_prefix("/repo ") {
-                    let path = path.trim().to_owned();
-                    let result = self.session.select_repository(std::path::Path::new(&path));
+                // Unregistered absolute-path selection is no longer part of
+                // the production desktop path. The controller must resolve
+                // every active repository from its persistent ID.
+                if self.input.trim().starts_with("/repo ") {
+                    self.messages.push(("LardOS".into(),
+                        "Direct-path selection is disabled. Register a portable checkout with /register and open it from Local Projects.".into()));
                     self.input.clear();
                     self.editor = text_editor::Content::new();
-                    self.messages.push(("You".into(), format!("/repo {path}")));
-                    self.messages.push(("LardOS".into(), match result {
-                        Ok(()) => "Repository selected for read-only foreground chat. Ollama server network isolation and server-side cancellation are not verified.".into(),
-                        Err(error) => error,
-                    }));
                     return iced::widget::operation::snap_to_end("chat-history");
                 }
                 // Foreground review actions never originate in model output.
