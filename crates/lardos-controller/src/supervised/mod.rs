@@ -4,6 +4,7 @@
 mod ipc;
 pub use ipc::{handle_service_request, Supervisor};
 mod isolation;
+mod checkout_identity;
 mod journal;
 pub mod providers;
 mod repository;
