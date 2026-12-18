@@ -221,6 +221,14 @@ impl RegisteredProjects {
         }
     }
 
+    /// Display generation only. Opening still requires the controller to
+    /// revalidate its own committed registry and the pinned Git checkout.
+    pub(crate) fn observed_revision(&self) -> Option<u64> {
+        if !self.available { return None; }
+        self.latest.as_ref().map(|snapshot| snapshot.revision)
+            .filter(|revision| *revision > 0)
+    }
+
     pub(crate) fn visible(&self) -> &[ProjectTile] {
         if self.available {
             if let Some(ProjectSnapshot { projects: ProjectList::Ready(tiles), .. }) = &self.latest {
