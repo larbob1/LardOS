@@ -246,7 +246,10 @@ impl Engine {
     /// There is no API to import a repository or select an arbitrary file.
     pub fn open_in(parent: &Path) -> Result<Self, String> {
         let (journal, state) = Journal::open(parent)?;
-        let mut app = ApplicationController::new_fixture().map_err(|_| LOCKED)?;
+        // The same journal lock protects a fixed-name persistent SQLite
+        // registry. Active leases remain ephemeral across a restart.
+        let mut app = ApplicationController::open_supervised_fixture(parent)
+            .map_err(|_| LOCKED)?;
         match state.stage {
             Stage::Stopped => {}
             Stage::Incident => app.stop(MockRole::Owner, true).map_err(|_| LOCKED)?,
