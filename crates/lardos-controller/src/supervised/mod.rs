@@ -5,6 +5,7 @@ mod ipc;
 pub use ipc::{handle_service_request, Supervisor};
 mod isolation;
 mod checkout_identity;
+mod review_diff;
 mod journal;
 pub mod providers;
 mod repository;
@@ -534,6 +535,7 @@ impl Engine {
             return Err("Only single-file Rust candidates up to 4096 bytes are supported".into());
         }
         let original = Self::candidate_base(&mut c, project, &path)?;
+        review_diff::replacement(&path, &original, &patch)?;
         let record = Self::registered_row(&c, project)?;
         let timestamp = i64::try_from(now()?).map_err(|_| LOCKED.to_owned())?;
         c.app.save_supervised_fixture_draft(
@@ -674,26 +676,31 @@ impl Engine {
         let destination = root.join(&name);
         DirBuilder::new().mode(0o700).create(&destination)
             .map_err(|_| "Candidate export exists or could not be created".to_owned())?;
-        let mut source = OpenOptions::new().write(true).create_new(true)
-            .mode(0o600).open(destination.join("candidate.rs"))
-            .map_err(|_| "Candidate export unavailable".to_owned())?;
-        source.write_all(candidate.source.as_bytes())
-            .and_then(|_| source.sync_all())
-            .map_err(|_| "Candidate export write failed".to_owned())?;
+        let patch = review_diff::replacement(
+            &candidate.path, &candidate.original, &candidate.source,
+        )?;
+        let record = Self::registered_row(&c, candidate.project)?;
         let note = format!(
-            "Project ID: {}\nOriginal relative file: {}\nSource: candidate.rs\nOriginal checkout: unchanged\nIsolation result: {}\n",
-            candidate.project, candidate.path, candidate.result.unwrap_or_default()
+            "Project ID: {}\nRegistered Git revision: {}\nOriginal relative file: {}\nCandidate: candidate.rs\nOriginal: original.rs\nReview-only diff: change.patch\nOriginal checkout: unchanged\nIsolation result: {}\n",
+            candidate.project, record.repository.revision, candidate.path,
+            candidate.result.unwrap_or_default(),
         );
-        let mut manifest = OpenOptions::new().write(true).create_new(true)
-            .mode(0o600).open(destination.join("review.txt"))
-            .map_err(|_| "Candidate manifest unavailable".to_owned())?;
-        manifest.write_all(note.as_bytes())
-            .and_then(|_| manifest.sync_all())
-            .map_err(|_| "Candidate manifest write failed".to_owned())?;
+        let save = |name: &str, content: &str| -> Result<(), String> {
+            let mut file = OpenOptions::new().write(true).create_new(true)
+                .mode(0o600).open(destination.join(name))
+                .map_err(|_| "Candidate export unavailable".to_owned())?;
+            file.write_all(content.as_bytes())
+                .and_then(|_| file.sync_all())
+                .map_err(|_| "Candidate export durability unconfirmed".to_owned())
+        };
+        save("original.rs", &candidate.original)?;
+        save("candidate.rs", &candidate.source)?;
+        save("change.patch", &patch)?;
+        save("review.txt", &note)?;
         fs::File::open(&destination).and_then(|file| file.sync_all())
             .and_then(|_| fs::File::open(&root)?.sync_all())
             .map_err(|_| "Candidate export durability unconfirmed".to_owned())?;
-        Ok(format!("Approved candidate exported to .lardos-supervised/{name}/candidate.rs; original repository unchanged."))
+        Ok(format!("Approved candidate exported to .lardos-supervised/{name}/ with candidate.rs, original.rs, change.patch and review.txt. Original repository unchanged."))
     }
 
     pub fn candidate_report(&self, job: u64) -> Result<String, String> {
