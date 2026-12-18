@@ -322,7 +322,9 @@ impl RegisteredProjects {
         // Re-fetch the controller view, reject stale revisions and identity
         // changes, and let the controller independently authorize the open.
         let current = binding.snapshot();
-        if current.revision != request.observed_revision {
+        if current.revision != request.observed_revision
+            || self.latest.as_ref() != Some(&current)
+        {
             return SelectionStatus::SnapshotUnavailable;
         }
         match &current.projects {
@@ -385,6 +387,12 @@ mod selection_tests {
         assert_eq!(state.open_confirmed(&mut binding, &id), None);
         assert_eq!(binding.calls, 3);
         binding.snapshot.revision += 1;
+        assert_eq!(state.selection_status(&mut binding, &id), SelectionStatus::SnapshotUnavailable);
+        assert_eq!(binding.calls, 3);
+        binding.snapshot.revision -= 1;
+        if let ProjectList::Ready(tiles) = &mut binding.snapshot.projects {
+            tiles[0].name = "Changed without revision".into();
+        }
         assert_eq!(state.selection_status(&mut binding, &id), SelectionStatus::SnapshotUnavailable);
         assert_eq!(binding.calls, 3);
     }
