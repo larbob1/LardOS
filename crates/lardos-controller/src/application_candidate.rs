@@ -14,7 +14,7 @@ pub use lardos_controller::repository_sync;
 pub use lardos_controller::tool_proposal;
 
 pub use fixture_disk::DisposableFixture;
-pub use application_controller::{ApplicationController, ControllerError, DraftReview, FixtureStatus, Result, ReviewStage};
+pub use application_controller::{ApplicationController, ControllerError, DraftReview, FixtureRepositoryTicket, FixtureStatus, Result, ReviewStage};
 pub use application_store::{
     Assignment, AttemptState, HistoryEntry, MemoryKind, MemoryRecord, Outcome, Project, StoreError,
     Task, Worker,
