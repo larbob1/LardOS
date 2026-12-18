@@ -376,6 +376,16 @@ impl Supervisor {
         ).map(drop)
     }
 
+    /// Discover and persist the checked-out commit of an already local clone.
+    /// Only an explicit foreground owner request may enter this endpoint.
+    pub fn register_discovered_repository(
+        &self, name: &str, remote_url: &str, relative_path: &str,
+    ) -> Result<i64, String> {
+        let payload = format!("{name}\n{remote_url}\n{relative_path}");
+        self.repository_text_request("register-discovered", 0, &payload)?
+            .parse::<i64>().map_err(|_| BAD.into())
+    }
+
     /// Explicit owner registration. The model has no route to this method.
     pub fn register_portable_repository(
         &self, metadata: &crate::local_projects::RepositoryMetadata,
@@ -580,7 +590,7 @@ fn serve(mut stream: Channel, engine: Engine, parent: Option<i32>) -> io::Result
                 if matches!(action.as_str(),
                     "read-fixture-repository" | "read-fixture-context" |
                     "finish-fixture-context" | "activate-registered" |
-                    "register-portable-repository" | "stage-candidate")
+                    "register-portable-repository" | "register-discovered" | "stage-candidate")
                     || (matches!(action.as_str(),
                         "fixture-context-description" | "registered-fixture-project-tiles" |
                         "approve-candidate" | "discard-candidate" | "recover-candidate" |
@@ -589,7 +599,7 @@ fn serve(mut stream: Channel, engine: Engine, parent: Option<i32>) -> io::Result
                     let answer = id.parse::<u64>().map_err(|_| BAD.to_owned())
                         .and_then(|id| {
                             if matches!(action.as_str(), "activate-registered" | "register-portable-repository" |
-                                "stage-candidate" | "approve-candidate" | "discard-candidate" | "run-candidate")
+                                "register-discovered" | "stage-candidate" | "approve-candidate" | "discard-candidate" | "run-candidate")
                                 && worker.is_some() {
                                 Err("Controller job is already active".into())
                             } else if action == "stage-candidate" {
@@ -628,6 +638,13 @@ fn serve(mut stream: Channel, engine: Engine, parent: Option<i32>) -> io::Result
                                 let revision: u64 = revision.parse().map_err(|_| BAD)?;
                                 engine.approve_registered(id, project, revision)?;
                                 Ok("selected".into())
+                            } else if action == "register-discovered" {
+                                let parts: Vec<&str> = request.split('\n').collect();
+                                if id != 0 || parts.len() != 3 { Err(BAD.into()) } else {
+                                    engine.register_discovered_repository(
+                                        parts[0], parts[1], parts[2],
+                                    ).map(|id| id.to_string())
+                                }
                             } else if action == "register-portable-repository" {
                                 let parts: Vec<&str> = request.split('\n').collect();
                                 if id != 0 || parts.len() != 5 { Err(BAD.into()) } else {
