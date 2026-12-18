@@ -415,6 +415,17 @@ impl Session {
             .register_portable_repository(metadata)
     }
 
+    pub(super) fn register_discovered(
+        &mut self, name: &str, remote_url: &str, relative_path: &str,
+    ) -> Result<i64, String> {
+        if self.pending.is_some() || self.stopped()
+            || matches!(self.stage(), Stage::Running | Stage::Verifying) {
+            return Err("Controller must be idle to register a project".into());
+        }
+        self.controller.as_ref().ok_or("Controller unavailable")?
+            .register_discovered_repository(name, remote_url, relative_path)
+    }
+
     pub(super) fn repository_chat(&self) -> Option<(Supervisor, u64)> {
         let id = self.repository_chat?;
         if self.stage() != Stage::Approved || self.snapshot.as_ref()?.id != id {
