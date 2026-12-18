@@ -870,8 +870,12 @@ impl App {
                     icon_box(54.0),
                     column![
                         kicker("Active project"),
-                        bold(self.session.title(), 31),
-                        muted(self.session.subtitle(), 15)
+                        bold(self.active_project_name.as_deref().unwrap_or(self.session.title()), 31),
+                        muted(if self.active_project_name.is_some() && !self.session.shown {
+                            "Registered local repository • Supervised development"
+                        } else {
+                            self.session.subtitle()
+                        }, 15)
                     ],
                     Space::new().width(Fill),
                     pill(self.session.summary())
