@@ -472,6 +472,10 @@ impl Supervisor {
     pub fn stop(&self) -> Result<(), String> {
         self.request(&["stop"]).map(drop)
     }
+    pub fn recover(&self, id: u64) -> Result<(), String> {
+        self.request(&["recover", &id.to_string()]).map(drop)
+    }
+
     pub fn reset(&self, id: u64) -> Result<(), String> {
         self.request(&["reset", &id.to_string()]).map(drop)
     }
@@ -517,6 +521,7 @@ fn dispatch(
         }
         ["stop"] => engine.stop(),
         ["reset", _] => engine.reset(id()?),
+        ["recover", _] if worker.is_none() => engine.recover(id()?),
         ["start", _] if worker.is_none() => {
             let job = engine.begin(id()?)?;
             let controller = engine.clone();
