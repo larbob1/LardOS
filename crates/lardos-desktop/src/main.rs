@@ -286,13 +286,13 @@ impl App {
                 if !self.registered_projects.visible().iter().any(|tile| tile.id == id) {
                     return Task::none();
                 }
+                // A requested switch must never reuse the previous project's
+                // chat history, even when activation subsequently fails.
+                self.messages.clear();
+                self.input.clear();
+                self.editor = text_editor::Content::new();
                 match self.session.open_registered(project) {
                     Ok(()) => {
-                        // Never leak the previous project's conversation into
-                        // the newly selected repository's model context.
-                        self.messages.clear();
-                        self.input.clear();
-                        self.editor = text_editor::Content::new();
                         self.messages.push(("LardOS".into(),
                             "Registered repository activated. Local AI exploration is read-only and controller-scoped.".into()));
                         self.page = Page::Workspace;
