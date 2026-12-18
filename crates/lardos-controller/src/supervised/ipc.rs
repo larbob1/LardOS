@@ -358,6 +358,9 @@ impl Supervisor {
     pub fn candidate_report(&self, id: u64) -> Result<String, String> {
         self.repository_text_request("candidate-report", id, "")
     }
+    pub fn export_candidate(&self, id: u64) -> Result<String, String> {
+        self.repository_text_request("export-candidate", id, "")
+    }
 
     /// Activate an owner-selected registered ID after the controller has
     /// independently resolved and confined its stored repository path.
@@ -573,7 +576,8 @@ fn serve(mut stream: Channel, engine: Engine, parent: Option<i32>) -> io::Result
                     || (matches!(action.as_str(),
                         "fixture-context-description" | "registered-fixture-project-tiles" |
                         "approve-candidate" | "discard-candidate" |
-                        "run-candidate" | "candidate-report") && request.is_empty()) {
+                        "run-candidate" | "candidate-report" |
+                        "export-candidate") && request.is_empty()) {
                     let answer = id.parse::<u64>().map_err(|_| BAD.to_owned())
                         .and_then(|id| {
                             if matches!(action.as_str(), "activate-registered" | "register-portable-repository" |
@@ -588,6 +592,8 @@ fn serve(mut stream: Channel, engine: Engine, parent: Option<i32>) -> io::Result
                                 engine.discard_candidate(id)
                             } else if action == "candidate-report" {
                                 engine.candidate_report(id)
+                            } else if action == "export-candidate" {
+                                engine.export_candidate(id)
                             } else if action == "run-candidate" {
                                 let (cancel, source) = engine.begin_candidate_build(id)?;
                                 let controller = engine.clone();
