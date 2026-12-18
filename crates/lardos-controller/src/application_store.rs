@@ -12,6 +12,7 @@ const SCHEMA_4: &str = include_str!("../migrations/0004_fixture_controller.sql")
 const SCHEMA_5: &str = include_str!("../migrations/0005_fixture_review.sql");
 const SCHEMA_7: &str = include_str!("../migrations/0007_local_projects.sql");
 const SCHEMA_8: &str = include_str!("../migrations/0008_supervised_candidate_drafts.sql");
+const SCHEMA_9: &str = include_str!("../migrations/0009_registry_revision.sql");
 const SCHEMA_6: &str = include_str!("../migrations/0006_fixture_proposals.sql");
 const MAX_ROWS: i64 = 100;
 
@@ -225,6 +226,7 @@ impl ApplicationStore {
                 (5, SCHEMA_6),
                 (6, SCHEMA_7),
                 (7, SCHEMA_8),
+                (8, SCHEMA_9),
             ] {
                 let actual: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
                 if actual != version {
@@ -238,6 +240,9 @@ impl ApplicationStore {
             let existing: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
             if existing == 7 {
                 db.execute_batch(SCHEMA_8)?;
+                db.execute_batch(SCHEMA_9)?;
+            } else if existing == 8 {
+                db.execute_batch(SCHEMA_9)?;
             }
         }
         let integrity: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
@@ -249,7 +254,7 @@ impl ApplicationStore {
         }
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         let foreign_keys: i64 = db.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
-        if version != 8 || foreign_keys != 1 {
+        if version != 9 || foreign_keys != 1 {
             return Err(StoreError::InvalidSchema);
         }
         let store = Self { db };
@@ -317,6 +322,17 @@ impl ApplicationStore {
     }
 
     /// Bounded metadata snapshot; never grants filesystem authority.
+    /// An atomic registry mutation advances this durable revision through a
+    /// SQLite trigger. The caller must still revalidate authorization and HEAD.
+    pub(crate) fn registered_revision(&self) -> Result<u64> {
+        let version: i64 = self.db.query_row(
+            "SELECT revision FROM local_registry_revision WHERE singleton=1",
+            [], |row| row.get(0),
+        )?;
+        u64::try_from(version).ok().filter(|version| *version > 0)
+            .ok_or(StoreError::InvalidSchema)
+    }
+
     pub(crate) fn registered_projects_after(&self, after: i64) -> Result<Vec<crate::local_projects::LocalProject>> {
         use crate::local_projects::{LocalProject, RepositoryMetadata, RepositorySyncStatus};
         if after < 0 { return Err(StoreError::InvalidInput); }
