@@ -341,6 +341,24 @@ impl Supervisor {
         let path = path.to_str().ok_or(BAD)?;
         self.request(&["bind-fixture-repository", &id.to_string(), path]).map(drop)
     }
+    /// An inert local-model response becomes an in-memory candidate, never a
+    /// write to the selected repository. Execution requires a second owner act.
+    pub fn stage_candidate(&self, id: u64, proposal: &str) -> Result<String, String> {
+        self.repository_text_request("stage-candidate", id, proposal)
+    }
+    pub fn approve_candidate(&self, id: u64) -> Result<String, String> {
+        self.repository_text_request("approve-candidate", id, "")
+    }
+    pub fn discard_candidate(&self, id: u64) -> Result<String, String> {
+        self.repository_text_request("discard-candidate", id, "")
+    }
+    pub fn begin_candidate_build(&self, id: u64) -> Result<String, String> {
+        self.repository_text_request("run-candidate", id, "")
+    }
+    pub fn candidate_report(&self, id: u64) -> Result<String, String> {
+        self.repository_text_request("candidate-report", id, "")
+    }
+
     /// Activate an owner-selected registered ID after the controller has
     /// independently resolved and confined its stored repository path.
     pub fn activate_registered(&self, session: u64, project: i64) -> Result<(), String> {
@@ -540,13 +558,46 @@ fn serve(mut stream: Channel, engine: Engine, parent: Option<i32>) -> io::Result
                     .map_err(|_| io::Error::other(LOCKED))?;
             }
             if let [action, id, request] = fields.as_slice() {
-                if matches!(action.as_str(), "read-fixture-repository" | "read-fixture-context" | "finish-fixture-context" | "activate-registered" | "register-portable-repository")
-                    || ((action == "fixture-context-description" || action == "registered-fixture-project-tiles") && request.is_empty()) {
+                if matches!(action.as_str(),
+                    "read-fixture-repository" | "read-fixture-context" |
+                    "finish-fixture-context" | "activate-registered" |
+                    "register-portable-repository" | "stage-candidate")
+                    || (matches!(action.as_str(),
+                        "fixture-context-description" | "registered-fixture-project-tiles" |
+                        "approve-candidate" | "discard-candidate" |
+                        "run-candidate" | "candidate-report") && request.is_empty()) {
                     let answer = id.parse::<u64>().map_err(|_| BAD.to_owned())
                         .and_then(|id| {
-                            if matches!(action.as_str(), "activate-registered" | "register-portable-repository")
+                            if matches!(action.as_str(), "activate-registered" | "register-portable-repository" |
+                                "stage-candidate" | "approve-candidate" | "discard-candidate" | "run-candidate")
                                 && worker.is_some() {
-                                Err("Cannot change registered projects during a controller job".into())
+                                Err("Controller job is already active".into())
+                            } else if action == "stage-candidate" {
+                                engine.stage_candidate(id, request)
+                            } else if action == "approve-candidate" {
+                                engine.approve_candidate(id)
+                            } else if action == "discard-candidate" {
+                                engine.discard_candidate(id)
+                            } else if action == "candidate-report" {
+                                engine.candidate_report(id)
+                            } else if action == "run-candidate" {
+                                let (cancel, source) = engine.begin_candidate_build(id)?;
+                                let controller = engine.clone();
+                                let owned = Arc::clone(&cancel);
+                                match thread::Builder::new().spawn(move || {
+                                    let outcome = super::isolation::check_candidate_rust(&source, &owned);
+                                    controller.finish_candidate_build(id, &owned, outcome);
+                                }) {
+                                    Ok(handle) => {
+                                        *worker = Some(handle);
+                                        Ok("Isolated candidate build started; enter /result to inspect evidence.".into())
+                                    }
+                                    Err(_) => {
+                                        cancel.store(true, std::sync::atomic::Ordering::Release);
+                                        engine.finish_candidate_build(id, &cancel, Err("Launcher unavailable"));
+                                        Err("Could not start isolated build".into())
+                                    }
+                                }
                             } else if action == "activate-registered" {
                                 let project: i64 = request.parse().map_err(|_| BAD)?;
                                 engine.approve_registered(id, project)?;
