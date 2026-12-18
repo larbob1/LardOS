@@ -378,6 +378,13 @@ impl ApplicationController {
         Ok(self.store.registered_projects_after(after)?)
     }
 
+    /// Persistent monotonic generation, descriptive only. It is atomically
+    /// updated with registration, sync metadata and display-name changes.
+    pub fn registered_fixture_revision(&self, actor: MockRole) -> Result<u64> {
+        Self::owner(actor)?;
+        Ok(self.store.registered_revision()?)
+    }
+
     /// Store review text for the current active repository only. These
     /// records carry neither execution leases nor previous owner approvals.
     pub fn save_supervised_fixture_draft(
