@@ -361,7 +361,7 @@ impl App {
                 }
                 // Foreground review actions never originate in model output.
                 // They operate only on the currently approved repository.
-                if matches!(self.input.trim(), "/approve" | "/build" | "/result" | "/discard") {
+                if matches!(self.input.trim(), "/approve" | "/build" | "/result" | "/discard" | "/export") {
                     let command = self.input.trim().to_owned();
                     let response = match self.session.repository_chat() {
                         Some((controller, id)) => match command.as_str() {
@@ -369,6 +369,7 @@ impl App {
                             "/build" => controller.begin_candidate_build(id),
                             "/result" => controller.candidate_report(id),
                             "/discard" => controller.discard_candidate(id),
+                            "/export" => controller.export_candidate(id),
                             _ => unreachable!(),
                         },
                         None => Err("Select and activate a registered repository first".into()),
