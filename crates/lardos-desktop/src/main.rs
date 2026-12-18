@@ -156,7 +156,7 @@ impl App {
         self.registered_projects.disconnect();
         let Some(epoch) = self.registered_projects.connection_epoch() else { return; };
         match self.session.registered_fixture_tiles() {
-            Ok(rows) => {
+            Ok((revision, rows)) => {
                 let tiles = rows.into_iter().map(|(id, name, status)| ProjectTile {
                     id: project_binding::ProjectId::from_registered(id),
                     name,
@@ -165,7 +165,7 @@ impl App {
                     progress_percent: None,
                 }).collect();
                 let snapshot = ProjectSnapshot {
-                    revision: 0,
+                    revision,
                     projects: ProjectList::Ready(tiles),
                 };
                 if !self.registered_projects.refresh_for_connection(epoch, snapshot) {
@@ -289,6 +289,9 @@ impl App {
                     return Task::none();
                 }
                 let Some(project) = id.registered_id() else { return Task::none(); };
+                let Some(revision) = self.registered_projects.observed_revision() else {
+                    return Task::none();
+                };
                 let Some(title) = self.registered_projects.visible().iter()
                     .find(|tile| tile.id == id).map(|tile| tile.name.clone())
                 else { return Task::none(); };
@@ -298,7 +301,7 @@ impl App {
                 self.input.clear();
                 self.editor = text_editor::Content::new();
                 self.active_project_name = None;
-                match self.session.open_registered(project) {
+                match self.session.open_registered(project, revision) {
                     Ok(()) => {
                         self.active_project_name = Some(title);
                         self.messages.push(("LardOS".into(),
