@@ -258,8 +258,7 @@ impl App {
                     "LardOS".into(),
                     "Registered project activation requires the persistent authorized controller. No repository was opened.".into(),
                 ));
-                self.page = Page::Workspace;
-                return iced::widget::operation::snap_to_end("chat-history");
+                return Task::none();
             }
             Message::Send => {
                 if self.active.is_some() || self.input.trim().is_empty() {
