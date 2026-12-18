@@ -552,9 +552,8 @@ fn serve(mut stream: Channel, engine: Engine, parent: Option<i32>) -> io::Result
                                 engine.approve_registered(id, project)?;
                                 Ok("selected".into())
                             } else if action == "register-portable-repository" {
-                                if id != 0 { return Err(io::Error::other(BAD)); }
                                 let parts: Vec<&str> = request.split('\n').collect();
-                                if parts.len() != 5 { Err(BAD.into()) } else {
+                                if id != 0 || parts.len() != 5 { Err(BAD.into()) } else {
                                     let metadata = crate::local_projects::RepositoryMetadata {
                                         name: parts[0].into(),
                                         remote_url: parts[1].into(),
