@@ -341,6 +341,24 @@ impl Supervisor {
         let path = path.to_str().ok_or(BAD)?;
         self.request(&["bind-fixture-repository", &id.to_string(), path]).map(drop)
     }
+    /// Activate an owner-selected registered ID after the controller has
+    /// independently resolved and confined its stored repository path.
+    pub fn activate_registered(&self, session: u64, project: i64) -> Result<(), String> {
+        self.repository_text_request("activate-registered", session, &project.to_string()).map(drop)
+    }
+
+    /// Explicit owner registration. The model has no route to this method.
+    pub fn register_portable_repository(
+        &self, metadata: &crate::local_projects::RepositoryMetadata,
+    ) -> Result<i64, String> {
+        metadata.validate_syntax().map_err(|_| "Invalid registration fields".to_owned())?;
+        let payload = format!("{}\n{}\n{}\n{}\n{}",
+            metadata.name, metadata.remote_url, metadata.relative_path,
+            metadata.branch.as_deref().unwrap_or(""), metadata.revision);
+        self.repository_text_request("register-portable-repository", 0, &payload)?
+            .parse::<i64>().map_err(|_| BAD.into())
+    }
+
     /// Fetch bounded, display-only registered fixture project metadata.
     /// This is not a production authorization or activation endpoint.
     pub fn registered_fixture_project_tiles(&self, after: u64) -> Result<String, String> {
@@ -522,11 +540,31 @@ fn serve(mut stream: Channel, engine: Engine, parent: Option<i32>) -> io::Result
                     .map_err(|_| io::Error::other(LOCKED))?;
             }
             if let [action, id, request] = fields.as_slice() {
-                if matches!(action.as_str(), "read-fixture-repository" | "read-fixture-context" | "finish-fixture-context")
+                if matches!(action.as_str(), "read-fixture-repository" | "read-fixture-context" | "finish-fixture-context" | "activate-registered" | "register-portable-repository")
                     || ((action == "fixture-context-description" || action == "registered-fixture-project-tiles") && request.is_empty()) {
                     let answer = id.parse::<u64>().map_err(|_| BAD.to_owned())
                         .and_then(|id| {
-                            if action == "registered-fixture-project-tiles" {
+                            if matches!(action.as_str(), "activate-registered" | "register-portable-repository")
+                                && worker.is_some() {
+                                Err("Cannot change registered projects during a controller job".into())
+                            } else if action == "activate-registered" {
+                                let project: i64 = request.parse().map_err(|_| BAD)?;
+                                engine.approve_registered(id, project)?;
+                                Ok("selected".into())
+                            } else if action == "register-portable-repository" {
+                                if id != 0 { return Err(io::Error::other(BAD)); }
+                                let parts: Vec<&str> = request.split('\n').collect();
+                                if parts.len() != 5 { Err(BAD.into()) } else {
+                                    let metadata = crate::local_projects::RepositoryMetadata {
+                                        name: parts[0].into(),
+                                        remote_url: parts[1].into(),
+                                        relative_path: parts[2].into(),
+                                        branch: (!parts[3].is_empty()).then(|| parts[3].into()),
+                                        revision: parts[4].into(),
+                                    };
+                                    engine.register_portable_repository(&metadata).map(|id| id.to_string())
+                                }
+                            } else if action == "registered-fixture-project-tiles" {
                                 engine.registered_fixture_project_tiles(id)
                             } else if action == "fixture-context-description" {
                                 engine.fixture_context_description(id)
