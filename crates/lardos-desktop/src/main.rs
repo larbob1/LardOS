@@ -148,6 +148,9 @@ impl App {
     }
 
     fn refresh_registered_projects(&mut self) {
+        // The fixture endpoint has no durable registry revision. Invalidate
+        // the previous presentation epoch before accepting a new full listing.
+        self.registered_projects.disconnect();
         let Some(epoch) = self.registered_projects.connection_epoch() else { return; };
         match self.session.registered_fixture_tiles() {
             Ok(rows) => {
