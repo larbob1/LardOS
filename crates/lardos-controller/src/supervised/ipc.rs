@@ -346,6 +346,9 @@ impl Supervisor {
     pub fn stage_candidate(&self, id: u64, proposal: &str) -> Result<String, String> {
         self.repository_text_request("stage-candidate", id, proposal)
     }
+    pub fn recover_candidate(&self, id: u64) -> Result<String, String> {
+        self.repository_text_request("recover-candidate", id, "")
+    }
     pub fn approve_candidate(&self, id: u64) -> Result<String, String> {
         self.repository_text_request("approve-candidate", id, "")
     }
@@ -575,7 +578,7 @@ fn serve(mut stream: Channel, engine: Engine, parent: Option<i32>) -> io::Result
                     "register-portable-repository" | "stage-candidate")
                     || (matches!(action.as_str(),
                         "fixture-context-description" | "registered-fixture-project-tiles" |
-                        "approve-candidate" | "discard-candidate" |
+                        "approve-candidate" | "discard-candidate" | "recover-candidate" |
                         "run-candidate" | "candidate-report" |
                         "export-candidate") && request.is_empty()) {
                     let answer = id.parse::<u64>().map_err(|_| BAD.to_owned())
@@ -588,6 +591,8 @@ fn serve(mut stream: Channel, engine: Engine, parent: Option<i32>) -> io::Result
                                 engine.stage_candidate(id, request)
                             } else if action == "approve-candidate" {
                                 engine.approve_candidate(id)
+                            } else if action == "recover-candidate" {
+                                engine.recover_candidate(id)
                             } else if action == "discard-candidate" {
                                 engine.discard_candidate(id)
                             } else if action == "candidate-report" {
