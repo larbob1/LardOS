@@ -537,12 +537,28 @@ pub(super) fn check_candidate_rust(source: &str, cancel: &AtomicBool) -> Check<S
     }
     let output = Stage::Test.run(&binary, cancel, end)?;
     let report = std::str::from_utf8(&output).map_err(|_| IO_ERROR)?;
-    let summary = report.lines().find(|line| {
-        let Some(rest) = line.strip_prefix("test result: ok. ") else { return false; };
-        let Some((passed, trailing)) = rest.split_once(" passed;") else { return false; };
-        passed.parse::<u32>().is_ok_and(|number| number > 0)
-            && trailing.starts_with(" 0 failed;")
-    }).ok_or("Candidate must pass at least one isolated Rust unit test")?;
+    let rows: Vec<_> = report.lines()
+        .filter(|line| !line.trim().is_empty()).collect();
+    let count = rows.first()
+        .and_then(|line| line.strip_prefix("running "))
+        .and_then(|line| line.strip_suffix(" tests"))
+        .and_then(|line| line.parse::<usize>().ok())
+        .filter(|count| (1..=256).contains(count))
+        .ok_or("Isolated Rust test harness was missing or empty")?;
+    if rows.len() != count + 2
+        || !rows[1..=count].iter().all(|line|
+            line.starts_with("test ") && line.ends_with(" ... ok")) {
+        return Err("Isolated Rust test results were incomplete");
+    }
+    let summary = rows[count + 1];
+    let expected_prefix = format!("test result: ok. {count} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in ");
+    if !summary.starts_with(&expected_prefix)
+        || !summary.strip_prefix(&expected_prefix)
+            .is_some_and(|duration| duration.ends_with('s')
+                && duration[..duration.len().saturating_sub(1)]
+                    .bytes().all(|b| b.is_ascii_digit() || b == b'.')) {
+        return Err("Isolated Rust test summary was not trustworthy");
+    }
     active(cancel, end)?;
     Ok(format!("Isolated single-file Rust checks passed: {summary}"))
 }
