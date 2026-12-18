@@ -522,6 +522,30 @@ pub(super) fn preflight(cancel: &AtomicBool) -> Check {
     compile_and_test(&repository::passing_source(), cancel)
 }
 
+/// Compile and execute one owner-approved, stand-alone Rust candidate in
+/// the existing rootless, networkless, resource-limited sandbox. This does
+/// not build a Cargo project, access the actual repository or run dependencies.
+/// Fail closed if its exact toolchain/namespace preflight is unavailable.
+pub(super) fn check_candidate_rust(source: &str, cancel: &AtomicBool) -> Check<String> {
+    if source.is_empty() || source.len() > 4096 || source.contains('\0') {
+        return Err("Candidate source exceeds the isolated single-file Rust limit");
+    }
+    let end = Instant::now() + Duration::from_secs(20);
+    let binary = Stage::Compile.run(source.as_bytes(), cancel, end)?;
+    if !binary.starts_with(b"\x7fELF\x02\x01") {
+        return Err("Invalid isolated compiler output");
+    }
+    let output = Stage::Test.run(&binary, cancel, end)?;
+    let report = std::str::from_utf8(&output).map_err(|_| IO_ERROR)?;
+    let summary = report.lines().find(|line|
+        line.starts_with("test result: ok.")
+            && line.contains(" 0 failed;")
+            && !line.contains("0 passed;")
+    ).ok_or("Candidate must pass at least one isolated Rust unit test")?;
+    active(cancel, end)?;
+    Ok(format!("Isolated single-file Rust checks passed: {summary}"))
+}
+
 // Only this module can construct a compiled result. It is never decoded
 // from a GUI message or the unauthenticated fixture journal.
 #[derive(Debug)]
