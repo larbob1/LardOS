@@ -367,8 +367,13 @@ impl Supervisor {
 
     /// Activate an owner-selected registered ID after the controller has
     /// independently resolved and confined its stored repository path.
-    pub fn activate_registered(&self, session: u64, project: i64) -> Result<(), String> {
-        self.repository_text_request("activate-registered", session, &project.to_string()).map(drop)
+    pub fn activate_registered(
+        &self, session: u64, project: i64, observed_revision: u64,
+    ) -> Result<(), String> {
+        if project <= 0 || observed_revision == 0 { return Err(BAD.into()); }
+        self.repository_text_request(
+            "activate-registered", session, &format!("{project}\n{observed_revision}"),
+        ).map(drop)
     }
 
     /// Explicit owner registration. The model has no route to this method.
@@ -618,8 +623,10 @@ fn serve(mut stream: Channel, engine: Engine, parent: Option<i32>) -> io::Result
                                     }
                                 }
                             } else if action == "activate-registered" {
-                                let project: i64 = request.parse().map_err(|_| BAD)?;
-                                engine.approve_registered(id, project)?;
+                                let (project, revision) = request.split_once('\n').ok_or(BAD)?;
+                                let project: i64 = project.parse().map_err(|_| BAD)?;
+                                let revision: u64 = revision.parse().map_err(|_| BAD)?;
+                                engine.approve_registered(id, project, revision)?;
                                 Ok("selected".into())
                             } else if action == "register-portable-repository" {
                                 let parts: Vec<&str> = request.split('\n').collect();
