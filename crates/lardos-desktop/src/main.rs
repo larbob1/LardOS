@@ -92,6 +92,7 @@ struct App {
     page: Page,
     project_snapshot: ProjectSnapshot,
     registered_projects: RegisteredProjects,
+    active_project_name: Option<String>,
     models: Vec<Choice>,
     selected: Option<Choice>,
     input: String,
@@ -126,6 +127,7 @@ impl App {
             page: Page::Workspace,
             project_snapshot: project_binding::fixture_snapshot(),
             registered_projects: RegisteredProjects::default(),
+            active_project_name: None,
             models: Vec::new(),
             selected: None,
             input: String::new(),
@@ -283,16 +285,18 @@ impl App {
                     return Task::none();
                 }
                 let Some(project) = id.registered_id() else { return Task::none(); };
-                if !self.registered_projects.visible().iter().any(|tile| tile.id == id) {
-                    return Task::none();
-                }
+                let Some(title) = self.registered_projects.visible().iter()
+                    .find(|tile| tile.id == id).map(|tile| tile.name.clone())
+                else { return Task::none(); };
                 // A requested switch must never reuse the previous project's
                 // chat history, even when activation subsequently fails.
                 self.messages.clear();
                 self.input.clear();
                 self.editor = text_editor::Content::new();
+                self.active_project_name = None;
                 match self.session.open_registered(project) {
                     Ok(()) => {
+                        self.active_project_name = Some(title);
                         self.messages.push(("LardOS".into(),
                             "Registered repository activated. Local AI exploration is read-only and controller-scoped.".into()));
                         self.page = Page::Workspace;
@@ -440,6 +444,7 @@ impl App {
             }
             Message::Stop => {
                 self.registered_projects.disconnect();
+                self.active_project_name = None;
                 if let Some(cancel) = &self.active {
                     cancel.store(true, Ordering::Release);
                 }
@@ -534,8 +539,12 @@ impl App {
         .align_y(iced::Alignment::Center);
         let heading = row![
             column![
-                bold(self.session.title(), 31),
-                muted(self.session.subtitle(), 15)
+                bold(self.active_project_name.as_deref().unwrap_or(self.session.title()), 31),
+                muted(if self.active_project_name.is_some() && !self.session.shown {
+                    "Registered local repository • Supervised development"
+                } else {
+                    self.session.subtitle()
+                }, 15)
             ]
             .spacing(0),
             Space::new().width(Fill),
