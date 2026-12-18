@@ -78,10 +78,22 @@ const CHANGED: &str = "Fixture changed or no longer verifiable. Locked for incid
 const ABORTED: &str =
     "Job interrupted. No replay. Check the generated repository and process cleanup.";
 
+#[derive(Clone)]
+struct Candidate {
+    job: u64,
+    project: i64,
+    path: String,
+    original: String,
+    source: String,
+    approved: bool,
+    result: Option<String>,
+}
+
 struct Controller {
     // The journal owns replay. This synthetic lifecycle never grants host authority.
     app: ApplicationController,
     portable_root: PathBuf,
+    candidate: Option<Candidate>,
     // Session-only admission. The journal owns execution and review.
     admission: Option<(u64, i64, i64)>,
     foreground_context: Option<(u64, u64, lardos_core::project_context::ProjectContext)>,
@@ -159,6 +171,7 @@ impl Controller {
         if next.stage != Stage::Approved {
             self.admission = None;
             self.foreground_context = None;
+            self.candidate = None;
         }
         self.state = next;
         Ok(())
@@ -259,6 +272,7 @@ impl Engine {
         let mut c = Controller {
             app,
             portable_root: parent.to_path_buf(),
+            candidate: None,
             admission: None,
             foreground_context: None,
             foreground_sequence: 0,
@@ -427,6 +441,117 @@ impl Engine {
         let timestamp = i64::try_from(now()?).map_err(|_| LOCKED.to_owned())?;
         c.app.register_fixture_repository(MockRole::Owner, metadata, timestamp)
             .map_err(|_| "Repository registration denied or duplicate".to_owned())
+    }
+
+    /// Read a candidate base through the same currently authorized bounded
+    /// repository tool channel as local AI. Never trust a submitted base hash.
+    fn candidate_base(c: &mut Controller, project: i64, path: &str) -> Result<String, String> {
+        use crate::tool_proposal::{repository_request_json, ToolProposal};
+        let context = c.app.fixture_project_context(MockRole::Lead, project)
+            .map_err(|_| "Project context revoked".to_owned())?;
+        let request = repository_request_json(&ToolProposal::ReadFile { path: path.into() })
+            .map_err(|_| "Candidate path invalid".to_owned())?;
+        c.app.read_fixture_context_request(MockRole::Lead, &context, &request)
+            .map_err(|_| "Original repository file unavailable".to_owned())
+    }
+
+    /// Store an inert model-generated replacement in controller memory, not
+    /// in the original project. An owner must separately approve execution.
+    pub fn stage_candidate(&self, job: u64, response: &str) -> Result<String, String> {
+        use crate::tool_proposal::{parse, ToolProposal};
+        let mut c = self.controller();
+        c.check_approval(job, Stage::Approved, state::APPROVAL_SECONDS)?;
+        if c.active.is_some() || c.candidate.is_some() {
+            return Err("Finish or discard the existing candidate first".into());
+        }
+        let Some((id, project, _)) = c.admission else { return Err(LOCKED.into()); };
+        if id != job { return Err(STALE.into()); }
+        let ToolProposal::ProposePatch { path, patch } = parse(response)
+            .map_err(|_| "Model did not provide a valid file proposal".to_owned())?
+        else { return Err("Expected an inert propose_patch response".into()); };
+        if !path.ends_with(".rs") || patch.len() > 4096 || patch.contains('\0') {
+            return Err("Only single-file Rust candidates up to 4096 bytes are supported".into());
+        }
+        let original = Self::candidate_base(&mut c, project, &path)?;
+        c.candidate = Some(Candidate {
+            job, project, path: path.clone(), original, source: patch.clone(),
+            approved: false, result: None,
+        });
+        Ok(format!(
+            "Candidate staged for review: {path} ({} UTF-8 bytes).\nOriginal repository unchanged.\n\nPROPOSED FILE:\n{patch}\n\nTo allow an isolated Rust test, enter /approve and then /build. To discard, use /discard.",
+            patch.len()
+        ))
+    }
+
+    pub fn approve_candidate(&self, job: u64) -> Result<String, String> {
+        let mut c = self.controller();
+        c.check_approval(job, Stage::Approved, state::APPROVAL_SECONDS)?;
+        if c.active.is_some() { return Err("Candidate build is running".into()); }
+        let candidate = c.candidate.as_mut().ok_or("No candidate to approve")?;
+        if candidate.job != job || candidate.result.is_some() { return Err(STALE.into()); }
+        candidate.approved = true;
+        Ok(format!("Approved isolated test for {}. The original repository is unchanged.", candidate.path))
+    }
+
+    pub fn discard_candidate(&self, job: u64) -> Result<String, String> {
+        let mut c = self.controller();
+        c.check_approval(job, Stage::Approved, state::APPROVAL_SECONDS)?;
+        if c.active.is_some() { return Err("Stop the build before discarding".into()); }
+        c.candidate.take().ok_or("No candidate pending")?;
+        Ok("Candidate discarded; no project files were changed".into())
+    }
+
+    pub fn begin_candidate_build(&self, job: u64) -> Result<(Arc<AtomicBool>, String), String> {
+        let mut c = self.controller();
+        c.check_approval(job, Stage::Approved, state::APPROVAL_SECONDS)?;
+        if c.active.is_some() { return Err("A controller job is already running".into()); }
+        let candidate = c.candidate.clone().ok_or("No staged candidate")?;
+        if !candidate.approved || candidate.job != job || candidate.result.is_some() {
+            return Err("Fresh owner approval required".into());
+        }
+        if Self::candidate_base(&mut c, candidate.project, &candidate.path)? != candidate.original {
+            c.candidate = None;
+            return Err("Repository changed since staging; candidate discarded".into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        c.active = Some(Arc::clone(&cancel));
+        Ok((cancel, candidate.source))
+    }
+
+    pub fn finish_candidate_build(
+        &self, job: u64, cancel: &Arc<AtomicBool>, result: Result<String, &'static str>,
+    ) {
+        let mut c = self.controller();
+        if !c.active.as_ref().is_some_and(|value| Arc::ptr_eq(value, cancel)) {
+            return;
+        }
+        c.active = None;
+        if cancel.load(Ordering::Acquire) || c.state.stage != Stage::Approved
+            || c.state.id != job { return; }
+        let Some(candidate) = c.candidate.clone() else { return; };
+        if candidate.job != job { return; }
+        let report = match Self::candidate_base(&mut c, candidate.project, &candidate.path) {
+            Ok(current) if current == candidate.original =>
+                result.unwrap_or_else(|reason| format!("Isolated build blocked or failed: {reason}")),
+            _ => "Repository changed during isolated build. Result discarded".into(),
+        };
+        if let Some(current) = c.candidate.as_mut().filter(|current| current.job == job) {
+            current.result = Some(report);
+        }
+    }
+
+    pub fn candidate_report(&self, job: u64) -> Result<String, String> {
+        let mut c = self.controller();
+        c.check_approval(job, Stage::Approved, state::APPROVAL_SECONDS)?;
+        let candidate = c.candidate.as_ref().filter(|candidate| candidate.job == job)
+            .ok_or("No staged candidate")?;
+        Ok(candidate.result.clone().unwrap_or_else(|| if c.active.is_some() {
+            "Approved isolated candidate build running".into()
+        } else if candidate.approved {
+            "Approved candidate not yet built. Enter /build".into()
+        } else {
+            "Candidate requires owner review. Enter /approve or /discard".into()
+        }))
     }
 
     /// Display-only page of registered fixture metadata. No paths or handles.
