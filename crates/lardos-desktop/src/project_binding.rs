@@ -231,6 +231,22 @@ impl RegisteredProjects {
     }
 }
 
+/// Convert controller-owned registry records into display-only tiles.
+/// This does not grant a lease, open a directory or authorize a model tool.
+pub(crate) fn snapshot_from_registry(
+    revision: u64,
+    projects: &[lardos_controller::local_projects::LocalProject],
+) -> ProjectSnapshot {
+    let tiles = projects.iter().map(|project| ProjectTile {
+        id: ProjectId::from_registered(project.id),
+        name: project.repository.name.clone(),
+        scope: "Local".into(),
+        status: format!("{:?}", project.sync_status),
+        progress_percent: None,
+    }).collect();
+    ProjectSnapshot { revision, projects: ProjectList::Ready(tiles) }
+}
+
 #[cfg(test)]
 fn registered_test_snapshot() -> ProjectSnapshot {
     ProjectSnapshot {
