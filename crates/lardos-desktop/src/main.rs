@@ -302,7 +302,7 @@ impl App {
                     Ok(()) => {
                         self.active_project_name = Some(title);
                         self.messages.push(("LardOS".into(),
-                            "Registered repository activated. Ask the local AI to inspect files, or use /edit YOUR_REQUEST to stage a Rust change. Review the source, then use /approve, /build, /result and /export. Stop All revokes access.".into()));
+                            "Registered repository activated. Ask the local AI to inspect files, or use /edit YOUR_REQUEST to stage a Rust change. Review the source, then use /approve, /build, /result and /export. Use /recover-draft for a saved unapproved edit. Stop All revokes access.".into()));
                         self.page = Page::Workspace;
                         self.focus = false;
                     }
@@ -361,10 +361,11 @@ impl App {
                 }
                 // Foreground review actions never originate in model output.
                 // They operate only on the currently approved repository.
-                if matches!(self.input.trim(), "/approve" | "/build" | "/result" | "/discard" | "/export") {
+                if matches!(self.input.trim(), "/approve" | "/build" | "/result" | "/discard" | "/export" | "/recover-draft") {
                     let command = self.input.trim().to_owned();
                     let response = match self.session.repository_chat() {
                         Some((controller, id)) => match command.as_str() {
+                            "/recover-draft" => controller.recover_candidate(id),
                             "/approve" => controller.approve_candidate(id),
                             "/build" => controller.begin_candidate_build(id),
                             "/result" => controller.candidate_report(id),
